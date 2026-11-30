@@ -23,6 +23,26 @@ export default defineGame({
 
 缺省指令：轴 `move`、`look`，动作 `jump`（空格）、`fire`（鼠标左键）。
 
+触屏按钮写在 `controls.touch`（Unity 与 Web 共用，套件与游戏按按钮名合并，写 `null` 删掉套件的按钮）：
+
+```tsx
+controls: {
+  actions: { interact: ['e'] },
+  touch: {
+    show: 'lock',                           // lock（游戏锁定鼠标时显示，缺省）、always、never
+    stick: { zone: 0.5, range: 80 },        // 左侧 zone 屏宽内按下的手指是 move 摇杆；false 关闭
+    look: 0.1,                              // 按钮与摇杆以外的手指拖动转视角，每像素的量；0 关闭
+    buttons: {
+      interact: { action: 'interact', label: '交互', at: [-280, -170], size: 60 }, // 按住动作映射的第一个键
+      pause: { key: 'escape', label: 'II', at: [-34, 34], size: 42 },              // 或直接给键
+      aim: null,                                                                   // 删掉套件的
+    },
+  },
+},
+```
+
+`at` 是按钮中心，负数从右边、下边量；位置、尺寸、摇杆 `range` 按 `min(屏宽, 屏高) / 390` 缩放。`toggle: true` 点一下按住、再点放开；`look: true` 按住时拖动同时转视角（开火键用）。按钮按的是虚拟键，`w.cmd()`、`ctx.input`、界面都读得到；按钮显示时手指模拟的 `mouse0` 与 `look` 被屏蔽，不会边转视角边开火。fps 套件自带开火、瞄准、换弹、跳、蹲、疾跑。没有配置时只有左半屏摇杆。
+
 ## 积木与预制件
 
 - `defineBlock({ name, about, props, state, order, init, step, view })`：`props` 是来自标签的属性及缺省值（只读），`state` 是积木自己的可写状态。`step(me, e, w)` 每个固定步调用，`me` 是属性与状态合在一起的对象，`e` 是实体数据（类型 `EntityData`：`e.pos`、`e.rot`、`e.scale` 为 `Vec3`，另有 `e.tags`、`e.b`；`e.b.积木名` 对系统积木和套件积木带类型，是那个积木的 `props & state`，游戏自写的积木是 `any`），`w` 的类型是 `World` 接口（游戏可用的能力，见下面的表；挂载、录制等框架内部能力不在里面）。按键经 `w.cmd().down(动作)` 读，`w` 上没有 `down`。`step` 只读写实体数据和 `w`，不碰 `ctx.scene`，随机数用 `w.rand`，不用 `Math.random`、`Date`；三角函数用 `dmath.sin`、`dmath.cos`（`import { dmath } from '@pot/core'`），不用 `Math.sin`、`Math.cos`：不同 JS 引擎、原生实现之间 `Math.sin` 不保证逐位相同。`view` 里可以随便用 `Math`。`view.enter(me, e, ctx, w)`、`update(me, e, objs, ctx, w)`、`exit(me, e, objs, ctx, w)` 的 `ctx` 可用 `scene`、`audio`、`gfx`、`data`、`clock`、`input`、`ui`、`state`；音效、特效、震屏这类表现放在 view 里按状态变化触发，不放在 `step`。`view.cost`（缺省 1）是建表现的相对耗时，启动预热按它加权推进进度条，一个实体就要建好几百毫秒的积木给大一点的值。
