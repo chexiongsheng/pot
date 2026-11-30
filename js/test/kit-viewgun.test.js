@@ -82,11 +82,13 @@ test('viewGun：打中登记的部件只放光点与火花，不放表面命中�
   const part = globalThis.__part
   assert.ok(part > 0)
   g.engine.nextHit = { id: part, point: [0, 1.6, 7.5], normal: [0, 0, -1], distance: 7.5 }
-  const before = (g.engine.bursts ?? []).length
+  const sim = g.runtime.root.scene.effects.particles.sim
+  const before = sim.alive
   tap(g, 'mouse0')
   assert.equal(played(g, 'shot'), 1)
   assert.equal(played(g, 'impact'), 0)
-  if (g.engine.bursts) assert.ok(g.engine.bursts.length - before >= 3, '光点、火花与枪口火光')
+  assert.equal(g.engine.bursts, undefined, '宿主有 gfxInstances 时粒子由运行时绘制')
+  assert.ok(sim.alive > before, '光点、火花与枪口火光')
 })
 
 test('viewGun：setGunEnv 注入表面种类（水面放水花声）', async () => {

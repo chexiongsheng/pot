@@ -1154,7 +1154,7 @@ export class SceneService extends Service {
 
   /** 粒子迸发（枪口火花、弹着点火星、烟尘）。不需要销毁，生命周期结束自动消失 */
   burst(options: BurstOptions) {
-    this.host.engine.burst(JSON.stringify({
+    const input = {
       kind: options.kind ?? 'spark',
       pos: options.position,
       dir: options.direction,
@@ -1167,7 +1167,11 @@ export class SceneService extends Service {
       sizeJitter: options.sizeJitter,
       life: options.life,
       lifeJitter: options.lifeJitter,
-    }))
+    }
+    // 运行时用 gfx 模拟与绘制（004 第 21.5 节）；gfx 不可用时交给宿主（宿主也可以不实现）
+    const fx = this.effects
+    if (fx?.available) fx.particles.burst(input)
+    else this.host.engine.burst?.(JSON.stringify(input))
   }
 
   /**

@@ -130,8 +130,8 @@ export interface Engine {
   ambientTrilight(sr: number, sg: number, sb: number, er: number, eg: number, eb: number, gr: number, gg: number, gb: number, reflection: number): void
   /** 渲染配置：post / sky / fog / weather / reflection / quality / refresh；返回空串成功，否则为错误信息 */
   render(kind: string, json: string): string
-  /** 粒子迸发（JSON 参数见 PotRender.Burst） */
-  burst(json: string): void
+  /** 粒子迸发（JSON 参数见 PotRender.Burst）。可选：运行时有 gfx 时自己画（004 第 21.5 节），只在 gfx 不可用时回退到这里 */
+  burst?(json: string): void
 
   // ---- 运行时着色器（PotGfx.cs / native/pot_gfx） ----
   /** 后端名（d3d11 / metal / gles3）；空串表示不支持 */

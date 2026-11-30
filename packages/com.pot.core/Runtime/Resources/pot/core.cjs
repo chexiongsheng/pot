@@ -4830,7 +4830,7 @@ var pot = (() => {
     }
     /** 粒子迸发（枪口火花、弹着点火星、烟尘）。不需要销毁，生命周期结束自动消失 */
     burst(options) {
-      this.host.engine.burst(JSON.stringify({
+      const input = {
         kind: options.kind ?? "spark",
         pos: options.position,
         dir: options.direction,
@@ -4843,7 +4843,10 @@ var pot = (() => {
         sizeJitter: options.sizeJitter,
         life: options.life,
         lifeJitter: options.lifeJitter
-      }));
+      };
+      const fx = this.effects;
+      if (fx?.available) fx.particles.burst(input);
+      else this.host.engine.burst?.(JSON.stringify(input));
     }
     /**
      * 球体扫掠（粗射线）：半径 radius 的球沿 direction 移动，返回第一个碰到的碰撞体。
@@ -7243,6 +7246,14 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
   function srgbToLinear2(c) {
     return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
   }
+  function hdrToLinear(x) {
+    return x <= 0 ? 0 : x <= 1 ? srgbToLinear2(x) : Math.pow(x, 2.2);
+  }
+  function hdrColorToLinear(r, g, b) {
+    const m = Math.max(r, g, b);
+    if (m <= 1) return [hdrToLinear(r), hdrToLinear(g), hdrToLinear(b)];
+    return [srgbToLinear2(Math.max(0, r / m)) * m, srgbToLinear2(Math.max(0, g / m)) * m, srgbToLinear2(Math.max(0, b / m)) * m];
+  }
   function mulberry32(seed) {
     let a = seed >>> 0;
     return () => {
@@ -7255,6 +7266,358 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
   }
   var clamp012 = (v) => Math.max(0, Math.min(1, v));
   var has = (v) => typeof v === "number" && !Number.isNaN(v);
+
+  // runtime/src/effects/particles.ts
+  var PARTICLE_KINDS = ["smoke", "spark", "glow"];
+  var MAX_PARTICLES = 4e3;
+  var GRAVITY = -9.81;
+  var KIND_STYLES = {
+    spark: { gravity: 1, blend: "add", fog: 2, stretch: 0.035, collide: true, dampen: 0 },
+    glow: { gravity: 0, blend: "add", fog: 2, stretch: 0, collide: false, dampen: 0 },
+    smoke: { gravity: -0.04, blend: "alpha", fog: 1, stretch: 0, collide: false, dampen: 0.08 }
+  };
+  function kindCurve(kind, t, out) {
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    switch (kind) {
+      case "smoke":
+        out[0] = 1;
+        out[1] = 1;
+        out[2] = 1;
+        out[3] = t < 0.12 ? t / 0.12 : 1 - (t - 0.12) / 0.88;
+        out[4] = 0.5 + 1.1 * t;
+        break;
+      case "glow":
+        out[0] = 1;
+        out[1] = 1;
+        out[2] = 1;
+        out[3] = 1 - t;
+        out[4] = 1 - 0.7 * t;
+        break;
+      default:
+        out[0] = 1;
+        out[1] = 1 - 0.45 * t;
+        out[2] = 1 - 0.7 * t;
+        out[3] = t < 0.5 ? 1 : 1 - (t - 0.5) / 0.5;
+        out[4] = 1;
+    }
+    return out;
+  }
+  var ParticlePool = class {
+    constructor(kind) {
+      __publicField(this, "kind", kind);
+      __publicField(this, "style");
+      __publicField(this, "count", 0);
+      __publicField(this, "pos", new Float32Array(MAX_PARTICLES * 3));
+      __publicField(this, "vel", new Float32Array(MAX_PARTICLES * 3));
+      /** 起始颜色（线性 rgb + alpha） */
+      __publicField(this, "color", new Float32Array(MAX_PARTICLES * 4));
+      __publicField(this, "size", new Float32Array(MAX_PARTICLES));
+      __publicField(this, "age", new Float32Array(MAX_PARTICLES));
+      __publicField(this, "life", new Float32Array(MAX_PARTICLES));
+      this.style = KIND_STYLES[kind];
+    }
+    /** 删除第 i 个（末尾挪过来） */
+    remove(i) {
+      const j = --this.count;
+      if (i === j) return;
+      this.pos.copyWithin(i * 3, j * 3, j * 3 + 3);
+      this.vel.copyWithin(i * 3, j * 3, j * 3 + 3);
+      this.color.copyWithin(i * 4, j * 4, j * 4 + 4);
+      this.size[i] = this.size[j];
+      this.age[i] = this.age[j];
+      this.life[i] = this.life[j];
+    }
+  };
+  var num = (v, d) => typeof v === "number" && isFinite(v) ? v : d;
+  var ParticleSim = class {
+    constructor(raycast = null, rand = Math.random) {
+      __publicField(this, "raycast", raycast);
+      __publicField(this, "rand", rand);
+      __publicField(this, "pools", /* @__PURE__ */ new Map());
+    }
+    pool(kind) {
+      let p = this.pools.get(kind);
+      if (!p) {
+        p = new ParticlePool(kind);
+        this.pools.set(kind, p);
+      }
+      return p;
+    }
+    /** 当前存活粒子总数 */
+    get alive() {
+      let n2 = 0;
+      for (const p of this.pools.values()) n2 += p.count;
+      return n2;
+    }
+    /** Unity Random.onUnitSphere */
+    onUnitSphere() {
+      const z = this.rand() * 2 - 1;
+      const a = this.rand() * Math.PI * 2;
+      const r = Math.sqrt(Math.max(0, 1 - z * z));
+      return [r * Math.cos(a), r * Math.sin(a), z];
+    }
+    /** 发射；没有 pos 时忽略。返回所用的 kind（忽略时为 null） */
+    burst(raw) {
+      const pos = raw.pos;
+      if (!pos || pos.length < 3) return null;
+      const kind = raw.kind === "glow" || raw.kind === "smoke" ? raw.kind : "spark";
+      const pool = this.pool(kind);
+      const speed0 = num(raw.speed, 4), speedJitter = num(raw.speedJitter, 0.5);
+      const size0 = num(raw.size, 0.05), sizeJitter = num(raw.sizeJitter, 0.5);
+      const life0 = num(raw.life, 0.4), lifeJitter = num(raw.lifeJitter, 0.3);
+      const spreadRaw = num(raw.spread, 0.5);
+      let dx = 0, dy = 1, dz = 0;
+      const dir = raw.dir;
+      if (dir && dir.length >= 3) {
+        dx = +dir[0] || 0;
+        dy = +dir[1] || 0;
+        dz = +dir[2] || 0;
+        const l2 = dx * dx + dy * dy + dz * dz;
+        if (l2 < 1e-6) {
+          dx = 0;
+          dy = 1;
+          dz = 0;
+        } else {
+          const l = Math.sqrt(l2);
+          dx /= l;
+          dy /= l;
+          dz /= l;
+        }
+      }
+      const col = raw.color;
+      const c = col && col.length >= 3 ? [+col[0] || 0, +col[1] || 0, +col[2] || 0, col.length > 3 ? +col[3] : 1] : [1, 1, 1, 1];
+      const [lr, lg, lb] = hdrColorToLinear(c[0], c[1], c[2]);
+      const m = Math.max(1, lr, lg, lb);
+      const count = Math.max(1, Math.min(500, Math.trunc(num(raw.count, 8))));
+      const spread = Math.max(0, Math.min(1, spreadRaw));
+      const px = +pos[0] || 0, py = +pos[1] || 0, pz = +pos[2] || 0;
+      for (let n2 = 0; n2 < count; n2++) {
+        const r = this.onUnitSphere();
+        let v = slerp(dx, dy, dz, r[0], r[1], r[2], spread);
+        const d = v[0] * dx + v[1] * dy + v[2] * dz;
+        if (d < 0 && spreadRaw < 1) v = [v[0] - 2 * d * dx, v[1] - 2 * d * dy, v[2] - 2 * d * dz];
+        const vl = Math.hypot(v[0], v[1], v[2]) || 1;
+        const speed = speed0 * (1 + (this.rand() * 2 - 1) * speedJitter);
+        const size = size0 * (1 + (this.rand() * 2 - 1) * sizeJitter);
+        const life = Math.max(0.02, life0 * (1 + (this.rand() * 2 - 1) * lifeJitter));
+        this.rand();
+        if (pool.count >= MAX_PARTICLES) continue;
+        const i = pool.count++;
+        pool.pos[i * 3] = px;
+        pool.pos[i * 3 + 1] = py;
+        pool.pos[i * 3 + 2] = pz;
+        pool.vel[i * 3] = v[0] / vl * speed;
+        pool.vel[i * 3 + 1] = v[1] / vl * speed;
+        pool.vel[i * 3 + 2] = v[2] / vl * speed;
+        pool.color[i * 4] = lr / m;
+        pool.color[i * 4 + 1] = lg / m;
+        pool.color[i * 4 + 2] = lb / m;
+        pool.color[i * 4 + 3] = c[3];
+        pool.size[i] = size;
+        pool.age[i] = 0;
+        pool.life[i] = life;
+      }
+      return kind;
+    }
+    /** 推进 dt 秒：重力、阻尼、碰撞、寿命 */
+    update(dt) {
+      if (!(dt > 0)) return;
+      for (const pool of this.pools.values()) {
+        const st = pool.style;
+        const g = GRAVITY * st.gravity * dt;
+        const damp = st.dampen > 0 ? Math.pow(1 - st.dampen, dt * 30) : 1;
+        const P = pool.pos, V = pool.vel;
+        for (let i = pool.count - 1; i >= 0; i--) {
+          pool.age[i] += dt;
+          if (pool.age[i] >= pool.life[i]) {
+            pool.remove(i);
+            continue;
+          }
+          const k = i * 3;
+          V[k + 1] += g;
+          if (damp !== 1) {
+            V[k] *= damp;
+            V[k + 1] *= damp;
+            V[k + 2] *= damp;
+          }
+          let mx = V[k] * dt, my = V[k + 1] * dt, mz = V[k + 2] * dt;
+          if (st.collide && this.raycast) {
+            const len = Math.hypot(mx, my, mz);
+            const hit = len > 1e-6 ? this.raycast(P[k], P[k + 1], P[k + 2], mx, my, mz, len) : null;
+            if (hit) {
+              const [nx, ny, nz] = hit.normal;
+              const vn = V[k] * nx + V[k + 1] * ny + V[k + 2] * nz;
+              if (vn < 0) {
+                const f = 1 + 0.3;
+                V[k] = (V[k] - f * vn * nx) * 0.5;
+                V[k + 1] = (V[k + 1] - f * vn * ny) * 0.5;
+                V[k + 2] = (V[k + 2] - f * vn * nz) * 0.5;
+                pool.age[i] += pool.life[i] * 0.2;
+                P[k] = hit.point[0] + nx * 1e-3;
+                P[k + 1] = hit.point[1] + ny * 1e-3;
+                P[k + 2] = hit.point[2] + nz * 1e-3;
+                mx = my = mz = 0;
+              }
+            }
+          }
+          P[k] += mx;
+          P[k + 1] += my;
+          P[k + 2] += mz;
+        }
+      }
+    }
+    clear() {
+      for (const p of this.pools.values()) p.count = 0;
+    }
+  };
+  function slerp(ax, ay, az, bx, by, bz, t) {
+    const d = Math.max(-1, Math.min(1, ax * bx + ay * by + az * bz));
+    const theta = Math.acos(d);
+    if (theta < 1e-5) return [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t];
+    const s = Math.sin(theta);
+    if (s < 1e-5) {
+      let px = -ay, py = ax, pz = 0;
+      if (px * px + py * py < 1e-6) {
+        px = 0;
+        py = -az;
+        pz = ay;
+      }
+      const pl = Math.hypot(px, py, pz);
+      px /= pl;
+      py /= pl;
+      pz /= pl;
+      const a = t * Math.PI;
+      return [ax * Math.cos(a) + px * Math.sin(a), ay * Math.cos(a) + py * Math.sin(a), az * Math.cos(a) + pz * Math.sin(a)];
+    }
+    const wa = Math.sin((1 - t) * theta) / s;
+    const wb = Math.sin(t * theta) / s;
+    return [ax * wa + bx * wb, ay * wa + by * wb, az * wa + bz * wb];
+  }
+  var PARTICLE_VERTEX = `uniform float uStretch;
+out vec3 vWorld;
+out vec2 vDotUv;
+out vec4 vColor;
+void main() {
+  vec3 p = iPos.xyz;
+  float size = iPos.w;
+  float s = size * 0.5;
+  // 相机右、上轴（视图矩阵的前两行）
+  vec3 right = vec3(pot_View[0][0], pot_View[1][0], pot_View[2][0]);
+  vec3 up = vec3(pot_View[0][1], pot_View[1][1], pot_View[2][1]);
+  vec3 a = right * s;
+  vec3 b = up * s;
+  if (uStretch > 0.0) {
+    vec3 v = iVel.xyz;
+    float speed = length(v);
+    vec3 w = p - pot_CameraPos.xyz;
+    float wl = length(w);
+    w = wl > 0.0 ? w / wl : vec3(0.0, 0.0, 1.0);
+    vec3 t = v - dot(v, w) * w;
+    float tl = length(t);
+    if (speed > 1e-4 && tl > 1e-6) {
+      t /= tl;
+      b = t * ((size + speed * uStretch) * 0.5);
+      vec3 n = cross(t, w);
+      float nl = length(n);
+      a = (nl > 0.0 ? n / nl : n) * s;
+    }
+  }
+  vec2 c = pot_UV * 2.0 - 1.0;
+  vec3 wp = p + a * c.x + b * c.y;
+  vWorld = wp;
+  vDotUv = pot_UV;
+  vColor = iColor;
+  gl_Position = pot_ViewProj * vec4(wp, 1.0);
+}
+`;
+  var PARTICLE_FRAGMENT = `#include <pot/lit>
+uniform float uFogMode;
+in vec3 vWorld;
+in vec2 vDotUv;
+in vec4 vColor;
+out vec4 fragColor;
+void main() {
+  // 圆点：同原 64×64 圆点贴图（1 − 距中心距离，再 smoothstep）
+  float spot = clamp(1.0 - length(vDotUv * 2.0 - 1.0), 0.0, 1.0);
+  spot = spot * spot * (3.0 - 2.0 * spot);
+  vec3 color = vColor.rgb;
+  if (uFogMode > 1.5) color *= pot_FogFactor(vWorld);
+  else if (uFogMode > 0.5) color = pot_ApplyFog(color, vWorld);
+  fragColor = vec4(color, vColor.a * spot);
+}
+`;
+  var PARTICLE_LAYOUT = { iPos: 4, iVel: 3, iColor: 4 };
+  var STRIDE = 11;
+  function particleInstances(pool, out) {
+    const curve = [0, 0, 0, 0, 0];
+    let o = 0;
+    for (let i = 0; i < pool.count; i++) {
+      kindCurve(pool.kind, pool.age[i] / pool.life[i], curve);
+      out[o++] = pool.pos[i * 3];
+      out[o++] = pool.pos[i * 3 + 1];
+      out[o++] = pool.pos[i * 3 + 2];
+      out[o++] = pool.size[i] * curve[4];
+      out[o++] = pool.vel[i * 3];
+      out[o++] = pool.vel[i * 3 + 1];
+      out[o++] = pool.vel[i * 3 + 2];
+      out[o++] = pool.color[i * 4] * curve[0];
+      out[o++] = pool.color[i * 4 + 1] * curve[1];
+      out[o++] = pool.color[i * 4 + 2] * curve[2];
+      out[o++] = pool.color[i * 4 + 3] * curve[3];
+    }
+    return pool.count;
+  }
+  var Particles = class {
+    constructor(_own, raycast) {
+      __publicField(this, "_own", _own);
+      __publicField(this, "sim");
+      __publicField(this, "_shader");
+      __publicField(this, "_draws", /* @__PURE__ */ new Map());
+      this.sim = new ParticleSim(raycast);
+    }
+    burst(o) {
+      if (this.sim.burst(o)) this._ensure();
+    }
+    /** 推进并上传实例 */
+    update(dt) {
+      if (this._draws.size === 0) return;
+      this.sim.update(dt);
+      for (const kind of PARTICLE_KINDS) {
+        const d = this._draws.get(kind);
+        const pool = this.sim.pools.get(kind);
+        if (!d) continue;
+        const n2 = pool ? particleInstances(pool, d.data) : 0;
+        if (n2 === 0 && d.uploaded === 0) continue;
+        d.entity.instances(PARTICLE_LAYOUT, d.data, n2);
+        d.uploaded = n2;
+      }
+    }
+    /** 某种粒子的实体（测试与调试用） */
+    entity(kind) {
+      return this._draws.get(kind)?.entity;
+    }
+    _ensure() {
+      if (this._draws.size) return;
+      const own = this._own;
+      this._shader ?? (this._shader = own.gfx.shader({ name: "pot:particles", vertexSource: PARTICLE_VERTEX, fragmentSource: PARTICLE_FRAGMENT, instanced: { iPos: "vec4", iVel: "vec3", iColor: "vec4" } }));
+      if (this._shader.error) return;
+      for (const kind of PARTICLE_KINDS) {
+        const st = KIND_STYLES[kind];
+        const entity2 = own.scene.spawn({ shape: "quad", name: "pot:particles:" + kind, collider: false });
+        entity2.shader(this._shader, {
+          blend: st.blend,
+          queue: "transparent",
+          cull: "none",
+          depthWrite: false,
+          frustumCull: false,
+          shadows: false,
+          sceneDepth: false,
+          uniforms: { uStretch: st.stretch, uFogMode: st.fog }
+        });
+        this._draws.set(kind, { entity: entity2, data: new Float32Array(MAX_PARTICLES * STRIDE), uploaded: 0 });
+      }
+    }
+  };
 
   // runtime/src/effects/rain.ts
   function defaultRain() {
@@ -7395,9 +7758,13 @@ void main() {
       super(ctx, "effects");
       __publicField(this, "_host", _host);
       __publicField(this, "rain");
+      __publicField(this, "particles");
       __publicField(this, "_own");
       this._own = ctx;
       this.rain = new Rain(ctx);
+      const engine = _host.engine;
+      this.particles = new Particles(ctx, (ox, oy, oz, dx, dy, dz, max) => engine.raycast(ox, oy, oz, dx, dy, dz, max, -1));
+      ctx.on("update", (dt) => this.particles.update(dt));
       const scene = ctx.scene;
       scene.effects = this;
       ctx.effect(() => () => {
@@ -8599,27 +8966,27 @@ void main() {
     for (const [a, b] of found) out.push([sorted[a], sorted[b]]);
     return out;
   }
-  var num = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+  var num2 = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
   function bodyEntry(e) {
     const b = e.b.body;
     if (!b) return null;
     const s = e.scale;
     const sx = Math.abs(s[0]), sy = Math.abs(s[1]), sz = Math.abs(s[2]);
     const ctr = Array.isArray(b.center) ? b.center : [0, 0, 0];
-    const c = [e.pos[0] + num(ctr[0], 0) * s[0], e.pos[1] + num(ctr[1], 0) * s[1], e.pos[2] + num(ctr[2], 0) * s[2]];
+    const c = [e.pos[0] + num2(ctr[0], 0) * s[0], e.pos[1] + num2(ctr[1], 0) * s[1], e.pos[2] + num2(ctr[2], 0) * s[2]];
     const kind = b.shape === "sphere" || b.shape === "capsule" ? b.shape : "box";
     let hx, hy, hz, r = 0, seg = 0;
     if (kind === "box") {
       const size = Array.isArray(b.size) ? b.size : [1, 1, 1];
-      hx = num(size[0], 1) * sx / 2;
-      hy = num(size[1], 1) * sy / 2;
-      hz = num(size[2], 1) * sz / 2;
+      hx = num2(size[0], 1) * sx / 2;
+      hy = num2(size[1], 1) * sy / 2;
+      hz = num2(size[2], 1) * sz / 2;
     } else if (kind === "sphere") {
-      r = num(b.radius, 0.5) * Math.max(sx, sy, sz);
+      r = num2(b.radius, 0.5) * Math.max(sx, sy, sz);
       hx = hy = hz = r;
     } else {
-      r = num(b.radius, 0.5) * Math.max(sx, sz);
-      hy = Math.max(r, num(b.height, 2) * sy / 2);
+      r = num2(b.radius, 0.5) * Math.max(sx, sz);
+      hy = Math.max(r, num2(b.height, 2) * sy / 2);
       seg = hy - r;
       hx = hz = r;
     }

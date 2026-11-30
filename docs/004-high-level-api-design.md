@@ -2629,8 +2629,8 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 
 ### 21.5 粒子迸发
 
-- 模拟移到运行时（`effects/particles.ts`），照原 web/particles.ts：spark、glow、smoke 三个池，各 4000 上限，参数缺省、曲线、重力、smoke 阻尼 `pow(1 - 0.08, dt*30)`、spark 用 `engine.raycast` 做的碰撞反弹都不变。在 effects 的 `update` 里推进，所以受时钟暂停影响。随机数用 Math.random。
-- 绘制：每种一个 quad 实体（`pot:particles:smoke` 等），按 smoke、spark、glow 的顺序建，每帧把活着的粒子写成实例数据（位置、两个半轴、颜色，共 4 个 vec4），没有粒子时实例数为 0。半轴的算法同 gl.ts：spark 沿速度拉长，其余对着相机。圆点在片元里用 `smoothstep` 现算，不用贴图。雾：spark、glow 乘雾透过率，smoke 用 `pot_ApplyFog`。spark、glow 用 add 混合，smoke 用 alpha 混合，都不写深度。
+- 模拟移到运行时（`effects/particles.ts`），照原 web/particles.ts：spark、glow、smoke 三个池，各 4000 上限，参数缺省、曲线、重力、smoke 阻尼 `pow(1 - 0.08, dt*30)`、spark 用 `engine.raycast`（mask -1，所有层）做的碰撞反弹都不变。在 effects 的 `update` 里推进，所以受时钟暂停影响。随机数用 Math.random（可替换，测试用）。`scene.burst` 直接把参数对象交给模拟，不再经过 JSON。
+- 绘制：每种一个 quad 实体（`pot:particles:smoke` 等），首次迸发时按 smoke、spark、glow 的顺序建齐。每帧推进后把活着的粒子写成实例数据：`iPos`（位置 + 当前尺寸，尺寸已乘生命周期曲线）、`iVel`（速度）、`iColor`（颜色已乘曲线），没有粒子时实例数为 0。半轴在顶点着色器里算，算法同 gl.ts：默认取相机的右、上轴（来自 `pot_View`）；spark 有 `uStretch` 时沿速度去掉视线分量的方向拉长，长为 `size + |v|·stretch`。这样不依赖 CPU 端的相机矩阵，相机在 update 之后移动也不会滞后一帧。圆点在片元里按原圆点贴图的公式现算（`1 - 距中心距离` 再 smoothstep），不用贴图。雾：spark、glow 乘 `pot_FogFactor`（雾透过率），smoke 用 `pot_ApplyFog`。spark、glow 用 add 混合，smoke 用 alpha 混合，都不写深度、不剔除、不投影。
 - 颜色照 HDR 规则转线性后除以最大分量（至少 1），alpha 保留。
 - 回退：gfx 不可用时仍调用 `engine.burst`。`Host.burst` 改为可选，新宿主可以不实现。
 
