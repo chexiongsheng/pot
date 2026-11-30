@@ -42,47 +42,19 @@ export function defaultSky(): SkyConfig {
   }
 }
 
+/**
+ * render('post') 在 Web 宿主只剩 SSAO 参数（004 第 21.6 节）：调色、bloom、暗角、抗锯齿等由运行时用 gfx 后处理链实现，
+ * 运行时发来的 enabled 恒为 0，其余字段忽略。Web 目前没有 SSAO，只保存状态。
+ */
 export interface PostConfig {
-  /** 相机 renderPostProcessing */
-  enabled: boolean
-  /** 0 无、1 Neutral、2 ACES */
-  tonemap: number
-  /** 0 无、1 FXAA、2 SMAA */
-  antialias: number
-  exposure: number
-  contrast: number
-  saturation: number
-  filter: C4
-  temperature: number
-  tint: number
-  shadows: C4
-  highlights: C4
-  bloom: number
-  bloomThreshold: number
-  bloomScatter: number
-  bloomTint: C4
-  vignette: number
-  vignetteSmooth: number
-  vignetteColor: C4
-  grain: number
-  chromatic: number
   ao: number
   aoRadius: number
   aoDirect: number
 }
 
-/** URP Volume 组件的缺省值（未 Override 时的取值） */
+/** URP SSAO 特性缺省：强度 1.6（Clear 时设回）、半径 0.035、直接光 0.25 */
 export function defaultPost(): PostConfig {
-  return {
-    enabled: false, tonemap: 0, antialias: 0,
-    exposure: 0, contrast: 0, saturation: 0, filter: [1, 1, 1, 1],
-    temperature: 0, tint: 0, shadows: [1, 1, 1, 0], highlights: [1, 1, 1, 0],
-    bloom: 0, bloomThreshold: 0.9, bloomScatter: 0.7, bloomTint: [1, 1, 1, 1],
-    vignette: 0, vignetteSmooth: 0.2, vignetteColor: [0, 0, 0, 1],
-    grain: 0, chromatic: 0,
-    // URP SSAO 特性缺省：强度 1.6（Clear 时设回）、半径 0.035、直接光 0.25
-    ao: 1.6, aoRadius: 0.035, aoDirect: 0.25,
-  }
+  return { ao: 1.6, aoRadius: 0.035, aoDirect: 0.25 }
 }
 
 export interface QualityConfig {
@@ -162,7 +134,6 @@ export class WebRenderConfig {
   planar: PlanarConfig = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
   quality: QualityConfig = defaultQuality()
   post: PostConfig = defaultPost()
-  postCreated = false
   /** sky 或 refresh 后加一：渲染器据此重新捕捉环境反射与环境光 */
   envVersion = 0
   /** 天空配置版本（天空材质参数变化） */
@@ -197,32 +168,6 @@ export class WebRenderConfig {
 
   private setPost(o: Json): void {
     const p = this.post
-    if (!this.postCreated) {
-      this.postCreated = true
-      p.tonemap = 2
-    }
-    const enabled = int(o, 'enabled')
-    p.enabled = enabled >= 0 ? enabled > 0 : true
-    const aa = int(o, 'antialias')
-    if (aa >= 0) p.antialias = aa === 0 ? 0 : aa === 1 ? 1 : 2
-    const tm = int(o, 'tonemap')
-    if (tm >= 0) p.tonemap = tm === 0 ? 0 : tm === 1 ? 1 : 2
-    const set = (k: keyof PostConfig) => {
-      const v = num(o, k)
-      if (has(v)) (p as any)[k] = v
-    }
-    for (const k of ['exposure', 'contrast', 'saturation', 'temperature', 'tint', 'bloom', 'bloomThreshold', 'bloomScatter', 'vignette', 'vignetteSmooth', 'grain', 'chromatic'] as const) set(k)
-    const filter = arr(o, 'filter')
-    if (filter) p.filter = col(filter, [1, 1, 1, 1])
-    const bloomTint = arr(o, 'bloomTint')
-    if (bloomTint) p.bloomTint = col(bloomTint, [1, 1, 1, 1])
-    const vc = arr(o, 'vignetteColor')
-    if (vc) p.vignetteColor = col(vc, [0, 0, 0, 1])
-    const v4 = (a: number[]): C4 => [a[0] ?? 0, a[1] ?? 0, a[2] ?? 0, a.length > 3 ? a[3] : 0]
-    const sh = arr(o, 'shadows')
-    if (sh) p.shadows = v4(sh)
-    const hl = arr(o, 'highlights')
-    if (hl) p.highlights = v4(hl)
     // SSAO：intensity 0 关闭
     const ao = num(o, 'ao')
     if (has(ao)) p.ao = ao > 0 ? ao : 0
@@ -339,7 +284,6 @@ export class WebRenderConfig {
     this.rain = 0
     this.planar = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
     this.post = defaultPost()
-    this.postCreated = false
     this.skyVersion++
     this.envVersion++
   }

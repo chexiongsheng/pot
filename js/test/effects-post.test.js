@@ -191,3 +191,34 @@ test('内置后处理：宿主没有 gfxInstances 时回退到宿主 post，参�
   assert.equal(p.enabled, undefined)
   assert.equal(p.filter.length, 4)
 })
+
+test('内置后处理参数换算：白平衡、阴影高光偏移、对比度、饱和度、滤色、bloom 阈值软膝 scatter 与 tint 归一化', async () => {
+  const { scene, engine } = await setup()
+  const lut = () => engine.bakes[engine.bakes.length - 1].uniforms
+  scene.post({ tonemap: 'none' })
+  for (const v of lut().uBalance) near(v, 1, '缺省白平衡为 1')
+  assert.deepEqual([...lut().uShadows], [1, 1, 1])
+  near(lut().uTonemap[0], 0)
+
+  scene.post({ temperature: 40, shadows: [1, 1, 1, 0.1], highlights: [0, 0, 0, -0.5], contrast: 50, saturation: -100, filter: [0.5, 1, 1] })
+  const g = lut()
+  assert.ok(g.uBalance[0] > g.uBalance[2], '色温为正时偏暖')
+  near(g.uShadows[0], 1.4, '正偏移 × 4')
+  assert.equal(g.uHighlights[0], 0, '负偏移 × 1，不小于 0')
+  near(g.uContrast[0], 1.5)
+  near(g.uSaturation[0], 0)
+  assert.ok(Math.abs(g.uFilter[0] - 0.21404) < 1e-4, '滤色转线性')
+  assert.deepEqual([...g.uMidtones], [1, 1, 1])
+
+  scene.post({ bloom: 0.6, bloomThreshold: 1, bloomScatter: 0, bloomTint: [1, 0.5, 0.5] })
+  near(bind(engine, 0).uniforms.uThreshold[0], 1)
+  near(bind(engine, 0).uniforms.uKnee[0], 0.5)
+  for (let i = 11; i <= 15; i++) near(bind(engine, i).uniforms.uScatter[0], 0.05)
+  const t = bind(engine, 16).uniforms.uBloomTint
+  near(t[0] * 0.2126729 + t[1] * 0.7151522 + t[2] * 0.072175, 1, 'tint 按亮度归一化')
+  assert.ok(t[0] > t[1])
+  near(bind(engine, 16).uniforms.uBloomIntensity[0], 0.6)
+  scene.post({ bloomScatter: 1, bloomTint: [0, 0, 0] })
+  near(bind(engine, 11).uniforms.uScatter[0], 0.95)
+  assert.deepEqual([...bind(engine, 16).uniforms.uBloomTint], [1, 1, 1], '全黑 tint 退回白色')
+})

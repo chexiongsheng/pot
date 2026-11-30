@@ -2658,7 +2658,7 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 
 ### 21.7 各平台改动
 
-- Web：删除 web/rain.ts、web/particles.ts 及其在 gl.ts、render.ts 中的引用；web/post.ts 只保留离屏、MSAA 解析、深度拷贝、gfx 链的执行与最后转 sRGB，调色与 bloom 的 CPU 函数移到 `runtime/src/effects/`；`burst` 不再实现，`render('weather')` 只处理湿润与积水，`render('post')` 只处理 SSAO 参数。
+- Web：删除 web/rain.ts、web/particles.ts 及其在 gl.ts、render.ts 中的引用；web/post.ts 只保留离屏、MSAA 解析、深度拷贝、gfx 链的执行与最后转 sRGB（有链时不论 stage 都在解析后的场景目标上执行）。参数换算（白平衡、阴影高光、bloom）移到 `runtime/src/effects/post.ts`；CPU 版调色与 LUT 烘焙（gradeColor、bakeLut、色调映射）删除，改由 GPU 烘焙。`burst` 不再实现，`render('weather')` 只处理湿润与积水，`render('post')` 只保存 SSAO 参数。
 - Unity：PotRender.Weather 支持 `strands`；其余保留作回退，不删除。
 - 新平台：只需实现 21.2 的基础能力。
 

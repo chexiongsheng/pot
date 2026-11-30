@@ -409,7 +409,7 @@ export interface GfxContext {
   black: WebGLTexture
 }
 
-/** 后处理读写的画面（WebPost 给出：已解析的场景颜色目标，或 URP 后处理之后的中间目标） */
+/** 后处理读写的画面（WebPost 给出：已解析的场景颜色目标） */
 export interface PostSurface {
   fbo: WebGLFramebuffer
   tex: WebGLTexture
@@ -849,7 +849,7 @@ export class WebGfx {
     return ''
   }
 
-  /** 后处理链挂在哪：-1 没有链、0 URP 后处理之前（关闭 URP 后处理）、1 URP 后处理之后 */
+  /** 后处理链挂在哪：-1 没有链、0 URP 后处理之前、1 URP 后处理之后（Web 没有宿主内置后处理，两者都在场景目标上执行） */
   postStage(): number {
     return this.chain ? (this.chain.cfg.stage === 1 ? 1 : 0) : -1
   }

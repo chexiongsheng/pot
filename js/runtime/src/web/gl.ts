@@ -1,6 +1,6 @@
 /**
  * WebGL2 场景渲染（004 第 20.3 节，web-1 档）。
- * 光照照 PotLit 前向通道：URP BRDF（主光 + 最多 8 盏附加光）+ 平坦或三色环境光 + 发光 + exp2 雾，线性空间计算，输出线性颜色到离屏目标（post.ts 负责色调映射与转 sRGB，混合在线性空间进行）。
+ * 光照照 PotLit 前向通道：URP BRDF（主光 + 最多 8 盏附加光）+ 平坦或三色环境光 + 发光 + exp2 雾，线性空间计算，输出线性颜色到离屏目标（色调映射等由运行时的 gfx 后处理链完成，post.ts 只负责离屏与最后转 sRGB，混合在线性空间进行）。
  * 材质模式：lit / lit-twosided / lit-cutout / lit-fade / unlit / unlit-fade / additive。
  * 网格：图元（geometry.ts）与 mesh:/skin: 自定义网格（mesh.ts，按 WebMesh.version 重建缓冲）；顶点属性 0 位置、1 法线、2 UV、3 顶点色（线性）、4 切线。
  * 材质贴图照 PotLit 的 PotSample：_MainTex/_BumpMap/_MaskMap 占单元 0/1/2，_Tiling、_UVMode（网格 UV、世界或物体三平面）、_Rest、_BumpScale、_Occlusion（只作用于间接光）。
@@ -1018,16 +1018,9 @@ export class WebRenderer {
     this.screenH = height
     this.depthTex = null
     this.drawWorld(scene, camWorld, aspect, 0, !!this.planarTex, w, h, true)
-    const pc = scene.render.post
-    const stage = this.gfx.postStage()
-    if (stage === 0) {
-      // gfx.post 默认挂在 URP 后处理之前并关闭它：链读写解析后的场景目标，之后只做转 sRGB 拷贝
-      const sc = this.post.resolve()
-      if (sc) this.gfx.runPost(sc, (dst) => this.post.copyTo(sc, dst), this.depthTex)
-      this.post.end({ ...pc, enabled: false }, width, height, this.frame.time)
-    } else if (stage === 1) {
-      this.post.end(pc, width, height, this.frame.time, (t) => this.gfx.runPost(t, (dst) => this.post.copyTo(t, dst), this.depthTex))
-    } else this.post.end(pc, width, height, this.frame.time)
+    // 后处理全部是 gfx 链（内置后处理由运行时发送，游戏链与它拼在一起，004 第 21.6 节）：链读写解析后的场景目标，之后转 sRGB 拷到画布
+    if (this.gfx.postStage() >= 0) this.post.end(width, height, (t) => this.gfx.runPost(t, (dst) => this.post.copyTo(t, dst), this.depthTex))
+    else this.post.end(width, height)
     // 后处理占用了单元 0、1、2
     this.bound = [null, null, null]
   }
