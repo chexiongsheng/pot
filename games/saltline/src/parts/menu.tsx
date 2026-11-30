@@ -86,6 +86,8 @@ export function Menu({ w, ui }: { w: World; ui: GameUI }) {
   // 鼠标锁定（只在 intro、playing）：任务中鼠标藏起来用来转视角，菜单里放出来点按钮
   const wantLock = ph === 'playing' || ph === 'intro'
   if (input.cursor() !== wantLock && (wantLock ? input.focused() : true)) input.cursor(wantLock)
+  // 触屏的“交互”只在任务中靠近中继（或正在切断）时出现
+  input.touchButton('interact', ph === 'playing' && (sl.interact >= 0 || sl.hint >= 0))
   // 暂停：Esc 或失焦；暂停中 Esc 先关面板，没有面板才继续
   const focus = input.focused()
   if (wantLock && (input.pressed('escape') || (L.lastFocus !== false && !focus))) {

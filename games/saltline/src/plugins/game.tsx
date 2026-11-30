@@ -45,13 +45,13 @@ export default defineGame({
   // 一局的进度 sl、玩家设置 slSettings、HUD 提示 slHud（见 parts/state.ts）
   vars: slVars,
   // 缺省指令（WASD 移动、鼠标视角、空格跳、左键开火）之外再加一个“交互”：按住 E 切断中继
-  // 触屏：fps 套件的按钮之外加“交互”和右上角的暂停（Esc）
+  // 触屏：fps 套件的按钮之外加“交互”（靠近中继才显示，见 parts/menu.tsx）和右上角方形的暂停（Esc）
   controls: {
     actions: { interact: ['e'] },
     touch: {
       buttons: {
-        interact: { action: 'interact', label: '交互', at: [-280, -170], size: 60 },
-        pause: { key: 'escape', label: 'II', at: [-34, 34], size: 42 },
+        interact: { action: 'interact', label: '交互', at: [-220, -130], size: 68, hidden: true },
+        pause: { key: 'escape', label: '暂停', at: [-33, 33], size: 42, shape: 'square' },
       },
     },
   },
