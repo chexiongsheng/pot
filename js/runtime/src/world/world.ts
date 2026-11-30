@@ -27,6 +27,7 @@ import type { NativeMode } from './native'
 import { verifyNative } from './verify'
 import type { VerifyOptions, VerifyResult } from './verify'
 import type { Host, Vec3 } from '../host'
+import type { TouchControls } from '../touch'
 import { initialFlow } from './flow'
 import type { FlowData, FlowDef } from './flow'
 
@@ -121,11 +122,14 @@ export interface Controls {
   axes?: Record<string, string>
   /** 动作名到键（任一按住即为按下） */
   actions?: Record<string, string | string[]>
+  /** 触屏布局：摇杆、视角拖动与屏幕按钮（6.6）；按钮的 action 按 actions 换成键 */
+  touch?: TouchControls | null
 }
 
 export const DEFAULT_CONTROLS: Required<Controls> = {
   axes: { move: 'move', look: 'look' },
   actions: { jump: ['space'], fire: ['mouse0'] },
+  touch: null,
 }
 
 export const DEFAULT_SEED = 0x2f6b9d31
@@ -380,12 +384,14 @@ export class WorldService extends Service implements World {
     return this._controls
   }
 
-  /** 设置指令映射（defineGame 的 controls） */
+  /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
   setControls(controls: Controls | undefined) {
     this._controls = {
       axes: { ...DEFAULT_CONTROLS.axes, ...controls?.axes },
       actions: { ...DEFAULT_CONTROLS.actions, ...controls?.actions },
+      touch: controls?.touch ?? null,
     }
+    this._root.input.touchControls(this._controls.touch, this._controls.actions)
   }
 
   // ---------------------------------------------------------------- 流程（16.2）

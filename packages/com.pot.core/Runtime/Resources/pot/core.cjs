@@ -70,14 +70,17 @@ var pot = (() => {
     RegistryService: () => RegistryService,
     Runtime: () => Runtime,
     STATIC_CHILDREN: () => STATIC_CHILDREN,
+    STICK_RANGE: () => STICK_RANGE,
     SceneService: () => SceneService,
     Service: () => Service,
     Shader: () => Shader,
     StandardMaterial: () => StandardMaterial,
     StateService: () => StateService,
     StateTypeError: () => StateTypeError,
+    TOUCH_BASE: () => TOUCH_BASE,
     Texture: () => Texture,
     TimerService: () => TimerService,
+    TouchPad: () => TouchPad,
     UIService: () => UIService,
     UI_COMMON_PROPS: () => UI_COMMON_PROPS,
     UI_MARGIN: () => UI_MARGIN,
@@ -147,6 +150,7 @@ var pot = (() => {
     makeNode: () => makeNode,
     mapErrors: () => mapErrors,
     markFiber: () => markFiber,
+    mergeTouch: () => mergeTouch,
     nodeName: () => nodeName,
     overlap: () => overlap,
     overlappingPairs: () => overlappingPairs,
@@ -2550,33 +2554,310 @@ var pot = (() => {
     return path.startsWith(KIT_PREFIX) ? path : `data/${path}`;
   }
 
+  // runtime/src/touch.ts
+  var STICK_RANGE = 80;
+  var TOUCH_BASE = 390;
+  var SCALE_MIN = 0.8;
+  var SCALE_MAX = 3;
+  function mergeTouch(list) {
+    const items = list.filter(Boolean);
+    if (!items.length) return void 0;
+    const out = {};
+    const buttons = {};
+    let any = false;
+    for (const t of items) {
+      if (t.show !== void 0) out.show = t.show;
+      if (t.stick !== void 0) out.stick = t.stick === false ? false : { ...out.stick || {}, ...t.stick };
+      if (t.look !== void 0) out.look = t.look;
+      if (t.buttons) {
+        any = true;
+        for (const [name, b] of Object.entries(t.buttons)) buttons[name] = b ? { ...buttons[name], ...b } : null;
+      }
+    }
+    if (any) out.buttons = Object.fromEntries(Object.entries(buttons).filter(([, b]) => b));
+    return out;
+  }
+  var TouchPad = class {
+    constructor() {
+      /** 游戏最近一次请求的锁定状态（cursor(locked)） */
+      __publicField(this, "wantLock", false);
+      __publicField(this, "_config");
+      __publicField(this, "_buttons", []);
+      __publicField(this, "_fingers", /* @__PURE__ */ new Map());
+      __publicField(this, "_toggled", /* @__PURE__ */ new Set());
+      __publicField(this, "_held", /* @__PURE__ */ new Set());
+      __publicField(this, "_down", /* @__PURE__ */ new Set());
+      __publicField(this, "_up", /* @__PURE__ */ new Set());
+      __publicField(this, "_look", [0, 0]);
+      __publicField(this, "_mode", false);
+      __publicField(this, "_shown", false);
+      __publicField(this, "_maskMouse", false);
+      __publicField(this, "_placed", []);
+      __publicField(this, "_scale", 1);
+      __publicField(this, "_screen", [0, 0]);
+    }
+    /** 设置布局；actions 为 controls.actions（把按钮的 action 换成键）。返回解析不了的按钮名 */
+    configure(config, actions) {
+      this._config = config ?? void 0;
+      this._buttons = [];
+      const bad = [];
+      for (const [name, b] of Object.entries(config?.buttons ?? {})) {
+        if (!b) continue;
+        const mapped = b.action !== void 0 ? actions?.[b.action] : void 0;
+        const key = b.key ?? (Array.isArray(mapped) ? mapped[0] : mapped);
+        if (!key || !Array.isArray(b.at) || b.at.length < 2) {
+          bad.push(name);
+          continue;
+        }
+        this._buttons.push({ name, key: String(key).toLowerCase(), b });
+      }
+      this._toggled.clear();
+      return bad;
+    }
+    get config() {
+      return this._config;
+    }
+    /** 最近的输入来自触屏 */
+    get active() {
+      return this._mode;
+    }
+    /** 按钮与视角拖动正在生效 */
+    get shown() {
+      return this._shown;
+    }
+    /** 宿主模拟的 mouse0 是否要屏蔽：布局显示时，以及刚隐藏、手指还没全抬起时 */
+    get maskMouse() {
+      return this._shown || this._maskMouse;
+    }
+    /** 本帧视角拖动量（同鼠标的 look，y 向上为正） */
+    get look() {
+      return this._look;
+    }
+    /** 虚拟键：mode 0 按住、1 本帧按下、2 本帧抬起 */
+    key(name, mode) {
+      const n2 = name.toLowerCase();
+      return mode === 1 ? this._down.has(n2) : mode === 2 ? this._up.has(n2) : this._held.has(n2);
+    }
+    /** 摇杆值：最后按下的摇杆手指，y 向上为正，长度不超过 1；没有摇杆手指为 null */
+    stick() {
+      let last;
+      for (const f of this._fingers.values()) if (f.role === "stick" && !f.ended) last = f;
+      if (!last) return null;
+      const range = this._stickRange();
+      let x = (last.x - last.x0) / range;
+      let y2 = (last.y0 - last.y) / range;
+      const len = Math.hypot(x, y2);
+      if (len > 1) {
+        x /= len;
+        y2 /= len;
+      }
+      return [x, y2];
+    }
+    /** 每帧开头：读触点，更新手指用途、虚拟键与视角 */
+    sample(engine) {
+      const list = engine.touches?.() ?? null;
+      const prev = this._held;
+      this._held = /* @__PURE__ */ new Set();
+      this._look = [0, 0];
+      if (!list) {
+        this._mode = this._shown = this._maskMouse = false;
+        this._fingers.clear();
+        this._toggled.clear();
+        this._edges(prev);
+        return;
+      }
+      this._mode = true;
+      const [W, H] = engine.screen();
+      this._screen = [W, H];
+      this._scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.min(W, H) / TOUCH_BASE));
+      const cfg = this._config;
+      const show = cfg?.show ?? "lock";
+      const shown = !!cfg && show !== "never" && (show === "always" || this.wantLock);
+      if (this._shown && !shown) {
+        this._toggled.clear();
+        if (this._fingers.size) this._maskMouse = true;
+      }
+      this._shown = shown;
+      this._placed = shown ? this._place(W, H) : [];
+      const zone = this._stickZone();
+      const sens = cfg ? cfg.look ?? 0.1 : 0;
+      const seen = /* @__PURE__ */ new Set();
+      for (let i = 0; i + 3 < list.length; i += 4) {
+        const id = list[i], x = list[i + 1], y2 = list[i + 2], ended = !!list[i + 3];
+        seen.add(id);
+        let f = this._fingers.get(id);
+        if (!f) {
+          f = { role: "none", x0: x, y0: y2, x, y: y2, ended: false };
+          const b = shown ? this._hit(x, y2) : void 0;
+          if (b) {
+            f.role = "button";
+            f.button = b.name;
+            if (b.toggle && !this._toggled.delete(b.name)) this._toggled.add(b.name);
+          } else if (zone > 0 && x <= W * zone) f.role = "stick";
+          else if (shown && sens > 0) f.role = "look";
+          this._fingers.set(id, f);
+        } else if (!f.ended) {
+          const dx = x - f.x, dy = y2 - f.y;
+          if (shown && (f.role === "look" || f.role === "button" && this._placed.find((p) => p.name === f.button)?.look)) {
+            this._look[0] += dx * sens;
+            this._look[1] -= dy * sens;
+          }
+          f.x = x;
+          f.y = y2;
+        }
+        if (ended) f.ended = true;
+      }
+      if (shown) {
+        for (const f of this._fingers.values()) {
+          if (f.role !== "button") continue;
+          const p = this._placed.find((q) => q.name === f.button);
+          if (p && !p.toggle) this._held.add(p.key);
+        }
+        for (const name of this._toggled) {
+          const p = this._placed.find((q) => q.name === name);
+          if (p) this._held.add(p.key);
+        }
+      }
+      for (const [id, f] of this._fingers) if (f.ended || !seen.has(id)) this._fingers.delete(id);
+      if (!this._fingers.size) this._maskMouse = false;
+      this._edges(prev);
+    }
+    /** 帧末提交界面前：画按钮与摇杆（只在布局显示时） */
+    draw(ui) {
+      if (!this._shown) return;
+      const s = this._scale;
+      for (const p of this._placed) {
+        const on = this._held.has(p.key);
+        ui.rect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? "#ffffff59" : "#0000004d", { radius: p.r });
+        ui.border(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? "#ffffffe6" : "#ffffff8c", Math.max(1.5, 2 * s), { radius: p.r });
+        if (p.label) ui.text(p.label, p.x, p.y, { size: Math.round(Math.min(15 * s, p.r * 0.62)), align: "center", valign: "middle", bold: true, shadow: true, alpha: on ? 1 : 0.85 });
+      }
+      const zone = this._stickZone();
+      if (zone <= 0) return;
+      const range = this._stickRange();
+      let stick;
+      for (const f of this._fingers.values()) if (f.role === "stick") stick = f;
+      const [, H] = this._screen;
+      const cx = stick ? stick.x0 : 110 * s;
+      const cy = stick ? stick.y0 : H - 110 * s;
+      ui.border(cx - range, cy - range, range * 2, range * 2, "#ffffff", Math.max(1.5, 2 * s), { radius: range, alpha: stick ? 0.55 : 0.25 });
+      const v = this.stick() ?? [0, 0];
+      const kr = range * 0.42;
+      const kx = cx + v[0] * range, ky = cy - v[1] * range;
+      ui.rect(kx - kr, ky - kr, kr * 2, kr * 2, "#ffffff", { radius: kr, alpha: stick ? 0.45 : 0.18 });
+    }
+    _edges(prev) {
+      this._down.clear();
+      this._up.clear();
+      for (const k of this._held) if (!prev.has(k)) this._down.add(k);
+      for (const k of prev) if (!this._held.has(k)) this._up.add(k);
+    }
+    /** 摇杆区宽度（屏宽比例）；0 表示没有摇杆。没有配置时为左半屏 */
+    _stickZone() {
+      const st = this._config ? this._config.stick : void 0;
+      if (st === false) return 0;
+      return st?.zone ?? 0.5;
+    }
+    _stickRange() {
+      const st = this._config?.stick;
+      return (st ? st.range ?? STICK_RANGE : STICK_RANGE) * this._scale;
+    }
+    _place(W, H) {
+      const s = this._scale;
+      return this._buttons.map(({ name, key, b }) => {
+        const ax = Number(b.at[0]) || 0, ay = Number(b.at[1]) || 0;
+        return {
+          name,
+          key,
+          label: b.label ?? "",
+          x: ax < 0 || Object.is(ax, -0) ? W + ax * s : ax * s,
+          y: ay < 0 || Object.is(ay, -0) ? H + ay * s : ay * s,
+          r: (b.size ?? 64) * s / 2,
+          toggle: !!b.toggle,
+          look: !!b.look
+        };
+      });
+    }
+    /** 按下点落在哪个按钮上（判定半径放大 15%，取最近的） */
+    _hit(x, y2) {
+      let best;
+      let bestD = Infinity;
+      for (const p of this._placed) {
+        const d = Math.hypot(x - p.x, y2 - p.y);
+        if (d <= p.r * 1.15 && d < bestD) {
+          best = p;
+          bestD = d;
+        }
+      }
+      return best;
+    }
+  };
+
   // runtime/src/input.ts
   var InputService = class extends Service {
     constructor(ctx, _host) {
       super(ctx, "input");
       __publicField(this, "_host", _host);
+      /** 触屏层：摇杆、视角拖动、屏幕按钮 */
+      __publicField(this, "touchPad", new TouchPad());
     }
-    /** move：WASD/方向键，look：鼠标增量。返回 { x, y } */
+    /** move：WASD/方向键（触屏为摇杆），look：鼠标增量（触屏按钮显示时为视角拖动）。返回 { x, y } */
     axis(name = "move") {
+      const pad = this.touchPad;
+      if (name === "move") {
+        const s = pad.stick();
+        if (s) return { x: s[0], y: s[1] };
+      } else if (name === "look" && pad.shown) {
+        return { x: pad.look[0], y: pad.look[1] };
+      }
       const [x, y2] = this._host.engine.axis(name);
       return { x, y: y2 };
     }
     /** 按住。鼠标按键用 mouse0（左）、mouse1（右）、mouse2（中） */
     key(name) {
-      return this._host.engine.key(name, 0);
+      return this._key(name, 0);
     }
     /** 本帧按下 */
     pressed(name) {
-      return this._host.engine.key(name, 1);
+      return this._key(name, 1);
     }
     /** 本帧抬起 */
     released(name) {
-      return this._host.engine.key(name, 2);
+      return this._key(name, 2);
     }
-    /** 锁定并隐藏鼠标（第一人称视角）；false 释放。不传参数时只返回当前是否锁定 */
+    _key(name, mode) {
+      const pad = this.touchPad;
+      if (pad.key(name, mode)) return true;
+      if (pad.maskMouse && name.toLowerCase() === "mouse0") return false;
+      return this._host.engine.key(name, mode);
+    }
+    /** 锁定并隐藏鼠标（第一人称视角）；false 释放。不传参数时只返回当前是否锁定；触屏时返回游戏请求的状态（手机没有指针锁） */
     cursor(locked) {
-      if (locked !== void 0) this._host.engine.cursor(locked);
-      return this._host.engine.cursorLocked();
+      if (locked !== void 0) {
+        this.touchPad.wantLock = !!locked;
+        this._host.engine.cursor(locked);
+      }
+      return this.touchPad.active ? this.touchPad.wantLock : this._host.engine.cursorLocked();
+    }
+    /**
+     * 触屏布局（004 第 6.6 节）：摇杆、视角拖动与屏幕按钮；undefined 恢复为只有左半屏摇杆。
+     * 用 World 时写在 defineGame 的 controls.touch 里，不用直接调。actions 用来把按钮的 action 换成键
+     */
+    touchControls(config, actions) {
+      const bad = this.touchPad.configure(config, actions);
+      if (bad.length) this.ctx.logger("input").warn("触屏按钮 %s 没有可用的键（action 不在 controls.actions 里，或缺少 at）", bad.join("、"));
+    }
+    /** 最近的输入是否来自触屏 */
+    touching() {
+      return this.touchPad.active;
+    }
+    /** 运行时每帧开头调用：读触点 */
+    beginFrame() {
+      this.touchPad.sample(this._host.engine);
+    }
+    /** 运行时每个游戏帧提交界面前调用：触屏按钮画在最上层 */
+    drawTouch(ui) {
+      this.touchPad.draw(ui);
     }
     /** 鼠标位置（像素，左上角为原点，与 ctx.ui 坐标一致） */
     mouse() {
@@ -7591,6 +7872,8 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
       Object.assign(out.axes, c.axes);
       Object.assign(out.actions, c.actions);
     }
+    const touch = mergeTouch(list.map((c) => c.touch));
+    if (touch) out.touch = touch;
     return out;
   }
   function kitOf(kind, name) {
@@ -9503,7 +9786,8 @@ TS：${r.layout.text}
   // runtime/src/world/world.ts
   var DEFAULT_CONTROLS = {
     axes: { move: "move", look: "look" },
-    actions: { jump: ["space"], fire: ["mouse0"] }
+    actions: { jump: ["space"], fire: ["mouse0"] },
+    touch: null
   };
   var DEFAULT_SEED = 795581745;
   var DELTA_INPUTS = /* @__PURE__ */ new Set(["look"]);
@@ -9668,12 +9952,14 @@ TS：${r.layout.text}
     get controls() {
       return this._controls;
     }
-    /** 设置指令映射（defineGame 的 controls） */
+    /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
     setControls(controls) {
       this._controls = {
         axes: { ...DEFAULT_CONTROLS.axes, ...controls?.axes },
-        actions: { ...DEFAULT_CONTROLS.actions, ...controls?.actions }
+        actions: { ...DEFAULT_CONTROLS.actions, ...controls?.actions },
+        touch: controls?.touch ?? null
       };
+      this._root.input.touchControls(this._controls.touch, this._controls.actions);
     }
     // ---------------------------------------------------------------- 流程（16.2）
     /** 当前流程状态（只读快照）；没有 flow 时为 play */
@@ -10642,8 +10928,12 @@ TS：${r.layout.text}
       const clock = this.root.clock;
       const frame = clock.frame;
       this.root.loading.pump();
+      this.root.input.beginFrame();
       clock.tick(dt);
-      if (clock.frame !== frame) this.root.ui.flush();
+      if (clock.frame !== frame) {
+        this.root.input.drawTouch(this.root.ui);
+        this.root.ui.flush();
+      }
     }
     /** 卸载所有单元（服务保留，state 保留） */
     async stop() {
@@ -10789,6 +11079,16 @@ TS：${r.layout.text}
         wheel: () => I.Wheel(),
         focused: () => I.Focused(),
         textInput: () => I.TextInput(),
+        touches: () => {
+          const n2 = I.Touches();
+          if (n2 < 0) return null;
+          const out = [];
+          for (let i = 0; i < n2; i++) {
+            I.TouchAt(i);
+            out.push(I.tid, I.tx, I.ty, I.tend);
+          }
+          return out;
+        },
         uiSubmit: (list) => U.Submit(list),
         uiMeasure: (text, size, flags) => {
           U.Measure(text, size, flags);

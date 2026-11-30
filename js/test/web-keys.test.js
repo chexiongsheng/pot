@@ -99,46 +99,46 @@ test('web-keys：同一帧按下又抬起时，本帧算按住，抬起推迟到
   assert.equal(input.key('space', 2), false)
 })
 
-test('web-keys：触屏第一根手指模拟 mouse0，左半屏手指是 move 摇杆', () => {
-  const { WebInput, STICK_RANGE } = web()
-  assert.equal(STICK_RANGE, 80)
+test('web-keys：触屏第一根手指模拟 mouse0，touches() 给出全部触点', () => {
+  const { WebInput } = web()
   const input = new WebInput()
-  // 右半屏轻点：鼠标先移到触点，同帧抬起也能被界面看到
-  input.touchStart(1, 300, 100, 400)
+  assert.equal(input.touches(), null, '没碰过触屏时为 null')
+  // 轻点：鼠标先移到触点，同帧抬起也能被界面看到；抬起的手指本帧带 ended=1 再出现一次
+  input.touchStart(1, 300, 100)
   input.touchEnd(1)
   assert.deepEqual([input.mouseX, input.mouseY], [300, 100])
   assert.equal(input.key('mouse0', 1), true)
   assert.equal(input.key('mouse0', 0), true)
-  assert.deepEqual(input.axis('move'), [0, 0], '右半屏不是摇杆')
+  assert.deepEqual(input.touches(), [1, 300, 100, 1])
   input.endFrame()
   assert.equal(input.key('mouse0', 2), true)
+  assert.deepEqual(input.touches(), [], '抬起的手指下一帧不再出现')
   input.endFrame()
 
-  // 左半屏按下拖动：摇杆，y 向上为正，超出满量程按长度归一
+  // 拖动：第一根手指同时模拟鼠标，计入 look；move 轴只读键盘
   input.keyEvent('KeyW', true)
-  input.touchStart(2, 100, 200, 400)
-  assert.deepEqual(input.axis('move'), [0, 0], '有摇杆手指时取摇杆值，代替键盘')
+  input.touchStart(2, 100, 200)
   input.touchMove(2, 140, 200)
-  assert.deepEqual(input.axis('move'), [0.5, 0])
   input.touchMove(2, 100, 40)
-  assert.deepEqual(input.axis('move'), [0, 1])
-  // 第一根手指同时模拟鼠标：拖动计入 look
   assert.deepEqual(input.axis('look'), [0, 16], '(40, 0) 与 (-40, -160) 两次位移 × 0.1，y 取反')
+  assert.deepEqual(input.axis('move'), [0, 1], '摇杆在运行时 touch.ts，宿主的 move 只读键盘')
   input.endFrame()
 
-  // 第二根手指在右半屏：鼠标仍跟第一根
-  input.touchStart(3, 350, 50, 400)
+  // 第二根手指：鼠标仍跟第一根
+  input.touchStart(3, 350, 50)
   assert.equal(input.key('mouse0', 1), false)
   assert.deepEqual([input.mouseX, input.mouseY], [100, 40])
+  assert.deepEqual(input.touches(), [2, 100, 40, 0, 3, 350, 50, 0])
   input.touchEnd(2)
-  assert.deepEqual(input.axis('move'), [0, 1], '摇杆手指抬起后回到键盘')
   assert.equal(input.key('mouse0', 2), true)
   input.endFrame()
-  input.touchStart(4, 380, 60, 400)
+  input.touchStart(4, 380, 60)
   assert.equal(input.key('mouse0', 1), true, '模拟鼠标的手指抬起后，下一根按下的手指接替')
   input.blur()
   assert.equal(input.key('mouse0', 0), false)
-  assert.deepEqual(input.axis('move'), [0, 0])
+  assert.deepEqual(input.touches(), [3, 350, 50, 1, 4, 380, 60, 1], '失焦时所有手指标为抬起')
+  input.touchMode = false
+  assert.equal(input.touches(), null, '回到鼠标后为 null')
 })
 
 test('web-keys：滚轮格数与键入文字', () => {

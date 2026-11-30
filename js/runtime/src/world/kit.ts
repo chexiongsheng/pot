@@ -8,6 +8,7 @@ import { isPrefab } from './node'
 import type { Prefab } from './node'
 import type { BlockDef } from './registry'
 import type { Controls, World } from './world'
+import { mergeTouch } from '../touch'
 
 const KIT_NAME = /^[a-z][a-z0-9-]*$/
 const KIT = Symbol.for('pot.kit')
@@ -149,7 +150,7 @@ export function mergeKitVars(kits: readonly Kit[], own: Record<string, any> | un
   return { vars: any ? out : undefined, errors }
 }
 
-/** 合并键位：套件按顺序、游戏最后，按动作名（轴名）覆盖 */
+/** 合并键位：套件按顺序、游戏最后，按动作名（轴名）覆盖；触屏布局按按钮名覆盖 */
 export function mergeControls(kits: readonly Kit[], own: Controls | undefined): Controls | undefined {
   const list = [...kits.map((k) => k.controls), own].filter(Boolean) as Controls[]
   if (!list.length) return undefined
@@ -158,6 +159,8 @@ export function mergeControls(kits: readonly Kit[], own: Controls | undefined): 
     Object.assign(out.axes!, c.axes)
     Object.assign(out.actions!, c.actions)
   }
+  const touch = mergeTouch(list.map((c) => c.touch))
+  if (touch) out.touch = touch
   return out
 }
 

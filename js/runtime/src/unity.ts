@@ -112,6 +112,16 @@ export function createUnityHost(): Host {
       wheel: () => I.Wheel(),
       focused: () => I.Focused(),
       textInput: () => I.TextInput(),
+      touches: () => {
+        const n = I.Touches()
+        if (n < 0) return null
+        const out: number[] = []
+        for (let i = 0; i < n; i++) {
+          I.TouchAt(i)
+          out.push(I.tid, I.tx, I.ty, I.tend)
+        }
+        return out
+      },
       uiSubmit: (list) => U.Submit(list),
       uiMeasure: (text, size, flags) => {
         U.Measure(text, size, flags)

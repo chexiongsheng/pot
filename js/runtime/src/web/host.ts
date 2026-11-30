@@ -128,6 +128,7 @@ export function createWebHost(options: WebHostOptions): WebHost {
     wheel: () => input.wheel(),
     focused: () => platform.focused(),
     textInput: () => input.textInput(),
+    touches: () => input.touches(),
     uiSubmit: (list) => ui.submit(list),
     uiMeasure: (text, size, flags) => ui.measure(text, size, flags),
     gfxBackend: () => (gfx ? 'webgl2' : ''),

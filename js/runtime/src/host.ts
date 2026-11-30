@@ -75,6 +75,11 @@ export interface Engine {
   focused(): boolean
   /** 本帧键入的文字（退格为 \b，回车为 \n）；同一帧内多次调用结果相同 */
   textInput?(): string
+  /**
+   * 本帧的触点（004 第 20.4 节）：扁平数组 [id, x, y, ended, ...]，像素、左上角为原点（同 mouse）；
+   * 本帧抬起的手指带 ended = 1 再出现一次。最近的输入不是触屏时返回 null；旧宿主可不实现
+   */
+  touches?(): number[] | null
 
   // ---- 2D 绘制 ----
   /** 提交本帧绘制命令（格式见 PotUI.cs） */

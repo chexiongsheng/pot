@@ -46,7 +46,6 @@ namespace Pot
                         if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) ax += 1;
                         if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) ay -= 1;
                         if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) ay += 1;
-                        TouchMove();
                         break;
                     case "look":
                         ax = Input.GetAxis("Mouse X");
@@ -57,30 +56,44 @@ namespace Pot
             catch (Exception) { }
         }
 
-        static readonly Dictionary<int, Vector2> touchStart = new Dictionary<int, Vector2>();
+        // ---- 触屏（004 第 20.4 节）：摇杆与屏幕按钮在运行时的 touch.ts，这里只给触点 ----
 
-        /// <summary>移动端：屏幕左半边触摸作为虚拟摇杆（以按下点为中心，拖动 80px 为满量程）</summary>
-        static void TouchMove()
+        /// <summary>TouchAt 的返回值：手指 id、位置（左上角为原点，像素）、本帧是否抬起（1 / 0）</summary>
+        [Preserve] public static float tid, tx, ty, tend;
+
+        static bool touchMode;
+        static Vector3 touchMouse;
+
+        /// <summary>本帧触点个数（含本帧抬起的）；最近的输入不是触屏（鼠标动过）时返回 -1。之后用 TouchAt(i) 逐个取</summary>
+        [Preserve]
+        public static int Touches()
         {
-            for (var i = 0; i < Input.touchCount; i++)
+            try
             {
-                var t = Input.GetTouch(i);
-                if (t.phase == TouchPhase.Began)
+                var n = Input.touchCount;
+                // Unity 用触屏模拟鼠标，手指离开后鼠标位置停在最后的触点；没有手指时鼠标又动了，才是真鼠标
+                if (n > 0)
                 {
-                    if (t.position.x <= Screen.width * 0.5f) touchStart[t.fingerId] = t.position;
-                    continue;
+                    touchMode = true;
+                    touchMouse = Input.mousePosition;
                 }
-                if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
-                {
-                    touchStart.Remove(t.fingerId);
-                    continue;
-                }
-                Vector2 start;
-                if (!touchStart.TryGetValue(t.fingerId, out start)) continue;
-                var d = Vector2.ClampMagnitude((t.position - start) / 80f, 1f);
-                ax = d.x;
-                ay = d.y;
+                else if (touchMode && Input.mousePosition != touchMouse) touchMode = false;
+                return touchMode ? n : -1;
             }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+
+        [Preserve]
+        public static void TouchAt(int i)
+        {
+            var t = Input.GetTouch(i);
+            tid = t.fingerId;
+            tx = t.position.x;
+            ty = Screen.height - t.position.y;
+            tend = t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled ? 1f : 0f;
         }
 
         static bool TryKeyCode(string name, out KeyCode code)

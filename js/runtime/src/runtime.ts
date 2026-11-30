@@ -173,9 +173,14 @@ export class Runtime {
     const frame = clock.frame
     // 先放行等帧的加载（热重载中 async 单元的 loading.step）
     this.root.loading.pump()
+    // 触点在帧开头读一次，本帧的游戏逻辑看到同一份摇杆、按钮与视角
+    this.root.input.beginFrame()
     clock.tick(dt)
     // 只有游戏帧推进（update 执行过）才提交 UI；暂停/冻结时保留上一帧画面
-    if (clock.frame !== frame) this.root.ui.flush()
+    if (clock.frame !== frame) {
+      this.root.input.drawTouch(this.root.ui)
+      this.root.ui.flush()
+    }
   }
 
   /** 卸载所有单元（服务保留，state 保留） */

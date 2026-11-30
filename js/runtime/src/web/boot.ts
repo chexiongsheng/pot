@@ -112,12 +112,10 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   // ---- 指针锁 ----
   let wantLock = false
   let retryLock = false
-  /** 最近的输入来自触屏：不请求指针锁（手机浏览器不支持或会报错） */
-  let touchMode = false
   const isLocked = () => document.pointerLockElement === glCanvas
   const requestLock = () => {
     retryLock = false
-    if (touchMode) {
+    if (input.touchMode) {
       retryLock = true
       return
     }
@@ -197,7 +195,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     return [e.clientX - r.left, e.clientY - r.top]
   }
   on(glCanvas, 'mousedown', (e: MouseEvent) => {
-    touchMode = false
+    input.touchMode = false
     container.focus()
     audio.unlock()
     if (retryLock && wantLock) requestLock()
@@ -220,10 +218,9 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     }
   }
   on(glCanvas, 'touchstart', (e: TouchEvent) => {
-    touchMode = true
     container.focus()
     audio.unlock()
-    touches(e, (id, x, y) => input.touchStart(id, x, y, container.clientWidth))
+    touches(e, (id, x, y) => input.touchStart(id, x, y))
   }, { passive: false })
   on(glCanvas, 'touchmove', (e: TouchEvent) => touches(e, (id, x, y) => input.touchMove(id, x, y)), { passive: false })
   const touchEnd = (e: TouchEvent) => {
