@@ -38,10 +38,10 @@
 | `text({ text, width, height, size, color, bold, letterSpacing })` | 生成文字贴图，用于贴花 |
 | `mesh(name, data \| () => data, { key })` | 注册程序化网格，`shape: 'mesh:name'` 使用。`data` 为 `{ positions, normals, uvs, colors, indices, tangents? }`（`tangents` 每顶点 xyzw，引擎坐标，副切线 = cross(normal, tangent.xyz)·w；省略时有 uvs 就自动计算，自定义着色器从 `vTangent` 读到），左手系、+Z 为前、顺时针为正面；`colors` 为 RGBA（默认 sRGB；`colorSpace: 'linear'` 表示已是线性值、原样写入，three 的顶点色直接用这个），Float32 存储不截断，大于 1 作亮度倍数、Bloom 能吃到，材质开 `vertexColors` 才生效。移植 Three.js 建模代码用 `toMesh()` 转换（见 pitfalls）。网格在 Runner 里跨热重载保留：给了字符串 `key` 且与上次相同就直接复用，`data` 写成函数时连生成也跳过；`key: true` 按内容算哈希（仍要生成，只省上传）；不给 key 每次都上传（每帧变的动态网格）。蒙皮：`data` 加 `boneIndices`（每顶点 1 到 4 个骨骼下标）、可选 `boneWeights`（省略为第一根权重 1）与 `bindPoses`（每根 16 个数；省略为单位矩阵，即顶点已在各自骨骼的局部空间），再用 `spawn({ shape: 'mesh:name', bones: [骨骼实体…] })` 建成蒙皮网格，之后只移动骨骼实体。蒙皮实体没有碰撞体，不能用运行时着色器。自定义顶点属性：`data.attributes = { aSize: { size: 1, data }, aAxis: { size: 4, data } }`（或直接给数组，size 按长度/顶点数推出），最多 7 个、每个 1 到 4 个 float，原样传（不转线性、可大于 1），着色器侧见 `gfx.shader` 的 `attributes`；不能与蒙皮同用 |
 | `view({ near, far })` / `quality({ renderScale, shadowDistance, shadowResolution, shadowCascades })` | 相机与画质 |
-| `sky(...)` / `ambient(...)` / `fog(...)` / `weather({ wetness, puddles, rain, drops })` | 程序化天空、环境光、高度雾、雨与湿地；雨丝由运行时用 gfx 实例绘制（各平台一致，`drops: 0` 不画雨丝） |
+| `sky(...)` / `ambient(...)` / `fog(...)` / `weather({ wetness, puddles, rain, drops })` | 程序化天空、环境光、高度雾、雨与湿地；雨丝由运行时用 gfx 实例绘制（各平台一致，`drops: 0` 不画雨丝；`gfx.supported` 为 false 时没有雨丝，湿润与波纹仍在） |
 | `reflection({ enabled, height, scale, exclude, shadows })` | 地面平面反射，`exclude` 为不进反射的层 |
 | `post({ tonemap, exposure, contrast, saturation, bloom, vignette, vignetteColor, grain, chromatic, ao, antialias, ... })` | 后处理，只改传入字段；受伤红晕用 `vignetteColor` 而不是 UI 叠框。调色、bloom、暗角、颗粒、FXAA 由运行时的 gfx 链实现（SMAA 按 FXAA），SSAO 由宿主实现 |
-| `burst({ kind: 'spark' \| 'glow' \| 'smoke', pos, dir, color, count, ... })` | 一次性粒子，运行时模拟并用 gfx 实例绘制，随时钟暂停 |
+| `burst({ kind: 'spark' \| 'glow' \| 'smoke', pos, dir, color, count, ... })` | 一次性粒子，运行时模拟并用 gfx 实例绘制，随时钟暂停；`gfx.supported` 为 false 时不画 |
 
 ### 自定义着色器（ctx.gfx，GLSL ES 3.10）
 
