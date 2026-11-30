@@ -30,18 +30,18 @@ controls: {
   actions: { interact: ['e'] },
   touch: {
     show: 'lock',                           // lock（游戏锁定鼠标时显示，缺省）、always、never
-    stick: { zone: 0.5, range: 80 },        // 左侧 zone 屏宽内按下的手指是 move 摇杆；false 关闭
+    stick: { zone: 0.45, range: 58, sprint: 'sprint' }, // 左侧 zone 屏宽内按下处出现浮动摇杆；推到底向前时按住 sprint；false 关闭
     look: 0.1,                              // 按钮与摇杆以外的手指拖动转视角，每像素的量；0 关闭
     buttons: {
-      interact: { action: 'interact', label: '交互', at: [-280, -170], size: 60 }, // 按住动作映射的第一个键
-      pause: { key: 'escape', label: 'II', at: [-34, 34], size: 42 },              // 或直接给键
-      aim: null,                                                                   // 删掉套件的
+      interact: { action: 'interact', label: '交互', at: [-220, -130], size: 68, hidden: true }, // 按住动作映射的第一个键；hidden 缺省藏起
+      pause: { key: 'escape', label: '暂停', at: [-33, 33], size: 42, shape: 'square' },         // 或直接给键；方形
+      aim: null,                                                                                 // 删掉套件的
     },
   },
 },
 ```
 
-`at` 是按钮中心，负数从右边、下边量；位置、尺寸、摇杆 `range` 按 `min(屏宽, 屏高) / 390` 缩放。`toggle: true` 点一下按住、再点放开；`look: true` 按住时拖动同时转视角（开火键用）。按钮按的是虚拟键，`w.cmd()`、`ctx.input`、界面都读得到；按钮显示时手指模拟的 `mouse0` 与 `look` 被屏蔽，不会边转视角边开火。fps 套件自带开火、瞄准、换弹、跳、蹲、疾跑。没有配置时只有左半屏摇杆。
+`at` 是按钮中心，负数从右边、下边量；位置、尺寸、字号（`textSize`，缺省 12）、摇杆 `range`（缺省 58）按 `min(屏宽, 屏高) / 390` 缩放。摇杆是浮动的：手指在左侧按下处出现，没按时不画。`shape` 为 `circle`（缺省）或 `square`。`toggle: true` 点一下按住、再点放开；`look: true` 按住时拖动同时转视角（开火键用）。`hidden: true` 的按钮缺省藏起，在界面里每帧调 `ctx.input.touchButton(名字, 是否显示)` 按需显示（如靠近可交互物时），藏起时会放开（含切换式），重新配置后回到缺省。按钮按的是虚拟键，`w.cmd()`、`ctx.input`、界面都读得到；按钮显示时手指模拟的 `mouse0` 与 `look` 被屏蔽，不会边转视角边开火。fps 套件自带开火（右下大圆）、瞄准、换弹、跳跃（围在开火旁的三个小圆），摇杆推到底疾跑，没有蹲按钮。没有配置时只有左半屏摇杆。
 
 ## 积木与预制件
 

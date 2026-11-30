@@ -169,7 +169,7 @@ const rgba = c.pixels(true)           // 非预乘 RGBA8；true = 行序从下�
 
 ## ctx.input
 
-`axis('move')`：WASD/方向键/触屏左半屏摇杆，返回 `{ x, y }`；`axis('look')`：鼠标增量（触屏按钮显示时为手指拖动）。`key(name)` 按住、`pressed(name)` 本帧按下、`released(name)` 本帧抬起，触屏按钮按的虚拟键也算。键名不区分大小写，用 Unity KeyCode 名（`space`、`a`、`1`、`leftshift`）。`touching()` 最近的输入是否来自触屏；`touchControls(配置)` 设触屏按钮（用 World 时写 `controls.touch`）。
+`axis('move')`：WASD/方向键/触屏左侧浮动摇杆，返回 `{ x, y }`；`axis('look')`：鼠标增量（触屏按钮显示时为手指拖动）。`key(name)` 按住、`pressed(name)` 本帧按下、`released(name)` 本帧抬起，触屏按钮按的虚拟键也算。键名不区分大小写，用 Unity KeyCode 名（`space`、`a`、`1`、`leftshift`）。`touching()` 最近的输入是否来自触屏；`touchControls(配置)` 设触屏按钮（用 World 时写 `controls.touch`）；`touchButton(名字, 是否显示)` 显示或藏起一个触屏按钮（配 `hidden: true` 按需显示，每帧调用）。
 
 ## ctx.ui
 
