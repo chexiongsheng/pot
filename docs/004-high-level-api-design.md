@@ -2481,10 +2481,17 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 
 - `js/scripts/build.js` 增加 `dist/web.js`（入口 `js/runtime/src/web/index.ts`，含运行时核心）。
 - `pot web <游戏目录> [输出目录]`（缺省 `<游戏目录>/.pot/web`）：先 `buildRelease` 到临时目录，再写出：
-  - `index.html`：一个全屏画布、加载提示，依次加载 `pot-web.js`、`game.js`，然后调用 `pot.web.boot()`。
+  - `index.html`：一个全屏画布与加载界面，先下载 `pot-web.js`、`game.js`，然后调用 `pot.web.boot()`。
   - `pot-web.js`：`dist/web.js` 的副本。
   - `game.js`：`globalThis.__potFiles = { 路径: 文本 }`（manifest.json、data/**）与屏蔽层包裹的 `globalThis.__potBundle`（20.7）。
-- 页面入口 `pot.web.boot(options?)`：建画布与宿主，`createRuntime(host)` 后 `start()`；启动期间每帧调 `root.loading.pump()` 并把 `host.loading` 的进度显示在加载提示上；运行后每帧 `runtime.tick(dt)`（dt 上限 0.1 秒），再渲染场景与界面。页面隐藏时暂停。
+- 页面入口 `pot.web.boot(options?)`：建画布与宿主，`createRuntime(host)` 后 `start()`；启动期间每帧调 `root.loading.pump()` 并把 `host.loading` 的进度显示在加载界面上；运行后每帧 `runtime.tick(dt)`（dt 上限 0.1 秒），再渲染场景与界面。页面隐藏时暂停。
+- 加载界面照 Runner 外壳的 `DrawLoading`：`#pot-loading` 是不透明的全屏层，居中显示游戏名、6 像素高的进度条和一行文字（`42%  阶段`），遮住启动中的半成品场景。用 DOM 而不是画布画，原因：
+  - 页面一打开就显示，不用等两个脚本下载完；
+  - 进度未知时的来回滑块是 CSS transform 动画，运行时执行长段同步代码、帧循环停住时浏览器仍能播放；
+  - 报错文字可以选中复制。
+- 下载阶段：`index.html` 的内联脚本按顺序 `fetch` 两个文件，进度 = 已读字节 ÷ 构建时写进页面的两个文件大小之和（流读出的是解压后的字节，与服务器是否压缩无关）。读完包成 Blob（末尾加 `//# sourceURL=原地址`，报错里仍是原文件名），用 `<script>` 加载，不用 eval。`file:` 协议、没有 `fetch` 或流、读取或 Blob 脚本失败时退回 `<script src>`，进度条改为来回滑块。
+- 启动阶段：`boot()` 接管同一个元素（`web/splash.ts`），progress 小于 0 时显示滑块、不显示百分比。下载与启动各算各的进度（同 Unity：WebGL 加载器的进度条之后是外壳的加载界面）。启动成功后隐藏；失败或运行中报错时整个元素换成左上角的红色错误文字，底色半透明。
+- `boot({ loadingElement })` 传入的元素里没有进度条（`.pot-bar`）时，只写文字，兼容自写的测试页面。
 - 验收时用 `pot web` 产出的目录做静态预览，在浏览器里实际操作。
 
 ### 20.7 可移植契约与屏蔽层
@@ -2520,7 +2527,8 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 | `touch.test.js` | 运行时的触屏层：无配置时的左半屏浮动摇杆；摇杆推到底触发 `sprint`；按钮按下、切换式、带 `look` 的按钮、方形按钮、`hidden` 与 `touchButton`；视角拖动；布局显示时屏蔽模拟的 `mouse0`；触屏时 `cursor()` 返回请求状态；`controls.touch` 按按钮名合并 |
 | `web-scene.test.js` | `WebScene` 的层级与局部、世界变换；`setTransforms` 的四种 flags；`getVec('rotation')` 与 Unity 一致的欧拉角范围；`lookAt`；默认相机与环境 |
 | `web-ui.test.js` | 命令串解析；`uiMeasure` 的断行与行高（用假的测量函数） |
-| `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined` |
+| `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined`；`index.html` 带加载界面与两个文件的字节数 |
+| `web-splash.test.js` | 加载界面的文字与进度条：进度未知时滑块、不显示百分比；已知时宽度与百分比；报错与隐藏；没有进度条的元素只写文字 |
 | `web-host.test.js` | 不含 DOM 的 Web 宿主（`WebScene` 加空渲染）上跑 hello-tsx 的发布包与 `tests/*.json`，结果哈希与无画面宿主相同 |
 | `portable.test.js` | `pot check` 能指出游戏源码里的 `window`、`document.title` 等，属性访问 `a.window` 与局部变量不报 |
 
