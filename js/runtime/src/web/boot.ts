@@ -87,7 +87,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const imageCache = new Map<string, { src: unknown; canvas: HTMLCanvasElement }>()
   const images = (texId: number, tint: string) => {
     const t = scene.textures.get(texId)
-    if (!t) return null
+    // gfx.bake 的贴图只在 GPU 上，界面（canvas 2D）画不了
+    if (!t || t.gpu) return null
     const key = `${texId}|${tint}`
     let e = imageCache.get(key)
     if (!e || e.src !== t) {

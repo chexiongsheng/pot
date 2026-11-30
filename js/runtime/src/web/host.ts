@@ -140,6 +140,8 @@ export function createWebHost(options: WebHostOptions): WebHost {
       gfxUniformArray: (id: number, name: string, data: ArrayBuffer) => gfx.uniformArray(id, name, data),
       gfxTexture: (id: number, name: string, tex: number) => gfx.texture(id, name, tex),
       gfxInstances: (id: number, count: number, layout: string, data: ArrayBuffer) => gfx.instances(id, count, layout, data),
+      gfxBakeBegin: () => gfx.bakeBegin(),
+      gfxBake: (bind: number, program: string, width: number, height: number, targets: string, blend: number) => gfx.bake(bind, program, width, height, targets, blend),
     } : {}),
     mesh: (name, positions, normals, uvs, colors, indices, key) => scene.meshes.register(name, positions, normals, uvs, colors, indices, key),
     meshCached: (name, key) => scene.meshes.cached(name, key),

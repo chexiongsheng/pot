@@ -17,6 +17,8 @@ function fakeGL() {
       if (typeof key === 'string' && /^[A-Z][A-Z0-9_]*$/.test(key)) return 0
       if (key === 'getProgramParameter') return (_p, k) => (k === 0 ? true : 0)
       if (key === 'getActiveUniform') return () => null
+      if (key === 'checkFramebufferStatus') return () => 0
+      if (key === 'getParameter') return () => 8
       return () => ({})
     },
   })
@@ -233,5 +235,58 @@ test('Web 宿主：传入 gfx 时 gfxBackend 为 webgl2，调用转给 WebGfx；
   assert.equal(gfx.find(id).uniforms.get('u')[0], 2)
   assert.equal(e.gfxProgram('p', 'void main(){}', 'void main(){}'), '')
   assert.equal(e.gfxInstances(id, 1, 'a:2', new Float32Array(2).buffer), '')
+  const bk = e.gfxBakeBegin()
+  assert.ok(bk < 0)
+  assert.match(e.gfxBake(bk, 'p', 2, 2, 'rgba8', 0), /^\d+$/)
   assert.equal(host.unsupported.size, 0)
+})
+
+test('parseTargets：格式、mip、wrap、filter、aniso 的缺省与退化（同 PotGfx.Bake）', () => {
+  const W = web()
+  assert.deepEqual(W.parseTargets('rgba8,1,0,2,8'), [{ format: 'rgba8', mip: true, clamp: false, filter: 2, aniso: 8 }])
+  // 空项忽略；格式去空白；filter 缺省为三线性，没有 mip 时退成双线性；aniso 缺省 1
+  assert.deepEqual(W.parseTargets(' srgb ,0,1;;r8'), [
+    { format: 'srgb', mip: false, clamp: true, filter: 1, aniso: 1 },
+    { format: 'r8', mip: false, clamp: false, filter: 1, aniso: 1 },
+  ])
+  assert.deepEqual(W.parseTargets('rgba16f,1,0,1,x')[0], { format: 'rgba16f', mip: true, clamp: false, filter: 1, aniso: 1 })
+  assert.equal(W.parseTargets('rgba8,1,0,0')[0].filter, 0)
+  assert.equal(W.parseTargets('rgba8,1,0,2, 4 ')[0].aniso, 4)
+  assert.equal(W.parseTargets(''), '目标数应为 1 到 8')
+  assert.equal(W.parseTargets(Array(9).fill('rgba8').join(';')), '目标数应为 1 到 8')
+})
+
+test('WebGfx.bake：句柄、程序、尺寸、目标数校验；成功时登记 GPU 贴图，销毁后下一帧回收', () => {
+  const W = web()
+  const deleted = []
+  const gl = new Proxy(fakeGL(), { get: (t, k) => (k === 'deleteTexture' ? (x) => deleted.push(x) : t[k]) })
+  const gfx = new W.WebGfx(gl, { texture: () => null, white: {}, black: {} })
+  const scene = new W.WebScene()
+  gfx.attach(scene)
+  assert.equal(gfx.bake(-99, 'p', 4, 4, 'rgba8', 0), '!无效的烘焙句柄')
+  let id = gfx.bakeBegin()
+  assert.equal(id, -1)
+  assert.equal(gfx.bake(id, 'nope', 4, 4, 'rgba8', 0), '!程序不存在：nope')
+  // 句柄用过即失效（出错也一样）
+  assert.equal(gfx.bake(id, 'nope', 4, 4, 'rgba8', 0), '!无效的烘焙句柄')
+  assert.equal(gfx.program('p', 'void main(){}', 'void main(){}'), '')
+  assert.equal(gfx.bake(gfx.bakeBegin(), 'p', 0, 4, 'rgba8', 0), '!尺寸无效：0x4')
+  assert.equal(gfx.bake(gfx.bakeBegin(), 'p', 4, 9000, 'rgba8', 0), '!尺寸无效：4x9000')
+  assert.equal(gfx.bake(gfx.bakeBegin(), 'p', 4, 4, ';', 0), '!目标数应为 1 到 8')
+  id = gfx.bakeBegin()
+  assert.equal(id, -5)
+  gfx.uniform(id, 'uK', 1, 2, 0, 0, 0)
+  const ids = gfx.bake(id, 'p', 8, 4, 'rgba16f,1,1,2,4;r8,0,0,0', 0).split(',').map(Number)
+  assert.equal(ids.length, 2)
+  assert.equal(gfx.find(id), undefined)
+  const t0 = scene.textures.get(ids[0])
+  assert.ok(t0.gpu)
+  assert.deepEqual([t0.width, t0.height, t0.mipmaps, t0.wrap, t0.filter, t0.aniso], [8, 4, true, 1, 2, 4])
+  const t1 = scene.textures.get(ids[1])
+  assert.deepEqual([t1.mipmaps, t1.wrap, t1.filter], [false, 0, 0])
+  scene.textures.destroy(ids[0])
+  gfx.beginFrame(0)
+  assert.deepEqual(deleted, [t0.gpu])
+  gfx.beginFrame(0.1)
+  assert.equal(deleted.length, 1)
 })

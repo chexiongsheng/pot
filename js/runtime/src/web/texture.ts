@@ -19,6 +19,8 @@ export interface WebTexture {
   filter: number
   /** 0..16 */
   aniso: number
+  /** gfx.bake 生成的 GPU 贴图（渲染器的贴图对象，没有像素数据，data 为空） */
+  gpu?: unknown
 }
 
 function bytesOf(buf: ArrayBuffer | ArrayBufferView | null | undefined): Uint8Array | null {
@@ -69,6 +71,19 @@ export class WebTextures {
 
   destroy(id: number): void {
     this.map.delete(id)
+  }
+
+  /** 登记渲染器生成的 GPU 贴图（gfx.bake），返回贴图 id；id 规则与 create 相同 */
+  adopt(gpu: unknown, width: number, height: number, mipmaps: boolean, wrap: number, filter: number, aniso: number): number {
+    const id = this.next++
+    this.map.set(id, {
+      id, width, height, data: new Uint8Array(0), linear: true, mipmaps,
+      wrap: wrap === 1 ? 1 : 0,
+      filter: filter === 0 ? 0 : filter === 1 ? 1 : 2,
+      aniso: Math.max(0, Math.min(16, Math.trunc(aniso) || 0)),
+      gpu,
+    })
+    return id
   }
 
   clear(): void {

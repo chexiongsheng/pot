@@ -901,6 +901,7 @@ export class WebRenderer {
 
   /** WebTexture → GPU 贴图（首次使用时上传）；颜色贴图用 SRGB8_ALPHA8，采样即得线性值 */
   private gpuTexture(t: WebTexture): WebGLTexture {
+    if (t.gpu) return t.gpu as WebGLTexture
     const hit = this.texs.get(t.id)
     if (hit && hit.src === t) return hit.tex
     const gl = this.gl
@@ -1197,6 +1198,7 @@ export class WebRenderer {
       reflecting: this.reflecting, planarTex: this.planarTex, planarVP: this.planarVP, planarHeight: scene.render.planar.height,
       shadow: sh, shadowTex: this.shadowTex, envCube: this.envCube, sh: this.sh, globals: this.frame, sceneDepth: null,
     }
+    if (!this.reflecting) this.gfx.framePass(pass)
     if (this.gfx.draw(scene, 0, pass)) gl.useProgram(this.program)
     gl.enable(gl.BLEND)
     gl.depthMask(false)

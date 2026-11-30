@@ -209,6 +209,36 @@ export function boundsVisible(vp: ArrayLike<number>, min: ArrayLike<number>, max
   return out === 0
 }
 
+/** 烘焙目标（PotGfx.Bake 的 targets 一项） */
+export interface BakeTarget {
+  /** rgba8 / srgb / rgba16f / rgba32f / r8 / rg8，其余按 rgba8 */
+  format: string
+  mip: boolean
+  clamp: boolean
+  /** 0 点，1 双线性，2 三线性（没有 mip 时三线性退成双线性） */
+  filter: number
+  aniso: number
+}
+
+/** targets："格式,mip,wrap,filter,aniso" 以分号分隔（空项忽略）；1 到 8 个，否则返回错误（不带 '!'） */
+export function parseTargets(targets: string): BakeTarget[] | string {
+  const specs = (targets ?? '').split(';').filter((s) => s.length > 0)
+  if (specs.length === 0 || specs.length > 8) return '目标数应为 1 到 8'
+  return specs.map((spec) => {
+    const s = spec.split(',')
+    const mip = s.length > 1 && s[1] === '1'
+    const f = s.length > 3 ? s[3] : '2'
+    const a = s.length > 4 ? s[4].trim() : ''
+    return {
+      format: s[0].trim(),
+      mip,
+      clamp: s.length > 2 && s[2] === '1',
+      filter: f === '0' ? 0 : f === '1' || !mip ? 1 : 2,
+      aniso: /^[+-]?\d+$/.test(a) ? Number(a) : 1,
+    }
+  })
+}
+
 // ---- WebGL 部分 ----
 
 /** uniform 类型 → [分量数, 上传方式]；f 浮点向量、i 整数/布尔、u 无符号、m 矩阵（列×行） */
@@ -348,21 +378,40 @@ export class WebGfx {
   private frameCount = 0
   /** 绘制用的场景（宿主 attach） */
   scene: WebScene | null = null
+  /** 烘焙临时绑定的下一个 id（负数递减，同 BakeBegin） */
+  private nextBake = -1
+  /** 烘焙生成的贴图 id → GPU 贴图（贴图表里销毁后在下一帧释放） */
+  private baked = new Map<number, WebGLTexture>()
+  private quadMesh: GfxMesh | null = null
+  /** 最近一次主相机 pass（烘焙取环境贴图、后处理取帧内置量） */
+  private lastPass: GfxPass | null = null
+  private colorFloat: boolean
+  private floatLinear: boolean
+  private aniso: EXT_texture_filter_anisotropic | null
 
   constructor(gl: WebGL2RenderingContext, ctx: GfxContext) {
     this.gl = gl
     this.ctx = ctx
+    this.colorFloat = !!gl.getExtension('EXT_color_buffer_float')
+    this.floatLinear = !!gl.getExtension('OES_texture_float_linear')
+    this.aniso = gl.getExtension('EXT_texture_filter_anisotropic')
   }
 
   attach(scene: WebScene): void {
     this.scene = scene
   }
 
-  /** 每帧开头：Time.deltaTime 与 frameCount */
+  /** 每帧开头：Time.deltaTime 与 frameCount；释放已销毁的烘焙贴图 */
   beginFrame(time: number): void {
     this.dt = this.lastTime < 0 ? 0 : Math.max(0, time - this.lastTime)
     this.lastTime = time
     this.frameCount++
+    if (this.baked.size) this.sweepBaked()
+  }
+
+  /** gl.ts 每帧给出主相机 pass（不论有没有绑定对象） */
+  framePass(pass: GfxPass): void {
+    this.lastPass = pass
   }
 
   // ---- 程序 ----
@@ -523,6 +572,159 @@ export class WebGfx {
     if (b.inst) gl.deleteBuffer(b.inst.buffer)
     if (b.vao) gl.deleteVertexArray(b.vao.vao)
     this.binds.delete(id)
+  }
+
+  // ---- 烘焙 ----
+
+  /** BakeBegin：临时绑定（负 id），之后用 uniform/uniformArray/texture 设参数，再调用 bake */
+  bakeBegin(): number {
+    const id = this.nextBake
+    this.nextBake = this.nextBake <= -0x3fffffff ? -1 : this.nextBake - 1
+    this.binds.set(id, { program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, vao: null })
+    return id
+  }
+
+  /** 目标格式（BakeFormat）：rgba16f 需要 EXT_color_buffer_float，没有时退回 rgba8；rgba32f 没有 OES_texture_float_linear 时只能点采样 */
+  targetFormat(name: string): { internal: number; filterable: boolean } {
+    const gl = this.gl
+    switch (name) {
+      case 'srgb': return { internal: gl.SRGB8_ALPHA8, filterable: true }
+      case 'rgba16f': return this.colorFloat ? { internal: gl.RGBA16F, filterable: true } : { internal: gl.RGBA8, filterable: true }
+      case 'rgba32f': return this.colorFloat ? { internal: gl.RGBA32F, filterable: this.floatLinear } : { internal: gl.RGBA8, filterable: true }
+      case 'r8': return { internal: gl.R8, filterable: true }
+      case 'rg8': return { internal: gl.RG8, filterable: true }
+      default: return { internal: gl.RGBA8, filterable: true }
+    }
+  }
+
+  /** 建一张可渲染贴图（不可过滤的格式强制点采样、不建 mip） */
+  private targetTexture(w: number, h: number, t: BakeTarget): { tex: WebGLTexture; mip: boolean } {
+    const gl = this.gl
+    const f = this.targetFormat(t.format)
+    const mip = t.mip && f.filterable
+    const filter = f.filterable ? t.filter : 0
+    const tex = gl.createTexture()!
+    gl.activeTexture(gl.TEXTURE0 + GFX_FIRST_UNIT)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texStorage2D(gl.TEXTURE_2D, mip ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, f.internal, w, h)
+    const wrap = t.clamp ? gl.CLAMP_TO_EDGE : gl.REPEAT
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap)
+    const mag = filter === 0 ? gl.NEAREST : gl.LINEAR
+    const min = !mip ? mag : filter === 0 ? gl.NEAREST_MIPMAP_NEAREST : filter === 1 ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_LINEAR
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min)
+    if (this.aniso && t.aniso > 1 && filter > 0) {
+      const max = gl.getParameter(this.aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number
+      gl.texParameterf(gl.TEXTURE_2D, this.aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(t.aniso, max || 1))
+    }
+    return { tex, mip }
+  }
+
+  /** 全屏四边形：位置即裁剪坐标，UV 0..1，v=0 在裁剪 y=-1（GL 的贴图第 0 行） */
+  private quad(): GfxMesh {
+    if (this.quadMesh) return this.quadMesh
+    const pos = new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0])
+    const nrm = new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1])
+    const uv = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
+    this.quadMesh = this.uploadMesh([[0, pos, 3], [1, nrm, 3], [2, uv, 2]], new Uint32Array([0, 1, 2, 0, 2, 3]), [-1, -1, 0], [1, 1, 0], 0)
+    return this.quadMesh
+  }
+
+  /** 全屏绘制的内置量：单位模型矩阵；不受阴影、附加光、平面反射影响。返回恢复函数 */
+  private fullscreenBuiltins(w: number, h: number): () => void {
+    this.set('pot_Model', IDENTITY)
+    this.set('pot_ModelInv', IDENTITY)
+    this.set('pot_NormalMatrix', [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    this.vec('pot_ScreenSize', w, h, 1 / w, 1 / h)
+    const saved = ['pot_ShadowParams', 'pot_LightCount', 'pot_Planar'].map((n) => {
+      let a = this.builtins.get(n)
+      if (!a) this.builtins.set(n, (a = new Float32Array(4)))
+      const v = a[0]
+      a[0] = 0
+      return () => { a![0] = v }
+    })
+    return () => saved.forEach((f) => f())
+  }
+
+  /**
+   * Bake：用程序画一个全屏四边形到新建的贴图（多目标时 MRT），登记进贴图表，返回 id 列表（逗号分隔）；出错返回 "!原因"。
+   * 临时绑定随之释放。不剔除、不写深度、关深度测试，blend 为混合位。
+   */
+  bake(id: number, program: string, width: number, height: number, targets: string, blend: number): string {
+    const b = id < 0 ? this.binds.get(id) : undefined
+    if (!b) return '!无效的烘焙句柄'
+    this.binds.delete(id)
+    const free = () => { if (b.vao) this.gl.deleteVertexArray(b.vao.vao) }
+    const scene = this.scene
+    const p = this.programs.get(program ?? '')
+    if (!scene) return '!没有场景'
+    if (!p) return '!程序不存在：' + program
+    if (!(width > 0 && height > 0 && width <= 8192 && height <= 8192)) return `!尺寸无效：${width}x${height}`
+    width = Math.trunc(width)
+    height = Math.trunc(height)
+    const specs = parseTargets(targets)
+    if (typeof specs === 'string') return '!' + specs
+    const gl = this.gl
+    const maxDraw = (gl.getParameter(gl.MAX_DRAW_BUFFERS) as number) || 4
+    if (specs.length > maxDraw) return `!目标数超过本机 WebGL2 的上限 ${maxDraw}`
+
+    const fbo = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+    const made = specs.map((s, i) => {
+      const t = this.targetTexture(width, height, s)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t.tex, 0)
+      return t
+    })
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.drawBuffers(specs.map((_, i) => gl.COLOR_ATTACHMENT0 + i))
+    const done = () => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.deleteFramebuffer(fbo)
+      free()
+    }
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      done()
+      for (const t of made) gl.deleteTexture(t.tex)
+      return '!烘焙目标不完整（格式在本机不可渲染）'
+    }
+    gl.viewport(0, 0, width, height)
+    for (let i = 0; i < specs.length; i++) gl.clearBufferfv(gl.COLOR, i, [0, 0, 0, 0])
+
+    const restore = this.fullscreenBuiltins(width, height)
+    this.vec('pot_Time', Math.max(0, this.lastTime), this.dt, this.frameCount, Math.max(0, this.lastTime))
+    // 环境贴图取最近一帧；阴影贴图白、平面反射黑（reflecting）、场景深度白（队列 2）
+    const lp = this.lastPass
+    const pass: GfxPass | null = lp ? { ...lp, reflecting: true, shadow: null, shadowTex: null, sceneDepth: null } : null
+    this.drawMesh(scene, b, p, this.quad(), 2 | ((blend & 3) << F_BLEND_SHIFT) | F_NO_DEPTH_TEST, pass, 2)
+    restore()
+    this.restore()
+    gl.activeTexture(gl.TEXTURE0 + GFX_FIRST_UNIT)
+    for (const t of made) {
+      if (!t.mip) continue
+      gl.bindTexture(gl.TEXTURE_2D, t.tex)
+      gl.generateMipmap(gl.TEXTURE_2D)
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    done()
+    return made.map((t, i) => {
+      const s = specs[i]
+      const tid = scene.textures.adopt(t.tex, width, height, t.mip, s.clamp ? 1 : 0, s.filter, s.aniso)
+      this.baked.set(tid, t.tex)
+      return tid
+    }).join(',')
+  }
+
+  /** 贴图表里已销毁（或场景清空）的烘焙贴图：释放 GPU 资源 */
+  private sweepBaked(): void {
+    const s = this.scene
+    if (!s) return
+    for (const [id, tex] of this.baked) {
+      if (s.textures.get(id)?.gpu === tex) continue
+      this.gl.deleteTexture(tex)
+      this.baked.delete(id)
+    }
   }
 
   // ---- 网格 ----
@@ -920,5 +1122,9 @@ export class WebGfx {
     this.programs.clear()
     for (const m of this.meshes.values()) if (m) this.freeMesh(m)
     this.meshes.clear()
+    if (this.quadMesh) this.freeMesh(this.quadMesh)
+    this.quadMesh = null
+    for (const tex of this.baked.values()) gl.deleteTexture(tex)
+    this.baked.clear()
   }
 }
