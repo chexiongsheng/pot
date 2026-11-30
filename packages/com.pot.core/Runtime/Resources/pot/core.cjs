@@ -4849,7 +4849,6 @@ var pot = (() => {
       };
       const fx = this.effects;
       if (fx?.available) fx.particles.burst(input);
-      else this.host.engine.burst?.(JSON.stringify(input));
     }
     /**
      * 球体扫掠（粗射线）：半径 radius 的球沿 direction 移动，返回第一个碰到的碰撞体。
@@ -12316,7 +12315,6 @@ TS：${r.layout.text}
         matVector: (id, prop2, x, y2, z, w) => S.MatVector(id, prop2, x, y2, z, w),
         ambientTrilight: (sr, sg, sb, er, eg, eb, gr, gg, gb, reflection) => S.SetAmbientTrilight(sr, sg, sb, er, eg, eb, gr, gg, gb, reflection),
         render: (kind, json2) => R.Configure(kind, json2) ?? "",
-        burst: (json2) => R.Burst(json2),
         gfxBackend: () => G.Backend() ?? "",
         gfxUnsupported: () => G.Unsupported() ?? "",
         gfxProgram: (name, vs, fs) => G.Program(name, vs, fs) ?? "",

@@ -150,7 +150,6 @@ export function createUnityHost(): Host {
       matVector: (id, prop, x, y, z, w) => S.MatVector(id, prop, x, y, z, w),
       ambientTrilight: (sr, sg, sb, er, eg, eb, gr, gg, gb, reflection) => S.SetAmbientTrilight(sr, sg, sb, er, eg, eb, gr, gg, gb, reflection),
       render: (kind, json) => R.Configure(kind, json) ?? '',
-      burst: (json) => R.Burst(json),
     gfxBackend: () => G.Backend() ?? '',
     gfxUnsupported: () => G.Unsupported() ?? '',
       gfxProgram: (name, vs, fs) => G.Program(name, vs, fs) ?? '',

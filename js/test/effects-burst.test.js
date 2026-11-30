@@ -1,5 +1,5 @@
 /**
- * 粒子迸发由运行时模拟、用 gfx 实例绘制（004 第 21.5 节）。模拟照原 web/particles.ts（PotRender.Burst / Particles）。
+ * 粒子迸发由运行时模拟、用 gfx 实例绘制（004 第 21.5 节），gfx 不可用时不画（第 21.10 节）。模拟照原 web/particles.ts 与 Unity PotRender.Burst（已删除）。
  */
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -94,11 +94,10 @@ test('模拟：spark 碰到地面反弹（法向乘 0.3，整体乘 0.5，扣 0.
   assert.ok(near(s.age[0], 0.22))
 })
 
-test('绘制：首次迸发建齐三种实体（smoke、spark、glow），绑定、实例布局与曲线；宿主不再收到 burst', async () => {
+test('绘制：首次迸发建齐三种实体（smoke、spark、glow），绑定、实例布局与曲线', async () => {
   const { scene, engine, runtime } = await setup()
   assert.equal(engine.byName('pot:particles:spark').length, 0, '没迸发不建')
   scene.burst({ position: [0, 1, 0], count: 5, color: [1, 1, 1], speedJitter: 0, sizeJitter: 0, lifeJitter: 0, size: 0.2, life: 1 })
-  assert.equal(engine.bursts, undefined)
   const ids = ['smoke', 'spark', 'glow'].map((k) => engine.byName('pot:particles:' + k)[0])
   assert.ok(ids.every(Boolean))
   assert.ok(ids[0].id < ids[1].id && ids[1].id < ids[2].id, '按 smoke、spark、glow 顺序建')
@@ -143,14 +142,9 @@ test('绘制：暂停时不推进', async () => {
   assert.equal(scene.effects.particles.sim.alive, 3)
 })
 
-test('回退：宿主没有 gfxInstances 时交给 engine.burst；宿主也没有 burst 时静默', async () => {
+test('gfx 不可用（宿主没有 gfxInstances）时不画粒子，也不报错（004 第 21.10 节）', async () => {
   const { scene, engine } = await setup((host) => { host.engine.gfxInstances = undefined })
   scene.burst({ kind: 'smoke', position: [1, 2, 3], count: 4 })
-  assert.equal(engine.bursts.length, 1)
-  assert.deepEqual(engine.bursts[0].pos, [1, 2, 3])
-  assert.equal(engine.bursts[0].kind, 'smoke')
   assert.equal(engine.byName('pot:particles:smoke').length, 0)
-
-  const g = await setup((host) => { host.engine.gfxInstances = undefined; host.engine.burst = undefined })
-  g.scene.burst({ position: [0, 0, 0] })
+  assert.equal(scene.effects.particles.sim.alive, 0)
 })

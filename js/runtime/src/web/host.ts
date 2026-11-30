@@ -168,7 +168,6 @@ export function createWebHost(options: WebHostOptions): WebHost {
     audioStop: (handle) => audio.stop(handle),
     audioVolume: (volume) => audio.setVolume(volume),
     audioPause: (paused) => audio.pause(paused),
-    // burst 不实现：粒子由运行时模拟并用 gfx 实例绘制（004 第 21.5 节）
     render: (kind, json) => scene.render.configure(kind, json),
   }
   scene.warn = (text) => log('warn', text)

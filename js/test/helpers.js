@@ -183,7 +183,6 @@ class MockEngine {
   matVector(id, prop, x, y, z, w) { const o = this._get(id); (o.props ??= {})[prop] = [x, y, z, w] }
   ambientTrilight(sr, sg, sb, er, eg, eb, gr, gg, gb, reflection) { this.ambientState = { sky: [sr, sg, sb], equator: [er, eg, eb], ground: [gr, gg, gb], reflection } }
   render(kind, json) { (this.renderState ??= {})[kind] = Object.assign((this.renderState[kind] ?? {}), JSON.parse(json)); return '' }
-  burst(json) { (this.bursts ??= []).push(JSON.parse(json)) }
   gfxBackend() { return 'mock' }
   gfxProgram(name, vs, fs) {
     this.programs ??= new Map()

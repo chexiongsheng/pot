@@ -87,8 +87,7 @@ test('viewGun：打中登记的部件只放光点与火花，不放表面命中�
   tap(g, 'mouse0')
   assert.equal(played(g, 'shot'), 1)
   assert.equal(played(g, 'impact'), 0)
-  assert.equal(g.engine.bursts, undefined, '宿主有 gfxInstances 时粒子由运行时绘制')
-  assert.ok(sim.alive > before, '光点、火花与枪口火光')
+  assert.ok(sim.alive > before, '光点、火花与枪口火光（运行时用 gfx 绘制）')
 })
 
 test('viewGun：setGunEnv 注入表面种类（水面放水花声）', async () => {

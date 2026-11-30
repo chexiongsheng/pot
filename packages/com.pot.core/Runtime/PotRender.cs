@@ -10,7 +10,7 @@ using Object = UnityEngine.Object;
 namespace Pot
 {
     /// <summary>
-    /// 通用渲染能力（URP）：后处理、程序化天空与环境反射、高度雾、天气（湿润/积水/雨滴波纹的全局量）、平面反射、画质、粒子迸发、文字转贴图。
+    /// 通用渲染能力（URP）：后处理、程序化天空与环境反射、高度雾、天气（湿润/积水/雨滴波纹的全局量）、平面反射、画质、文字转贴图。
     /// 统一入口 Configure(kind, json)：json 中缺省的字段保持不变（数值字段初值为 NaN，整型开关为 -1）。
     /// 颜色一律为 sRGB 数组 [r,g,b] 或 [r,g,b,a]。
     /// </summary>
@@ -72,15 +72,6 @@ namespace Pot
         {
             public float renderScale = float.NaN, shadowDistance = float.NaN;
             public int msaa = -1, shadowResolution = -1, hdr = -1, cascades = -1;
-        }
-
-        [Serializable]
-        class BurstCfg
-        {
-            public string kind = "spark";      // spark 叠加火花 / glow 叠加光点 / smoke 烟尘
-            public float[] pos, dir, color;
-            public int count = 8;
-            public float speed = 4, speedJitter = 0.5f, spread = 0.5f, size = 0.05f, sizeJitter = 0.5f, life = 0.4f, lifeJitter = 0.3f;
         }
 
         [Serializable]
@@ -471,152 +462,6 @@ namespace Pot
             }
         }
 
-        // ---------------- 粒子迸发 ----------------
-
-        static readonly Dictionary<string, ParticleSystem> systems = new Dictionary<string, ParticleSystem>();
-        static Texture2D dotTex;
-
-        static Texture2D DotTexture()
-        {
-            if (dotTex != null) return dotTex;
-            const int S = 64;
-            dotTex = new Texture2D(S, S, TextureFormat.RGBA32, true, true) { name = "PotDot", wrapMode = TextureWrapMode.Clamp };
-            var px = new Color32[S * S];
-            for (var y = 0; y < S; y++)
-                for (var x = 0; x < S; x++)
-                {
-                    var dx = (x + 0.5f) / S * 2 - 1;
-                    var dy = (y + 0.5f) / S * 2 - 1;
-                    var d = Mathf.Sqrt(dx * dx + dy * dy);
-                    var a = Mathf.Clamp01(1 - d);
-                    a = a * a * (3 - 2 * a);
-                    px[y * S + x] = new Color32(255, 255, 255, (byte)(a * 255));
-                }
-            dotTex.SetPixels32(px);
-            dotTex.Apply(true, true);
-            return dotTex;
-        }
-
-        static ParticleSystem Particles(string kind)
-        {
-            ParticleSystem ps;
-            if (systems.TryGetValue(kind, out ps) && ps != null) return ps;
-            var go = new GameObject("PotParticles_" + kind);
-            Object.DontDestroyOnLoad(go);
-            ps = go.AddComponent<ParticleSystem>();
-            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-            var main = ps.main;
-            main.playOnAwake = false;
-            main.loop = false;
-            main.maxParticles = 4000;
-            main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.scalingMode = ParticleSystemScalingMode.Shape;
-            var emission = ps.emission;
-            emission.enabled = false;
-            var shape = ps.shape;
-            shape.enabled = false;
-            var col = ps.colorOverLifetime;
-            col.enabled = true;
-            var grad = new Gradient();
-            var size = ps.sizeOverLifetime;
-            var renderer = go.GetComponent<ParticleSystemRenderer>();
-            renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.receiveShadows = false;
-            var mat = new Material(PotScene.LoadShader("pot/PotUnlit", "Universal Render Pipeline/Particles/Unlit")) { name = "PotParticle_" + kind };
-            mat.SetTexture("_MainTex", DotTexture());
-            mat.SetFloat("_VColor", 1);
-            mat.SetFloat("_ZWrite", 0);
-            mat.SetFloat("_Cull", 0);
-            mat.renderQueue = 3100;
-            switch (kind)
-            {
-                case "smoke":
-                    main.gravityModifier = -0.04f;
-                    grad.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
-                        new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, 0.12f), new GradientAlphaKey(0, 1) });
-                    size.enabled = true;
-                    size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0, 0.5f, 1, 1.6f));
-                    var limit = ps.limitVelocityOverLifetime;
-                    limit.enabled = true;
-                    limit.dampen = 0.08f;
-                    limit.limit = 0f;
-                    mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-                    mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
-                    mat.SetFloat("_FogMode", 1);
-                    renderer.renderMode = ParticleSystemRenderMode.Billboard;
-                    break;
-                case "glow":
-                    main.gravityModifier = 0f;
-                    grad.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
-                        new[] { new GradientAlphaKey(1, 0), new GradientAlphaKey(0, 1) });
-                    size.enabled = true;
-                    size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0, 1f, 1, 0.3f));
-                    mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-                    mat.SetFloat("_DstBlend", (float)BlendMode.One);
-                    mat.SetFloat("_FogMode", 2);
-                    renderer.renderMode = ParticleSystemRenderMode.Billboard;
-                    break;
-                default:
-                    main.gravityModifier = 1f;
-                    grad.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(new Color(1f, 0.55f, 0.3f), 1) },
-                        new[] { new GradientAlphaKey(1, 0), new GradientAlphaKey(1, 0.5f), new GradientAlphaKey(0, 1) });
-                    mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-                    mat.SetFloat("_DstBlend", (float)BlendMode.One);
-                    mat.SetFloat("_FogMode", 2);
-                    renderer.renderMode = ParticleSystemRenderMode.Stretch;
-                    renderer.velocityScale = 0.035f;
-                    renderer.lengthScale = 1f;
-                    var collision = ps.collision;
-                    collision.enabled = true;
-                    collision.type = ParticleSystemCollisionType.World;
-                    collision.mode = ParticleSystemCollisionMode.Collision3D;
-                    collision.quality = ParticleSystemCollisionQuality.Low;
-                    collision.bounce = 0.3f;
-                    collision.dampen = 0.5f;
-                    collision.lifetimeLoss = 0.2f;
-                    break;
-            }
-            col.color = grad;
-            renderer.sharedMaterial = mat;
-            ps.Play();
-            systems[kind] = ps;
-            return ps;
-        }
-
-        /// <summary>粒子迸发：{kind, pos, dir, color(sRGB, 可 HDR), count, speed, speedJitter, spread(0~1), size, sizeJitter, life, lifeJitter}</summary>
-        [Preserve]
-        public static void Burst(string json)
-        {
-            var cfg = new BurstCfg();
-            JsonUtility.FromJsonOverwrite(json, cfg);
-            if (cfg.pos == null || cfg.pos.Length < 3) return;
-            var ps = Particles(string.IsNullOrEmpty(cfg.kind) ? "spark" : cfg.kind);
-            if (!ps.isPlaying) ps.Play();
-            var origin = new Vector3(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-            var dir = cfg.dir != null && cfg.dir.Length >= 3 ? new Vector3(cfg.dir[0], cfg.dir[1], cfg.dir[2]) : Vector3.up;
-            if (dir.sqrMagnitude < 1e-6f) dir = Vector3.up;
-            dir.Normalize();
-            var c = Col(cfg.color, Color.white);
-            var lin = Lin(c);
-            var m = Mathf.Max(1f, Mathf.Max(lin.x, Mathf.Max(lin.y, lin.z)));
-            var color = new Color(lin.x / m, lin.y / m, lin.z / m, c.a);
-            var ep = new ParticleSystem.EmitParams();
-            var count = Mathf.Clamp(cfg.count, 1, 500);
-            for (var i = 0; i < count; i++)
-            {
-                var v = Vector3.Slerp(dir, UnityEngine.Random.onUnitSphere, Mathf.Clamp01(cfg.spread));
-                if (Vector3.Dot(v, dir) < 0 && cfg.spread < 1) v = Vector3.Reflect(v, dir);
-                var speed = cfg.speed * (1 + (UnityEngine.Random.value * 2 - 1) * cfg.speedJitter);
-                ep.position = origin;
-                ep.velocity = v.normalized * speed;
-                ep.startSize = cfg.size * (1 + (UnityEngine.Random.value * 2 - 1) * cfg.sizeJitter);
-                ep.startLifetime = Mathf.Max(0.02f, cfg.life * (1 + (UnityEngine.Random.value * 2 - 1) * cfg.lifeJitter));
-                ep.startColor = color;
-                ep.rotation = UnityEngine.Random.value * 360f;
-                ps.Emit(ep, 1);
-            }
-        }
-
         // ---------------- 文字转贴图 ----------------
 
         static Font font;
@@ -871,8 +716,6 @@ namespace Pot
             skyAmbient = false;
             RenderSettings.skybox = null;
             DestroyPlanar();
-            foreach (var ps in systems.Values) if (ps != null) Object.Destroy(ps.gameObject);
-            systems.Clear();
             PotGfx.Clear();
             Ssao(1.6f, float.NaN, float.NaN);
             var cam = PotScene.Camera;

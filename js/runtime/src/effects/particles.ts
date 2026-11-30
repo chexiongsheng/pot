@@ -1,5 +1,5 @@
 /**
- * 粒子迸发（004 第 21.5 节）：模拟照原 web/particles.ts（PotRender.Burst 与 PotRender.Particles），绘制用 gfx 实例。
+ * 粒子迸发（004 第 21.5 节）：模拟移植自原 web/particles.ts 与 Unity PotRender.Burst（两者均已删除，这里是唯一实现），绘制用 gfx 实例。
  * 每种 kind 一个粒子池（spark 火花 / glow 光点 / smoke 烟尘），上限各 4000，世界空间模拟，满了丢弃新粒子（ParticleSystem.Emit 同）。
  * 颜色：HDR 规则转线性后除以 max(1, 最大分量)，alpha 保留；再乘生命周期渐变。
  * spark 的世界碰撞用射线近似（bounce 0.3、dampen 0.5、lifetimeLoss 0.2）；smoke 的速度阻尼 0.08 按 30 帧每秒换算成与帧率无关。
@@ -89,7 +89,7 @@ export class ParticlePool {
 
 export type ParticleRaycast = (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDistance: number) => RaycastResult | null
 
-/** 迸发参数（scene.burst 已把颜色解析为 sRGB rgba × intensity）；字段缺省同 PotRender.Burst */
+/** 迸发参数（scene.burst 已把颜色解析为 sRGB rgba × intensity）；字段缺省同原 PotRender.Burst */
 export interface BurstInput {
   kind?: string
   pos?: ArrayLike<number>
