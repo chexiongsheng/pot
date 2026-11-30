@@ -104,13 +104,24 @@ namespace Pot
             if (!TryKeyCode(name, out code)) return false;
             try
             {
-                return mode == 1 ? Input.GetKeyDown(code) : mode == 2 ? Input.GetKeyUp(code) : Input.GetKey(code);
+                // 按下至少持续一帧（004 第 20.4 节）：同帧按下又抬起（触屏轻点、很快的点击）时本帧算按住，抬起推迟到下一帧
+                var wentDown = Input.GetKeyDown(code);
+                var wentUp = Input.GetKeyUp(code);
+                var now = Input.GetKey(code);
+                if (wentDown && wentUp && !now) tapNow.Add(name);
+                if (mode == 1) return wentDown;
+                if (mode == 2) return (wentUp && !tapNow.Contains(name)) || lateUp.Contains(name);
+                return now || tapNow.Contains(name);
             }
             catch (Exception)
             {
                 return false;
             }
         }
+
+        /// <summary>本帧真实输入按下又抬起的键（本帧报按住）；上一帧这样的键（本帧报抬起）</summary>
+        static readonly HashSet<string> tapNow = new HashSet<string>();
+        static readonly HashSet<string> lateUp = new HashSet<string>();
 
         // ---- 鼠标 / 屏幕 ----
 
@@ -233,6 +244,12 @@ namespace Pot
             virtualText = "";
             down.Clear();
             up.Clear();
+            lateUp.Clear();
+            if (tapNow.Count > 0)
+            {
+                lateUp.UnionWith(tapNow);
+                tapNow.Clear();
+            }
             if (tapRelease.Count > 0)
             {
                 foreach (var name in tapRelease)
