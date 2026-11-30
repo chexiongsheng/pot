@@ -463,18 +463,22 @@ controls: {
 controls: {
   touch: {
     show: 'lock',                     // 何时显示按钮与视角拖动区：lock（游戏请求锁定鼠标时，缺省）、always、never
-    stick: { zone: 0.5, range: 80 },  // 摇杆：在屏幕左侧 zone（屏宽比例）内按下的手指，拖 range 像素为满量程；false 关闭
+    stick: { zone: 0.45, range: 58, sprint: 'sprint' }, // 摇杆：在屏幕左侧 zone（屏宽比例，缺省 0.5）内按下的手指，拖 range（缺省 58）像素为满量程；false 关闭
     look: 0.1,                        // 视角拖动：摇杆区和按钮以外的手指，每像素的 look 量（同鼠标）；0 关闭
     buttons: {
-      fire: { action: 'fire', label: '开火', at: [-96, -120], size: 76, look: true },
-      aim: { action: 'aim', label: '瞄准', at: [-196, -84], toggle: true },
-      pause: { key: 'escape', label: 'II', at: [-34, 34], size: 42 },
+      fire: { action: 'fire', label: '开火', at: [-63, -105], size: 86, textSize: 14, look: true },
+      aim: { action: 'aim', label: '瞄准', at: [-150, -64], size: 60, toggle: true },
+      interact: { action: 'interact', label: '交互', at: [-220, -130], size: 68, hidden: true },
+      pause: { key: 'escape', label: '暂停', at: [-33, 33], size: 42, shape: 'square' },
     },
   },
 }
 ```
 
-- 按钮：`action` 表示按下时按住这个动作映射的第一个键，`key` 直接给键；`at` 是按钮中心，负数从右边、下边量；`size` 是直径，缺省 64；`toggle` 为点一下按住、再点一下放开；`look` 为按住时拖动同时转视角；`label` 是按钮上的字。位置、尺寸与摇杆的 `range` 都乘 `min(屏宽, 屏高) / 390`（限制在 0.8 到 3），手机和平板都合适；按下判定半径放大 15%，重叠时取最近的按钮。
+- 摇杆是浮动的（同王者荣耀与原版 V1）：手指在摇杆区按下的地方出现底座，拖动时摇杆头跟着走，拖出底座时贴在边上；抬起后消失，没按时不画。`sprint` 为动作名：摇杆推到底（长度大于 0.93）且向前（y 大于 0.8）时按住这个动作的第一个键，手机上不用单独的疾跑按钮。
+- 按钮：`action` 表示按下时按住这个动作映射的第一个键，`key` 直接给键；`at` 是按钮中心，负数从右边、下边量；`size` 是直径（方形为边长），缺省 64；`shape` 为 `circle`（缺省）或 `square`；`toggle` 为点一下按住、再点一下放开；`look` 为按住时拖动同时转视角；`label` 是按钮上的字，`textSize` 是字号，缺省 12。位置、尺寸、字号与摇杆的 `range` 都乘 `min(屏宽, 屏高) / 390`（限制在 0.8 到 3），手机横屏为 1，与 V1 的 CSS 像素一致；按下判定半径放大 15%，重叠时取最近的按钮。
+- 按需显示：`hidden: true` 的按钮缺省不显示，游戏每帧调 `ctx.input.touchButton(名字, 是否显示)` 切换（例如靠近中继时才出“交互”）。不显示的按钮不画、按不到；正按着时被藏起来就放开（含切换式）。重新配置（热重载）时回到 `hidden` 的缺省值。
+- 外观照 V1：底色 `#0b0d0f` 38%，边框与字 `#e8e4da` 55%；按住（含切换式按住）时底色 `#ffb347` 32%，边框与字 `#ffb347`。摇杆底座边框 `#e8e4da` 50%、底色 `#0b0d0f` 18%，摇杆头直径为底座的 0.41 倍。
 - 按钮按的是虚拟键，World 指令、`ctx.input.key`/`pressed` 和界面都读得到，录像里与键盘没有区别。按下至少持续一帧（20.4）。
 - 显示条件：最近的输入来自触屏，并且满足 `show`。显示时宿主用第一根手指模拟的 `mouse0` 和 `look` 一律屏蔽，免得移动时误开火，`look` 只来自视角拖动和带 `look` 的按钮；隐藏时（菜单）照常模拟鼠标，界面可以点。布局由隐藏变显示或反过来时，正按着的手指不改用途，直到抬起；切到隐藏时放开所有按钮（含切换式）。按钮和摇杆画在界面最上层。
 - 触屏时 `ctx.input.cursor()` 返回游戏请求的锁定状态（手机浏览器没有指针锁），按“锁定时才读视角”写的游戏照常工作。
@@ -2513,7 +2517,7 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 | 文件 | 覆盖 |
 |---|---|
 | `web-keys.test.js` | DOM `code` 到 Unity 键名的映射；`move` 轴的合成；按下、抬起边沿只在一帧内为真；同帧按下又抬起时抬起推迟一帧；触屏的鼠标模拟与 `touches()` 触点列表 |
-| `touch.test.js` | 运行时的触屏层：无配置时的左半屏摇杆；按钮按下、切换式、带 `look` 的按钮；视角拖动；布局显示时屏蔽模拟的 `mouse0`；触屏时 `cursor()` 返回请求状态；`controls.touch` 按按钮名合并 |
+| `touch.test.js` | 运行时的触屏层：无配置时的左半屏浮动摇杆；摇杆推到底触发 `sprint`；按钮按下、切换式、带 `look` 的按钮、方形按钮、`hidden` 与 `touchButton`；视角拖动；布局显示时屏蔽模拟的 `mouse0`；触屏时 `cursor()` 返回请求状态；`controls.touch` 按按钮名合并 |
 | `web-scene.test.js` | `WebScene` 的层级与局部、世界变换；`setTransforms` 的四种 flags；`getVec('rotation')` 与 Unity 一致的欧拉角范围；`lookAt`；默认相机与环境 |
 | `web-ui.test.js` | 命令串解析；`uiMeasure` 的断行与行高（用假的测量函数） |
 | `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined` |
@@ -2580,5 +2584,5 @@ gfx：
 
 - 帧顺序：`runtime.tick` 在 loading 之后、clock 之前调 `input.beginFrame()` 读触点；每个游戏帧在 `ui.flush()` 之前调 `input.drawTouch(ui)`，按钮画在最上层。宿主的 `endFrame` 在 tick 之后，所以本帧抬起的手指带 ended=1 再出现一次，同帧轻点也算按下。
 - 按钮按住的手指抬起那一帧仍算按住，下一帧才报抬起（与 Web 宿主的推迟抬起一致）。
-- fps 套件的缺省布局（show 为 lock，只在游戏锁定鼠标时显示）：开火 `fire`（右下，84，带 look）、瞄准 `aim`（切换式）、换弹 `reload`、跳 `jump`、蹲 `crouch`（切换式）、疾跑 `sprint`（切换式）。游戏按名字增删，例如 saltline 加交互 `interact` 与右上角的暂停（`key: 'escape'`）。
+- fps 套件的缺省布局照 V1（show 为 lock，只在游戏锁定鼠标时显示）：摇杆区左侧 45%、底座半径 58、推到底向前即疾跑；右下一个大的开火 `fire`（86，带 look），周围三个小圆：跳 `jump`（上）、换弹 `reload`（左上）、瞄准 `aim`（左下，切换式）。蹲没有屏幕按钮（V1 也没有）。游戏按名字增删，例如 saltline 加靠近中继才出现的交互 `interact` 与右上角方形的暂停（`key: 'escape'`）。
 
