@@ -6,6 +6,7 @@
 import { Context, Service } from 'cordis'
 import type { Host } from '../host'
 import { Particles } from './particles'
+import { BuiltinPost } from './post'
 import { Rain } from './rain'
 
 declare module 'cordis' {
@@ -19,12 +20,14 @@ export class EffectsService extends Service {
 
   readonly rain: Rain
   readonly particles: Particles
+  readonly post: BuiltinPost
   private readonly _own: Context
 
   constructor(ctx: Context, private _host: Host) {
     super(ctx, 'effects')
     this._own = ctx
     this.rain = new Rain(ctx)
+    this.post = new BuiltinPost(ctx)
     const engine = _host.engine
     // spark 的世界碰撞：所有层（同原 Web 宿主与 Unity 粒子的 collidesWith）
     this.particles = new Particles(ctx, (ox, oy, oz, dx, dy, dz, max) => engine.raycast(ox, oy, oz, dx, dy, dz, max, -1))
@@ -44,3 +47,4 @@ export class EffectsService extends Service {
 
 export { Rain } from './rain'
 export { Particles, ParticleSim } from './particles'
+export { BuiltinPost } from './post'

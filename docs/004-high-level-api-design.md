@@ -2637,15 +2637,23 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 ### 21.6 内置后处理
 
 - `scene.post` 的状态语义同 Web 的 setPost：第一次调用时 tonemap 设为 aces，enabled 缺省为真，JSON 局部覆盖，缺省值同 20.12。
-- 用 gfx 后处理链实现，pass 照 URP 14：prefilter（13 抽头加软膝阈值，半分辨率）、6 级金字塔 blurH/blurV（目标 scale 为 1/2^(i+1)）、upsample（B 样条双三次，按 scatter 混合）、uber（色差、bloom、暗角、曝光、LUT、颗粒）、final（FXAA 或直接拷贝）。内部目标名以 `__pot_` 开头。
-- 调色 LUT：用 `gfx.bake` 把调色（白平衡、色调、通道、阴影中间调高光、对比度、饱和度、tonemap）烘焙成 1024×32 的 2D 条带（32 级立方展开，rgba16f），在 LogC 空间采样。调色参数变化时重烘，CPU 的 `gradeParams` 负责把配置换算成 uniform。
-- bloom 为 0 时关闭 bloom 组的 pass。enabled 为假时不发送内置链。antialias 为 2（SMAA）时按 FXAA 处理。
+- 用 gfx 后处理链实现（`effects/post.ts`，程序名 `pot:post:*`，全屏 pass 用 `#include <pot/post>`），pass 照 URP 14，共 19 个，下标固定：
+  - 0 prefilter（13 抽头加软膝阈值）：scene → `__pot_bloom_d0`。
+  - 1..10 金字塔：blurH（`d(i-1)` → `u(i)`）与 blurV（`u(i)` → `d(i)`）交替，i 为 1..5；目标 `__pot_bloom_d{i}`、`__pot_bloom_u{i}` 的 scale 为 1/2^(i+1)。
+  - 11..15 upsample（B 样条双三次，按 scatter 混合）：i 从 4 到 0，低层输入在 i=4 时为 d5，其余为 u(i+1)，输出 u(i)。
+  - 以上 16 个 pass 名为 `bloom`。
+  - 16 uber（色差、bloom、暗角、曝光、LUT、颗粒）→ screen，名为 `final`。
+  - 17 uber → `__pot_uber`（srgb），18 FXAA（按纹素偏移采样邻点）→ screen，两者名为 `fxaa`。
+  - uber 输入为 `uSource: scene`、`uBloom: u0`、`uLut`；颗粒种子在着色器里由 `floor(pot_Time.x*60)` 取模得到，像素坐标为 `floor(vUv * pot_ScreenSize.xy)`；输出夹到 0..1。
+- 调色 LUT：用 `gfx.bake` 把调色（白平衡、色调、通道、阴影中间调高光、对比度、饱和度、tonemap）烘焙成 1024×32 的 2D 条带（32 级立方展开，rgba16f），uber 按 URP 的 ApplyLut2D 在 LogC 空间采样。只有调色参数（`gradeParams` 的结果）变化时才重烘，重烘后两个 uber pass 改绑新 LUT，旧 LUT 释放。CPU 的 `gradeParams` 负责把配置换算成 uniform。
+- 开关用链的 `enable(name)`：bloom 为 0 时关 `bloom` 组（uber 的 bloom 强度同时置 0）；antialias 为 0 时开 `final`、关 `fxaa`，否则反过来（SMAA 按 FXAA 处理）。只改参数时用 `setPass` 更新 uniform，不重发链。enabled 为假时撤掉内置链，再次开启时重建。
 - 发给宿主的只有 `render('post', { enabled: 0, ao, aoRadius, aoDirect })`：关闭宿主内置调色，SSAO 仍由宿主负责。
 - 与游戏的 `gfx.post` 组合（GfxService 统一发送）：
   - 游戏链 stage 0（缺省 `after: 'scene'`）时只发游戏链，内置链不生效，与原来“stage 0 关闭内置后处理”一致。
-  - 游戏链为 `after: 'urp'` 时，把内置链和游戏链拼成一条 stage 0 链：内置的最后一个 pass 输出到 `__pot_ldr`（rgba16f），游戏链里的 `scene` 输入改读它。
-  - 只有内置链时，按 stage 0 发送，最后一个 pass 输出 `screen`。
-  - 游戏链的 pass 下标对外不变，发给宿主时加上内置链的 pass 数。每次重发之后补发被关闭的 pass。
+  - 游戏链为 `after: 'urp'` 时，把内置链和游戏链拼成一条 stage 0 链：内置链中输出 `screen` 的 pass 改写 `__pot_ldr`（rgba16f，保留名，游戏不能用），游戏链里的 `scene` 输入改读它。
+  - 只有内置链时，按 stage 0 发送，输出 `screen`。
+  - 游戏链的 pass 下标对外不变，发给宿主时加上内置链的 pass 数。
+  - 宿主每次换链都会释放旧链的目标与绑定，所以 GfxService 每次重发都按各链记录的 uniform（`set` 的共享值、`setPass` 的逐 pass 值）重建绑定，发送后补发被关闭的 pass。内置链只用逐 pass 值，不用共享 uniform。
 - Unity 在 gfx 可用时同样使用运行时链，URP Volume 不再参与（stage 0 本来就会关闭它）。SMAA 按 FXAA 处理。
 
 ### 21.7 各平台改动

@@ -49,14 +49,15 @@ const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} 期�
 const loopsNamed = (engine, name) => [...(engine.loops ?? new Map()).entries()].filter(([, n]) => n === name).map(([id]) => engine.loopVolumes.get(id))
 
 test('atmosphere：预设与分节覆盖，平面反射；weather：湿度缺省跟雨量，显式字段优先', async () => {
-  const { engine } = await start(`{ preset: 'overcast', fog: { density: 0.02 }, reflection: 0.5 }`, weatherEntity(`{ rain: 0.4, puddles: 0.1 }`))
+  const { engine, runtime } = await start(`{ preset: 'overcast', fog: { density: 0.02 }, reflection: 0.5 }`, weatherEntity(`{ rain: 0.4, puddles: 0.1 }`))
   const [sun] = suns(engine)
   assert.equal(suns(engine).length, 1)
   near(sun.intensity, 1.1, '阴天主光')
   near(engine.fogState.density, 0.02, '雾覆盖')
   near(engine.renderState.fog.height, 0.04, '雾其余字段来自预设')
   near(engine.renderState.sky.clouds, 1)
-  near(engine.renderState.post.saturation, -18)
+  // 内置后处理由运行时 gfx 链实现（004 第 21.6 节），调色参数在 effects.post 上
+  near(runtime.root.scene.effects.post.cfg.saturation, -18)
   const wt = engine.renderState.weather
   near(wt.rain, 0.4)
   near(wt.wetness, 0.8, '湿度缺省为 rain × 2')

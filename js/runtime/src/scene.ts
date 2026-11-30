@@ -1096,7 +1096,7 @@ export class SceneService extends Service {
   post(options: PostOptions) {
     const tonemap = options.tonemap === undefined ? undefined : options.tonemap === 'none' ? 0 : options.tonemap === 'neutral' ? 1 : 2
     const antialias = options.antialias === undefined ? undefined : options.antialias === 'none' ? 0 : options.antialias === 'fxaa' ? 1 : 2
-    this._render('post', {
+    const resolved = {
       ...options,
       enabled: bool(options.enabled),
       tonemap,
@@ -1104,7 +1104,15 @@ export class SceneService extends Service {
       filter: rgb(options.filter),
       bloomTint: rgb(options.bloomTint),
       vignetteColor: rgb(options.vignetteColor),
-    })
+    }
+    const fx = this.effects
+    if (fx?.available) {
+      // 调色、bloom、暗角等由运行时用 gfx 后处理链实现，宿主只管 SSAO（enabled: 0 关掉宿主自己的后处理）
+      fx.post.apply(resolved)
+      this._render('post', { enabled: 0, ao: options.ao, aoRadius: options.aoRadius, aoDirect: options.aoDirect })
+      return
+    }
+    this._render('post', resolved)
   }
 
   /** 程序化天空盒（渐变、日轮光晕、云、地平线雾），太阳方向跟随主方向光；同时捕捉环境反射 */

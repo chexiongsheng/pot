@@ -151,11 +151,25 @@ export interface PostChainOptions {
   after?: 'scene' | 'urp'
 }
 
-/** 每帧后处理链句柄（同一时刻只有一条链生效，后建的替换先建的） */
+/** @internal 内置链与 after: 'urp' 游戏链拼接时的中间目标（内置链的 screen 输出写这里，游戏链的 scene 输入读这里） */
+export const BUILTIN_LDR = '__pot_ldr'
+
+/** @internal 链发给宿主的结构（不含绑定 id，绑定在每次发送时重建） */
+export interface PostChainSpec {
+  stage: number
+  targets: { name: string; width: number; height: number; scale: number; format: string; filter: number; history: number }[]
+  passes: { program: string; output: string; inputs: string[]; blend: number }[]
+}
+
+/** 每帧后处理链句柄（同一时刻只有一条游戏链生效，后建的替换先建的） */
 export class PostChain {
   /** @internal */ _shared = 0
   /** @internal */ _binds: number[] = []
   /** @internal */ _active = false
+  /** @internal 共享 uniform 与各 pass uniform 的当前值：宿主每次换链都会释放旧绑定，重发时按它们重建 */
+  _sharedValues: Record<string, UniformValue> = {}
+  /** @internal */ _passValues: Record<string, UniformValue>[] = []
+  /** @internal */ _spec?: PostChainSpec
   constructor(private _apply: (id: number, values: Record<string, UniformValue>) => void, private _dispose?: () => any) {}
   /** 当前是否生效 */
   get active() {
@@ -163,11 +177,13 @@ export class PostChain {
   }
   /** 更新共享 uniform */
   set(values: Record<string, UniformValue>) {
+    Object.assign(this._sharedValues, values)
     if (this._active) this._apply(this._shared, values)
     return this
   }
   /** 更新第 index 个 pass 的 uniform */
   setPass(index: number, values: Record<string, UniformValue>) {
+    if (this._passValues[index]) Object.assign(this._passValues[index], values)
     if (this._active && this._binds[index] !== undefined) this._apply(this._binds[index], values)
     return this
   }
@@ -883,12 +899,25 @@ export class GfxService extends Service {
    * 随调用方插件卸载而关闭。
    */
   post(options: PostChainOptions): PostChain {
+    return this._chain(options, 'game')
+  }
+
+  /**
+   * @internal 内置后处理链（effects 用，004 第 21.6 节），与游戏链由本服务统一组装发送：
+   * 游戏链 stage 0 时只发游戏链；游戏链 after: 'urp' 时两者拼成一条 stage 0 链（内置链写 screen 的 pass 改写 __pot_ldr，
+   * 游戏链的 scene 输入改读它）；只有内置链时按 stage 0 发送。
+   */
+  builtinPost(options: PostChainOptions): PostChain {
+    return this._chain(options, 'builtin')
+  }
+
+  private _chain(options: PostChainOptions, slot: 'game' | 'builtin'): PostChain {
     const engine = this._host.engine
     if (!options.passes?.length) throw new Error('gfx.post：至少需要一个 pass')
     if (options.after !== undefined && options.after !== 'scene' && options.after !== 'urp') throw new Error(`gfx.post：after 只能是 'scene' 或 'urp'，收到 ${String(options.after)}`)
     const targets = options.targets ?? {}
     for (const name of Object.keys(targets)) {
-      if (name === 'scene' || name === 'depth' || name === 'screen') throw new Error(`gfx.post：目标名 ${name} 是保留名`)
+      if (name === 'scene' || name === 'depth' || name === 'screen' || name === BUILTIN_LDR) throw new Error(`gfx.post：目标名 ${name} 是保留名`)
     }
     const programs = options.passes.map((p, i) => {
       const name = typeof p.shader === 'string' ? p.shader : p.shader.name
@@ -903,58 +932,111 @@ export class GfxService extends Service {
     const chain: PostChain = new PostChain(apply, () => dispose())
     chain._names = options.passes.map((p) => p.name)
     options.passes.forEach((p, i) => { if (p.enabled === false) chain._disabled.add(i) })
-    chain._send = (i, on) => {
-      const error = engine.gfxPostEnable(i, on)
-      if (error) throw new Error(`gfx.post：${error}`)
+    chain._sharedValues = { ...options.uniforms }
+    chain._passValues = options.passes.map((p) => {
+      const values: Record<string, UniformValue> = { ...p.uniforms }
+      for (const [u, t] of Object.entries(p.inputs ?? {})) if (typeof t !== 'string') values[u] = t
+      return values
+    })
+    chain._spec = {
+      stage: options.after === 'urp' ? 1 : 0,
+      targets: Object.entries(targets).map(([name, t]) => ({
+        name,
+        width: Math.round(t.width ?? 0),
+        height: Math.round(t.height ?? t.width ?? 0),
+        scale: t.scale ?? 1,
+        format: t.format ?? 'rgba16f',
+        filter: t.filter === 'point' ? 0 : 1,
+        history: t.history ? 1 : 0,
+      })),
+      passes: options.passes.map((p, i) => ({
+        program: programs[i],
+        output: p.output,
+        inputs: Object.entries(p.inputs ?? {}).filter(([, t]) => typeof t === 'string').map(([u, t]) => `${u}=${t}`),
+        blend: ({ none: 0, alpha: 1, add: 2, premultiplied: 3 } as const)[p.blend ?? 'none'],
+      })),
+    }
+    const current = () => (slot === 'game' ? this._post : this._builtin)
+    const assign = (c: PostChain | undefined) => {
+      if (slot === 'game') this._post = c
+      else this._builtin = c
     }
     const dispose = this.ctx.effect(() => {
-      chain._shared = engine.gfxBakeBegin()
-      if (options.uniforms) apply(chain._shared, options.uniforms)
-      chain._binds = options.passes.map((p) => {
-        const id = engine.gfxBakeBegin()
-        if (p.uniforms) apply(id, p.uniforms)
-        for (const [u, t] of Object.entries(p.inputs ?? {})) {
-          if (typeof t !== 'string') apply(id, { [u]: t })
-        }
-        return id
-      })
-      const json = JSON.stringify({
-        shared: chain._shared,
-        stage: options.after === 'urp' ? 1 : 0,
-        targets: Object.entries(targets).map(([name, t]) => ({
-          name,
-          width: Math.round(t.width ?? 0),
-          height: Math.round(t.height ?? t.width ?? 0),
-          scale: t.scale ?? 1,
-          format: t.format ?? 'rgba16f',
-          filter: t.filter === 'point' ? 0 : 1,
-          history: t.history ? 1 : 0,
-        })),
-        passes: options.passes.map((p, i) => ({
-          program: programs[i],
-          output: p.output,
-          inputs: Object.entries(p.inputs ?? {}).filter(([, t]) => typeof t === 'string').map(([u, t]) => `${u}=${t}`),
-          bind: chain._binds[i],
-          blend: ({ none: 0, alpha: 1, add: 2, premultiplied: 3 } as const)[p.blend ?? 'none'],
-        })),
-      })
-      const error = engine.gfxPost(json)
-      if (error) throw new Error(`gfx.post：${error}`)
-      if (this._post) this._post._active = false
-      this._post = chain
-      chain._active = true
-      for (const i of chain._disabled) chain._send!(i, false)
+      const prev = current()
+      assign(chain)
+      const error = this._flush()
+      if (error) {
+        assign(prev)
+        this._flush()
+        throw new Error(`gfx.post：${error}`)
+      }
+      if (prev && prev !== chain) prev._active = false
       return () => {
-        if (this._post !== chain) return
+        if (current() !== chain) return
         chain._active = false
-        this._post = undefined
-        engine.gfxPost('')
+        assign(undefined)
+        const error = this._flush()
+        if (error) this.ctx.logger('gfx').error('gfx.post：%s', error)
       }
     }, 'gfx.post')
     return chain
   }
 
+  /**
+   * 把当前的游戏链与内置链组装成一条发给宿主。宿主每次换链都会释放旧链的目标与绑定，
+   * 所以每次都按链记录的 uniform 值重建绑定，发送后补发被关闭的 pass（游戏链下标加上内置链的 pass 数）。
+   */
+  private _flush(): string {
+    const engine = this._host.engine
+    const game = this._post
+    const base = this._builtin
+    if (game) game._active = false
+    if (base) base._active = false
+    const parts: PostChain[] = game && (!base || game._spec!.stage === 0) ? [game] : game && base ? [base, game] : base ? [base] : []
+    if (!parts.length) return engine.gfxPost('')
+    const merged = parts.length === 2
+    const shared = engine.gfxBakeBegin()
+    const targets: PostChainSpec['targets'] = []
+    const passes: object[] = []
+    const offsets: number[] = []
+    for (const chain of parts) {
+      const spec = chain._spec!
+      const asBase = merged && chain === base
+      const asGame = merged && chain === game
+      applyUniforms(engine, shared, chain._sharedValues)
+      chain._shared = shared
+      offsets.push(passes.length)
+      targets.push(...spec.targets)
+      if (asBase) targets.push({ name: BUILTIN_LDR, width: 0, height: 0, scale: 1, format: 'rgba16f', filter: 1, history: 0 })
+      chain._binds = spec.passes.map((p, i) => {
+        const bind = engine.gfxBakeBegin()
+        applyUniforms(engine, bind, chain._passValues[i])
+        passes.push({
+          program: p.program,
+          output: asBase && p.output === 'screen' ? BUILTIN_LDR : p.output,
+          inputs: asGame ? p.inputs.map((s) => (s.endsWith('=scene') ? `${s.slice(0, -5)}${BUILTIN_LDR}` : s)) : p.inputs,
+          bind,
+          blend: p.blend,
+        })
+        return bind
+      })
+    }
+    const error = engine.gfxPost(JSON.stringify({ shared, stage: merged ? 0 : parts[0]._spec!.stage, targets, passes }))
+    if (error) return error
+    parts.forEach((chain, k) => {
+      const offset = offsets[k]
+      chain._active = true
+      chain._send = (i, on) => {
+        const e = engine.gfxPostEnable(i + offset, on)
+        if (e) throw new Error(`gfx.post：${e}`)
+      }
+      for (const i of chain._disabled) chain._send(i, false)
+    })
+    return ''
+  }
+
   private _post?: PostChain
+  private _builtin?: PostChain
 
   /** 引用归零后延迟两帧再释放：热重载时新单元会先重新登记同名程序，旧程序得以平滑替换或在出错时保留 */
   private _release(name: string, clock: { waitFrames(n: number): Promise<void> }) {
