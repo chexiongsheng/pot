@@ -14,6 +14,7 @@ import { kindCurve, MAX_PARTICLES, PARTICLE_KINDS, WebParticles } from './partic
 import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
 import { WebRain } from './rain'
+import { computeShadows, shadowFade, ShadowSetup } from './shadow'
 
 const MAX_LIGHTS = 8
 /** 材质贴图单元：0 _MainTex、1 _BumpMap、2 _MaskMap */
@@ -24,6 +25,8 @@ const UNIT_MASK = 2
 const UNIT_ENV = 3
 /** 平面反射贴图（_PotPlanarTex） */
 const UNIT_PLANAR = 4
+/** 主光阴影图集（深度，texelFetch 手动比较） */
+const UNIT_SHADOW = 5
 /** 骨骼矩阵贴图占用的纹理单元（0 起留给材质贴图） */
 const BONE_UNIT = 7
 
@@ -187,6 +190,9 @@ uniform mat3 uNormalMat;
 uniform mat4 uViewProj;
 uniform int uSkinned;
 uniform highp sampler2D uBones;
+/** 阴影投射：uShadowLight 指向光源；uShadowBias x 深度偏移、y 法线偏移、z 1 = 投射 pass */
+uniform vec3 uShadowLight;
+uniform vec3 uShadowBias;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUV;
@@ -219,7 +225,32 @@ void main() {
   vPosOS = aPos;
   vNormOS = aNormal;
   vRestT = aTangent.xyz;
-  gl_Position = uViewProj * w;
+  if (uShadowBias.z > 0.5) {
+    // ShadowCaster：URP ApplyShadowBias（偏移为负：背离光源、沿法线向内），近平面之前的投射体压到近平面
+    vec3 nn = normalize(vNormal);
+    float inv = 1.0 - clamp(dot(uShadowLight, nn), 0.0, 1.0);
+    w.xyz += uShadowLight * uShadowBias.x + nn * (inv * uShadowBias.y);
+    gl_Position = uViewProj * w;
+    gl_Position.z = max(gl_Position.z, -gl_Position.w);
+  } else gl_Position = uViewProj * w;
+}`
+
+/** ShadowCaster 片元：只做 alpha 裁剪（UV 模式 0 的 _MainTex） */
+const SHADOW_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in vec4 vColor;
+uniform sampler2D uMainTex;
+uniform vec4 uTiling;
+uniform vec4 uColor;
+uniform float uCutoff;
+uniform float uVColor;
+void main() {
+  if (uCutoff > 0.0) {
+    float a = texture(uMainTex, vUV * uTiling.xy + uTiling.zw).a * uColor.a;
+    if (uVColor > 0.5) a *= vColor.a;
+    if (a < uCutoff) discard;
+  }
 }`
 
 const FS = `#version 300 es
@@ -282,7 +313,59 @@ uniform int uPlanarOn;
 uniform float uPlanarHeight;
 uniform sampler2D uPlanarTex;
 uniform vec2 uScreen;
+// 主光级联阴影（与 pot_gfx 的 pot_ShadowMatrix、pot_ShadowSpheres 同约定）
+uniform highp sampler2D uShadowMap;
+uniform mat4 uShadowMat[4];
+uniform vec4 uShadowSph[4];
+// x 强度（0 = 无阴影）、y 级联数、z、w 淡出 scale、bias（按距离平方）
+uniform vec4 uShadowParams;
+uniform int uShadowSoft;
 out vec4 outColor;
+
+float potShadowTap(ivec2 p, ivec2 size, float z) {
+  p = clamp(p, ivec2(0), size - 1);
+  return step(z, texelFetch(uShadowMap, p, 0).r);
+}
+
+// 1 = 全亮；软阴影 5×5 双线性 PCF（近似 URP 高质量 7×7 tent），硬阴影 2×2 双线性
+float potMainShadow(vec3 wp) {
+  if (uShadowParams.x <= 0.0) return 1.0;
+  int count = int(uShadowParams.y + 0.5);
+  int ci = -1;
+  for (int i = 0; i < 4; i++) {
+    if (i >= count) break;
+    vec3 dv = wp - uShadowSph[i].xyz;
+    if (dot(dv, dv) < uShadowSph[i].w * uShadowSph[i].w) { ci = i; break; }
+  }
+  if (ci < 0) return 1.0;
+  vec4 sc = uShadowMat[ci] * vec4(wp, 1.0);
+  if (sc.z >= 1.0) return 1.0;
+  ivec2 size = textureSize(uShadowMap, 0);
+  vec2 tc = sc.xy * vec2(size) - 0.5;
+  vec2 f = fract(tc);
+  float lit;
+  if (uShadowSoft == 1) {
+    ivec2 base = ivec2(floor(tc)) - 2;
+    float sum = 0.0;
+    for (int j = 0; j < 6; j++) {
+      float wy = j == 0 ? 1.0 - f.y : (j == 5 ? f.y : 1.0);
+      for (int i = 0; i < 6; i++) {
+        float wx = i == 0 ? 1.0 - f.x : (i == 5 ? f.x : 1.0);
+        sum += wx * wy * potShadowTap(base + ivec2(i, j), size, sc.z);
+      }
+    }
+    lit = sum / 25.0;
+  } else {
+    ivec2 base = ivec2(floor(tc));
+    float a = potShadowTap(base, size, sc.z), b = potShadowTap(base + ivec2(1, 0), size, sc.z);
+    float c = potShadowTap(base + ivec2(0, 1), size, sc.z), d = potShadowTap(base + ivec2(1, 1), size, sc.z);
+    lit = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+  float atten = mix(1.0, lit, uShadowParams.x);
+  vec3 cv = wp - uCamPos;
+  float fade = clamp(dot(cv, cv) * uShadowParams.z + uShadowParams.w, 0.0, 1.0);
+  return mix(atten, 1.0, fade);
+}
 
 // PotCommon.hlsl 的雨滴波纹（potHash / potFbm 在 COMMON 中）
 vec2 potRipples(vec2 p, float t) {
@@ -467,7 +550,7 @@ void main() {
     }
     // 遮罩 AO 只作用于间接光（URP indirectAmbientOcclusion）
     color = (ambientFor(n) * diffuse + refl * (1.0 / (r2 + 1.0)) * mix(specular, vec3(grazing), fres)) * occ;
-    color += directBRDF(diffuse, specular, r2, normTerm, n, v, uMainDir, uMainColor * clamp(dot(n, uMainDir), 0.0, 1.0));
+    color += directBRDF(diffuse, specular, r2, normTerm, n, v, uMainDir, uMainColor * (clamp(dot(n, uMainDir), 0.0, 1.0) * potMainShadow(vWorld)));
     for (int i = 0; i < ${MAX_LIGHTS}; i++) {
       if (i >= uLightCount) break;
       vec4 lp = uLightPos[i];
@@ -648,6 +731,15 @@ export class WebRenderer {
   private planarH = 0
   /** PotRain 雨丝（首次需要时创建） */
   private rain: WebRain | null = null
+  /** 主光阴影：ShadowCaster 程序（同 VS + 只做 alpha 裁剪的片元）、深度图集与本帧级联 */
+  private shadowProgram: WebGLProgram
+  private shadowLoc: Record<string, WebGLUniformLocation | null> = {}
+  private shadowTex: WebGLTexture | null = null
+  private shadowFbo: WebGLFramebuffer | null = null
+  private shadowW = 0
+  private shadowH = 0
+  private shadow: ShadowSetup | null = null
+  private shadowSoft = false
   /** 天空球谐（27 个数）；null 表示环境光不取天空 */
   private sh: Float32Array | null = null
   /** 本帧的全局量（PotCommon.hlsl 的 _PotFog*、_PotSun*，以及 _Time.y） */
@@ -677,8 +769,14 @@ export class WebRenderer {
       'uOddNeg', 'uObjScale',
       'uFogHeight', 'uFogBase', 'uFogSun', 'uSunDir', 'uSunColor', 'uAmbMode', 'uSH', 'uEnvOn', 'uEnvMap',
       'uWetness', 'uPuddles', 'uRainFx', 'uTime', 'uWet', 'uPlanar', 'uPlanarOn', 'uPlanarHeight', 'uPlanarTex', 'uScreen',
+      'uShadowLight', 'uShadowBias', 'uShadowMap', 'uShadowMat', 'uShadowSph', 'uShadowParams', 'uShadowSoft',
     ]
     for (const n of names) this.loc[n] = gl.getUniformLocation(this.program, n)
+    this.shadowProgram = this.link(VS, SHADOW_FS)
+    for (const n of names) this.shadowLoc[n] = gl.getUniformLocation(this.shadowProgram, n)
+    gl.useProgram(this.shadowProgram)
+    gl.uniform1i(this.shadowLoc.uBones, BONE_UNIT)
+    gl.uniform1i(this.shadowLoc.uMainTex, UNIT_MAIN)
     // 未启用的顶点属性取常量：没 UV 为 0，没顶点色为白，没切线为 +X，没蒙皮为骨骼 0 权重 1
     gl.vertexAttrib2f(2, 0, 0)
     gl.vertexAttrib4f(3, 1, 1, 1, 1)
@@ -701,6 +799,7 @@ export class WebRenderer {
     gl.uniform1i(this.loc.uMaskMap, UNIT_MASK)
     gl.uniform1i(this.loc.uEnvMap, UNIT_ENV)
     gl.uniform1i(this.loc.uPlanarTex, UNIT_PLANAR)
+    gl.uniform1i(this.loc.uShadowMap, UNIT_SHADOW)
     this.white = this.solid(255, 255, 255, 255)
     this.flatBump = this.solid(128, 128, 255, 255)
     this.anisoExt = gl.getExtension('EXT_texture_filter_anisotropic')
@@ -956,6 +1055,7 @@ export class WebRenderer {
     this.captureEnvironment(scene)
     const camWorld = scene.worldMatrix(scene.camera)
     const aspect = width / height
+    this.renderShadows(scene, camWorld, aspect)
 
     // 平面反射：镜像相机先画到 planarRT（不做后处理、不画平面反射本身，剔除 exclude 层）
     const planar = scene.render.planar
@@ -971,7 +1071,7 @@ export class WebRenderer {
       const gl = this.gl
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.planarFbo)
       gl.viewport(0, 0, pw, ph)
-      this.drawWorld(scene, mw, aspect, particles, planar.exclude, false, pw, ph)
+      this.drawWorld(scene, mw, aspect, particles, planar.exclude, false, pw, ph, planar.shadows)
       gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
       gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
       gl.generateMipmap(gl.TEXTURE_2D)
@@ -985,7 +1085,7 @@ export class WebRenderer {
     this.lastViewProj.set(this.viewProj)
     this.lastWidth = width
     this.lastHeight = height
-    this.drawWorld(scene, camWorld, aspect, particles, 0, !!this.planarTex, w, h)
+    this.drawWorld(scene, camWorld, aspect, particles, 0, !!this.planarTex, w, h, true)
     this.post.end(scene.render.post, width, height, this.frame.time)
     // 后处理占用了单元 0、1、2
     this.bound = [null, null, null]
@@ -995,7 +1095,7 @@ export class WebRenderer {
    * 用 this.viewProj 把天空、不透明、透明与粒子画到当前帧缓冲（视口已设好）。
    * exclude 为剔除的层掩码（ext.layer）；planarOn 决定是否采样平面反射；w、h 为目标像素尺寸。
    */
-  private drawWorld(scene: WebScene, camWorld: ArrayLike<number>, aspect: number, particles: WebParticles | null, exclude: number, planarOn: boolean, w: number, h: number): void {
+  private drawWorld(scene: WebScene, camWorld: ArrayLike<number>, aspect: number, particles: WebParticles | null, exclude: number, planarOn: boolean, w: number, h: number, shadowsOn: boolean): void {
     const gl = this.gl
     const env = scene.env
     const bg = lin3(env.background)
@@ -1028,7 +1128,17 @@ export class WebRenderer {
     // 画 planarRT 时单元 4 不能绑着它（反馈环）
     gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
     gl.bindTexture(gl.TEXTURE_2D, planarOn ? this.planarTex : null)
+    const sh = shadowsOn ? this.shadow : null
+    gl.activeTexture(gl.TEXTURE0 + UNIT_SHADOW)
+    gl.bindTexture(gl.TEXTURE_2D, sh ? this.shadowTex : null)
     gl.activeTexture(gl.TEXTURE0)
+    if (sh) {
+      const [fs, fb] = shadowFade(sh.distance)
+      gl.uniform4f(L.uShadowParams, 1, sh.count, fs, fb)
+      gl.uniformMatrix4fv(L.uShadowMat, false, sh.matrices)
+      gl.uniform4fv(L.uShadowSph, sh.spheres)
+      gl.uniform1i(L.uShadowSoft, this.shadowSoft ? 1 : 0)
+    } else gl.uniform4f(L.uShadowParams, 0, 0, 0, 0)
 
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
@@ -1103,6 +1213,99 @@ export class WebRenderer {
     this.planarFbo = null
     this.planarW = 0
     this.planarH = 0
+  }
+
+  /**
+   * 主光阴影（MainLightShadowCasterPass）：主光是平行光且 shadows > 0、阴影距离 > 0 时，
+   * 按级联把 castShadows 的物体画进深度图集；结果留在 this.shadow 给本帧各 pass 采样。
+   */
+  private renderShadows(scene: WebScene, camWorld: ArrayLike<number>, aspect: number): void {
+    this.shadow = null
+    const gl = this.gl
+    // 上一帧的阴影图可能还绑在单元 5 上，画之前解绑（反馈环）
+    gl.activeTexture(gl.TEXTURE0 + UNIT_SHADOW)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    const q = scene.render.quality
+    const main = scene.mainLight()
+    const l = main?.light
+    if (!main || !l || l.type !== 'directional' || l.shadows <= 0 || q.shadowDistance <= 0) {
+      if (this.shadowTex) this.freeShadow()
+      return
+    }
+    const rot = scene.worldRotation(main)
+    const fwd = rotateVector(rot, [0, 0, 1])
+    const env = scene.env
+    const setup = computeShadows({
+      camWorld, fov: env.fov, aspect, near: env.near, far: env.far,
+      right: rotateVector(rot, [1, 0, 0]), up: rotateVector(rot, [0, 1, 0]), forward: fwd,
+      shadowDistance: q.shadowDistance, cascades: q.cascades, resolution: q.shadowResolution, soft: l.shadows >= 2,
+    })
+    if (!setup) return
+    this.ensureShadow(setup.atlasWidth, setup.atlasHeight)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo)
+    gl.viewport(0, 0, setup.atlasWidth, setup.atlasHeight)
+    gl.depthMask(true)
+    gl.clearDepth(1)
+    gl.clear(gl.DEPTH_BUFFER_BIT)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LEQUAL)
+    gl.disable(gl.BLEND)
+    gl.useProgram(this.shadowProgram)
+    if (this.texs.size) this.sweepTextures(scene)
+    const L = this.shadowLoc
+    gl.uniform3f(L.uShadowLight, -fwd[0], -fwd[1], -fwd[2])
+    const casters: WebObject[] = []
+    for (const o of scene.renderables()) if (o.mat.castShadows) casters.push(o)
+    gl.enable(gl.SCISSOR_TEST)
+    for (let c = 0; c < setup.count; c++) {
+      const v = setup.viewports
+      gl.viewport(v[c * 4], v[c * 4 + 1], v[c * 4 + 2], v[c * 4 + 3])
+      gl.scissor(v[c * 4], v[c * 4 + 1], v[c * 4 + 2], v[c * 4 + 3])
+      gl.uniformMatrix4fv(L.uViewProj, false, setup.viewProj.subarray(c * 16, c * 16 + 16))
+      gl.uniform3f(L.uShadowBias, setup.bias[c * 2], setup.bias[c * 2 + 1], 1)
+      for (const o of casters) this.draw(scene, o, L)
+    }
+    gl.disable(gl.SCISSOR_TEST)
+    gl.bindVertexArray(null)
+    this.shadow = setup
+    this.shadowSoft = l.shadows >= 2
+  }
+
+  /** 建或重建阴影深度图集（DEPTH_COMPONENT32F，最近点采样、不开比较模式，同 pot_gfx 的 texelFetch 约定） */
+  private ensureShadow(w: number, h: number): void {
+    if (this.shadowTex && this.shadowW === w && this.shadowH === h) return
+    this.freeShadow()
+    const gl = this.gl
+    this.shadowW = w
+    this.shadowH = h
+    this.shadowTex = gl.createTexture()!
+    gl.activeTexture(gl.TEXTURE0 + UNIT_SHADOW)
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT32F, w, h)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    this.shadowFbo = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0)
+    gl.drawBuffers([gl.NONE])
+    gl.readBuffer(gl.NONE)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  }
+
+  private freeShadow(): void {
+    const gl = this.gl
+    if (this.shadowTex) gl.deleteTexture(this.shadowTex)
+    if (this.shadowFbo) gl.deleteFramebuffer(this.shadowFbo)
+    this.shadowTex = null
+    this.shadowFbo = null
+    this.shadowW = 0
+    this.shadowH = 0
+    this.shadow = null
   }
 
   /**
@@ -1382,11 +1585,10 @@ export class WebRenderer {
     gl.uniform2fv(L.uLightSpot, spot)
   }
 
-  private draw(scene: WebScene, o: WebObject): void {
+  private draw(scene: WebScene, o: WebObject, L: Record<string, WebGLUniformLocation | null> = this.loc): void {
     const m = this.mesh(scene, o.shape)
     if (!m) return
     const gl = this.gl
-    const L = this.loc
     const mi = modeInfo(o.mat.mode)
     const skinned = this.uploadBones(scene, o)
     let det = 1
@@ -1470,6 +1672,8 @@ export class WebRenderer {
     this.freePlanar()
     this.rain?.dispose()
     this.rain = null
+    this.freeShadow()
+    gl.deleteProgram(this.shadowProgram)
     this.post.dispose()
     gl.deleteProgram(this.program)
   }

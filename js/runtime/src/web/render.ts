@@ -112,8 +112,9 @@ export interface QualityConfig {
   shadowResolution: number
 }
 
+/** 缺省值同 PotPipeline 配置的 URP 资产：阴影 140 米、4 级级联、主光阴影图 4096 */
 export function defaultQuality(): QualityConfig {
-  return { renderScale: 1, shadowDistance: 50, msaa: 1, hdr: true, cascades: 1, shadowResolution: 2048 }
+  return { renderScale: 1, shadowDistance: 140, msaa: 1, hdr: true, cascades: 4, shadowResolution: 4096 }
 }
 
 export interface PlanarConfig {
