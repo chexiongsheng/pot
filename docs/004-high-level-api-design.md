@@ -2527,7 +2527,7 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 | `touch.test.js` | 运行时的触屏层：无配置时的左半屏浮动摇杆；摇杆推到底触发 `sprint`；按钮按下、切换式、带 `look` 的按钮、方形按钮、`hidden` 与 `touchButton`；视角拖动；布局显示时屏蔽模拟的 `mouse0`；触屏时 `cursor()` 返回请求状态；`controls.touch` 按按钮名合并 |
 | `web-scene.test.js` | `WebScene` 的层级与局部、世界变换；`setTransforms` 的四种 flags；`getVec('rotation')` 与 Unity 一致的欧拉角范围；`lookAt`；默认相机与环境 |
 | `web-ui.test.js` | 命令串解析；`uiMeasure` 的断行与行高（用假的测量函数） |
-| `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined`；`index.html` 带加载界面与两个文件的字节数 |
+| `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined`；`index.html` 带加载界面与两个文件的字节数；下载脚本在 `vm` 里用假 DOM 与 fetch 跑通按字节进度、`file:` 与 fetch 失败时退回 `<script src>` |
 | `web-splash.test.js` | 加载界面的文字与进度条：进度未知时滑块、不显示百分比；已知时宽度与百分比；报错与隐藏；没有进度条的元素只写文字 |
 | `web-host.test.js` | 不含 DOM 的 Web 宿主（`WebScene` 加空渲染）上跑 hello-tsx 的发布包与 `tests/*.json`，结果哈希与无画面宿主相同 |
 | `portable.test.js` | `pot check` 能指出游戏源码里的 `window`、`document.title` 等，属性访问 `a.window` 与局部变量不报 |

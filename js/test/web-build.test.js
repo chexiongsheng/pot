@@ -49,6 +49,9 @@ test('pot web：产出三个文件，game.js 带文件表与屏蔽层包裹的 b
     assert.ok(html.includes('id="pot"') && html.includes('id="pot-loading"'))
     assert.ok(html.includes('<div class="pot-title">探针 &lt;&amp;&gt;</div>'), '加载界面显示游戏名')
     assert.ok(html.includes('<div class="pot-bar pot-indeterminate"><i></i></div>') && html.includes('class="pot-text"'), '进度条与文字')
+    const table = JSON.parse(/<script id="pot-files" type="application\/json">(.*?)<\/script>/.exec(html)[1])
+    assert.deepStrictEqual(table, ['pot-web.js', 'game.js'].map((f) => [f, fs.statSync(path.join(out, f)).size]), '文件表带两个脚本的字节数')
+    assert.ok(!html.includes('<script src='), '不再用同步 script 标签')
 
     // 独立上下文：放上浏览器与 Node 的专有全局，检查游戏代码里看不到它们
     const sandbox = { console, setTimeout, clearTimeout }
@@ -72,4 +75,117 @@ test('pot web：产出三个文件，game.js 带文件表与屏蔽层包裹的 b
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+/**
+ * 在 vm 里跑 index.html 的下载脚本：假的 DOM（加载界面、script 标签插入后异步执行）与假的 fetch（分块返回）。
+ * sources 为 { 文件名: 脚本文本 }；fetchable(name) 为假时 fetch 返回 404。返回执行记录与进度文字。
+ */
+async function runLoader({ protocol = 'http:', fetchable = () => true } = {}) {
+  const { webLoader } = require('../devserver/web')
+  const { resolveObjectURL } = require('buffer')
+  const sources = {
+    'pot-web.js': 'order.push("web"); globalThis.pot = { web: { boot() { order.push("boot") } } }\n',
+    'game.js': 'order.push("game") // 中文注释占多个字节\n',
+  }
+  const table = Object.keys(sources).map((f) => [f, Buffer.byteLength(sources[f])])
+  const el = () => {
+    const classes = new Set()
+    return { textContent: '', className: '', style: { width: '' }, classes, classList: { add: (n) => classes.add(n), remove: (n) => classes.delete(n) } }
+  }
+  const fill = el(), text = el(), title = el()
+  const bar = Object.assign(el(), { querySelector: (s) => (s === 'i' ? fill : null) })
+  bar.classes.add('pot-indeterminate')
+  const root = Object.assign(el(), { querySelector: (s) => ({ '.pot-bar': bar, '.pot-text': text, '.pot-title': title })[s] ?? null })
+  const files = { textContent: JSON.stringify(table) }
+  const log = { order: [], tags: [], texts: [], widths: [], sourceURLs: [], revoked: 0 }
+  let finish
+  const done = new Promise((resolve) => (finish = resolve))
+  const context = vm.createContext({
+    order: log.order,
+    console,
+    JSON,
+    Math,
+    location: { protocol, href: `${protocol}//example.test/game/` },
+    URL: Object.assign(function (rel, base) { return new URL(rel, base) }, {
+      createObjectURL: (blob) => URL.createObjectURL(blob),
+      revokeObjectURL: (url) => { log.revoked++; URL.revokeObjectURL(url) },
+    }),
+    Blob,
+    ReadableStream,
+    fetch: async (name) => {
+      if (!fetchable(name)) return new Response('missing', { status: 404 })
+      const bytes = Buffer.from(sources[name])
+      // 分三块，检查进度逐块增加
+      const cut = [0, Math.floor(bytes.length / 3), Math.floor((bytes.length * 2) / 3), bytes.length]
+      let i = 0
+      const body = new ReadableStream({
+        pull(c) {
+          if (i < 3) c.enqueue(new Uint8Array(bytes.subarray(cut[i], cut[++i])))
+          else c.close()
+        },
+      })
+      return new Response(body)
+    },
+    document: {
+      getElementById: (id) => ({ 'pot-loading': root, 'pot-files': files })[id] ?? null,
+      createElement: () => ({}),
+      body: {
+        appendChild(s) {
+          log.tags.push(s.src.startsWith('blob:') ? 'blob' : s.src)
+          setImmediate(async () => {
+            let source = sources[s.src]
+            if (s.src.startsWith('blob:')) {
+              source = await resolveObjectURL(s.src).text()
+              log.sourceURLs.push(/\/\/# sourceURL=(\S+)/.exec(source)?.[1])
+            }
+            if (source === undefined) return s.onerror()
+            vm.runInContext(source, context)
+            s.onload()
+            if (log.order.includes('boot')) finish()
+          })
+        },
+      },
+    },
+  })
+  // 记下每次进度变化
+  let last = ''
+  const timer = setInterval(() => {
+    if (text.textContent !== last) {
+      last = text.textContent
+      log.texts.push(last)
+      log.widths.push(fill.style.width)
+    }
+  }, 0)
+  vm.runInContext(`(${webLoader.toString()})()`, context)
+  await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(new Error('超时：' + JSON.stringify(log))), 3000))]).finally(() => clearInterval(timer))
+  log.bar = bar
+  log.text = text.textContent
+  log.width = fill.style.width
+  return log
+}
+
+test('下载脚本：fetch 按字节报进度，Blob 脚本带 sourceURL，依次执行后 boot', async () => {
+  const log = await runLoader()
+  assert.deepStrictEqual(log.order, ['web', 'game', 'boot'])
+  assert.deepStrictEqual(log.tags, ['blob', 'blob'])
+  assert.deepStrictEqual(log.sourceURLs, ['http://example.test/game/pot-web.js', 'http://example.test/game/game.js'])
+  assert.strictEqual(log.revoked, 2)
+  assert.strictEqual(log.text, '100%  下载')
+  assert.strictEqual(log.width, '100%')
+  assert.ok(!log.bar.classes.has('pot-indeterminate'), '已知进度不画滑块')
+})
+
+test('下载脚本：file: 协议直接用 script 标签，进度条为滑块', async () => {
+  const log = await runLoader({ protocol: 'file:' })
+  assert.deepStrictEqual(log.order, ['web', 'game', 'boot'])
+  assert.deepStrictEqual(log.tags, ['pot-web.js', 'game.js'])
+  assert.ok(log.bar.classes.has('pot-indeterminate'))
+})
+
+test('下载脚本：某个文件 fetch 失败时退回 script 标签，其余照常', async () => {
+  const log = await runLoader({ fetchable: (name) => name !== 'game.js' })
+  assert.deepStrictEqual(log.order, ['web', 'game', 'boot'])
+  assert.deepStrictEqual(log.tags, ['blob', 'game.js'])
+  assert.ok(log.bar.classes.has('pot-indeterminate'), '退回后改为滑块')
 })

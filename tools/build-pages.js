@@ -92,7 +92,7 @@ function shareEngine(out, dirs) {
 
 /**
  * Web 原生版本的 pot-web.js（运行时核心 + Web 宿主，约 0.9 MB）与游戏无关，各游戏逐字节相同。
- * 同样按内容哈希移到 <out>/_shared/pot-web.<hash>.js，改写 index.html 的 <script src="pot-web.js">。
+ * 同样按内容哈希移到 <out>/_shared/pot-web.<hash>.js，改写 index.html 文件表（#pot-files）里的 pot-web.js。
  * 哈希进文件名，运行时更新后浏览器不会拿到旧缓存。返回 { files, savedBytes }。
  */
 function shareWebRuntime(out, dirs) {
@@ -104,7 +104,9 @@ function shareWebRuntime(out, dirs) {
     const src = path.join(out, dir, 'pot-web.js')
     if (!fs.existsSync(indexPath) || !fs.existsSync(src)) continue
     const html = fs.readFileSync(indexPath, 'utf8')
-    if (!html.includes('<script src="pot-web.js"></script>')) continue
+    // index.html 的 #pot-files 文件表里是 ["pot-web.js",字节数]，内容不变，字节数照旧
+    const entry = '["pot-web.js",'
+    if (!html.includes(entry)) continue
     const data = fs.readFileSync(src)
     const name = `pot-web.${hashOf(data)}.js`
     fs.mkdirSync(shared, { recursive: true })
@@ -112,7 +114,7 @@ function shareWebRuntime(out, dirs) {
     else fs.copyFileSync(src, path.join(shared, name))
     seen.set(name, (seen.get(name) ?? 0) + 1)
     fs.rmSync(src)
-    fs.writeFileSync(indexPath, html.replace('<script src="pot-web.js"></script>', `<script src="../_shared/${name}"></script>`))
+    fs.writeFileSync(indexPath, html.replace(entry, `["../_shared/${name}",`))
   }
   return { files: seen, savedBytes }
 }
