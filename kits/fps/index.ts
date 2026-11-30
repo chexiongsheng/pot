@@ -734,6 +734,18 @@ export default defineKit({
   controls: {
     axes: { move: 'move', look: 'look' },
     actions: { jump: ['space'], sprint: ['leftshift'], crouch: ['c', 'leftcontrol'], fire: ['mouse0'], aim: ['mouse1'], reload: ['r'] },
+    // 触屏（004 第 6.6 节）：只在游戏锁定鼠标（战斗中）时显示；左半屏摇杆，右侧按钮以外拖动转视角
+    touch: {
+      show: 'lock',
+      buttons: {
+        fire: { action: 'fire', label: '开火', at: [-90, -100], size: 84, look: true },
+        aim: { action: 'aim', label: '瞄准', at: [-195, -60], size: 60, toggle: true },
+        reload: { action: 'reload', label: '换弹', at: [-185, -150], size: 54 },
+        jump: { action: 'jump', label: '跳', at: [-75, -205], size: 60 },
+        crouch: { action: 'crouch', label: '蹲', at: [-175, -245], size: 52, toggle: true },
+        sprint: { action: 'sprint', label: '疾跑', at: [-280, -70], size: 52, toggle: true },
+      },
+    },
   },
   on: { gunReport: onGunReport, damaged: onDamaged },
 })

@@ -2576,3 +2576,9 @@ gfx：
 - 场景深度拷贝只在主相机、非倒影、`wantsDepth()` 为真时做（后处理链有未关闭的 pass 读 `depth`，或透明队列的程序采样 `pot_SceneDepth`）。顺序：普通不透明 → 带 sceneDepth 的 gfx 不透明 → 拷贝深度（DEPTH_COMPONENT24，必须 NEAREST 采样）→ 透明队列里带 sceneDepth 的非实例网格用纯深度程序补画进拷贝（对应原生的 DepthOnly 预渲染，不做 alpha 裁剪）→ 不带 sceneDepth 的 gfx 不透明 → 透明。
 - 后处理链：stage 0 在内置后处理之前执行并关闭内置后处理；stage 1 在内置后处理之后执行，此时内置后处理先画到 SRGB8_ALPHA8 的中间目标（存线性值），链读写它，最后拷到画布。`scene` 输入是画面的 RGBA16F 拷贝；`depth` 没有拷贝时给白贴图。目标新建或所写 pass 被关闭时清成透明黑；history 目标两张交替，读当前、写另一张，画完翻转。pass 里 `pot_LightCount` 为 0、模型矩阵为单位阵。错误文字与 `PotGfx.Post` 相同。
 
+触屏按钮（6.6）：
+
+- 帧顺序：`runtime.tick` 在 loading 之后、clock 之前调 `input.beginFrame()` 读触点；每个游戏帧在 `ui.flush()` 之前调 `input.drawTouch(ui)`，按钮画在最上层。宿主的 `endFrame` 在 tick 之后，所以本帧抬起的手指带 ended=1 再出现一次，同帧轻点也算按下。
+- 按钮按住的手指抬起那一帧仍算按住，下一帧才报抬起（与 Web 宿主的推迟抬起一致）。
+- fps 套件的缺省布局（show 为 lock，只在游戏锁定鼠标时显示）：开火 `fire`（右下，84，带 look）、瞄准 `aim`（切换式）、换弹 `reload`、跳 `jump`、蹲 `crouch`（切换式）、疾跑 `sprint`（切换式）。游戏按名字增删，例如 saltline 加交互 `interact` 与右上角的暂停（`key: 'escape'`）。
+
