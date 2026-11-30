@@ -114,12 +114,17 @@ jobs:
           if [ -n "$GAMES" ]; then args+=(--games "$GAMES"); fi
           node "${args[@]}"
 
+      # 产物名带上尝试次数：重跑时上一次尝试的 github-pages 产物仍留在本次运行里，同名会让 deploy-pages 报
+      # “Multiple artifacts named github-pages”
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+          name: github-pages-${{ github.run_attempt }}
 
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   # ---------- 完整构建（target = all） ----------
   build:
@@ -129,6 +134,8 @@ jobs:
     timeout-minutes: 340
     outputs:
       pages: ${{ steps.webgl.outcome }}
+      # 只重跑 deploy 时沿用 build 那次尝试的产物，所以名字经 outputs 传过去，不在 deploy 里按自己的尝试次数拼
+      pages_artifact: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
 
@@ -269,6 +276,7 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+          name: github-pages-${{ github.run_attempt }}
 
       # ---------- 打包 / 上传 / 发布 ----------
       - name: Package Win64
@@ -477,3 +485,5 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.pages_artifact }}
