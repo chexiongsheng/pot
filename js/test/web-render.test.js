@@ -272,3 +272,15 @@ test('平面反射：镜像相机（位置关于 y = h 镜像、正常旋转、�
   // 相机在平面负侧
   assert.ok(plane[3] < 0)
 })
+test('PotRain：雨滴网格（每滴 4 顶点共用随机数，uv 顺序与索引照 BuildRainMesh），随机数确定', () => {
+  const W = web()
+  const { vertices, indices } = W.rainMesh(3)
+  assert.equal(vertices.length, 3 * 4 * 6)
+  assert.deepEqual([...indices.slice(0, 12)], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
+  const uv = [0, 1, 2, 3].map((k) => [vertices[k * 6], vertices[k * 6 + 1]])
+  assert.deepEqual(uv, [[0, 0], [1, 0], [1, 1], [0, 1]])
+  for (let k = 1; k < 4; k++) assert.deepEqual([...vertices.slice(k * 6 + 2, k * 6 + 6)], [...vertices.slice(2, 6)])
+  assert.notDeepEqual([...vertices.slice(2, 6)], [...vertices.slice(26, 30)])
+  for (let i = 2; i < vertices.length; i += 6) for (let j = 0; j < 4; j++) assert.ok(vertices[i + j] >= 0 && vertices[i + j] < 1)
+  assert.deepEqual([...W.rainMesh(3).vertices], [...vertices])
+})

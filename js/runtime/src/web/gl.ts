@@ -13,6 +13,7 @@ import { WebObject, WebScene } from './scene'
 import { kindCurve, MAX_PARTICLES, PARTICLE_KINDS, WebParticles } from './particles'
 import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
+import { WebRain } from './rain'
 
 const MAX_LIGHTS = 8
 /** 材质贴图单元：0 _MainTex、1 _BumpMap、2 _MaskMap */
@@ -645,6 +646,8 @@ export class WebRenderer {
   private planarFbo: WebGLFramebuffer | null = null
   private planarW = 0
   private planarH = 0
+  /** PotRain 雨丝（首次需要时创建） */
+  private rain: WebRain | null = null
   /** 天空球谐（27 个数）；null 表示环境光不取天空 */
   private sh: Float32Array | null = null
   /** 本帧的全局量（PotCommon.hlsl 的 _PotFog*、_PotSun*，以及 _Time.y） */
@@ -1050,6 +1053,13 @@ export class WebRenderer {
     gl.enable(gl.BLEND)
     gl.depthMask(false)
     for (const t of transparent) this.draw(scene, t.o)
+    // PotRain（队列 3050，层 0）：透明之后、粒子（3100）之前
+    const rr = scene.render
+    if (rr.rainActive && (exclude & 1) === 0) {
+      this.rain ??= new WebRain(gl)
+      this.rain.draw(this.viewProj, camPos, rr.rainCfg, this.frame)
+      gl.useProgram(this.program)
+    }
     if (particles && particles.alive > 0) this.drawParticles(scene, particles, camWorld)
     gl.depthMask(true)
     gl.disable(gl.BLEND)
@@ -1458,6 +1468,8 @@ export class WebRenderer {
     this.envCube = null
     this.envFbo = null
     this.freePlanar()
+    this.rain?.dispose()
+    this.rain = null
     this.post.dispose()
     gl.deleteProgram(this.program)
   }
