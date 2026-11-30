@@ -307,9 +307,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     } catch (error) {
       if (!failed) fail(error)
     }
-    host.particles.update(dt)
     clock += dt
-    renderer.render(scene, glCanvas.width, glCanvas.height, host.particles, clock)
+    renderer.render(scene, glCanvas.width, glCanvas.height, clock)
     const cam = scene.objects.get(CAMERA_ID)
     if (cam) {
       const q = scene.worldRotation(cam)

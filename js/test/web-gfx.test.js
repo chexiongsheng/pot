@@ -239,6 +239,10 @@ test('Web 宿主：传入 gfx 时 gfxBackend 为 webgl2，调用转给 WebGfx；
   assert.ok(bk < 0)
   assert.match(e.gfxBake(bk, 'p', 2, 2, 'rgba8', 0), /^\d+$/)
   assert.equal(host.unsupported.size, 0)
+  // 粒子由运行时用 gfx 实例绘制（004 第 21.5 节），宿主不再实现 burst
+  assert.equal(host.particles, undefined)
+  e.burst('{"pos":[0,0,0]}')
+  assert.deepEqual([...host.unsupported], ['burst'])
 })
 
 test('parseTargets：格式、mip、wrap、filter、aniso 的缺省与退化（同 PotGfx.Bake）', () => {
