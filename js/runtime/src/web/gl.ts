@@ -763,6 +763,8 @@ export class WebRenderer {
   private black: WebGLTexture
   /** 正在画平面反射（gfx 的 pot_Planar 与 pot_PlanarMap 据此关闭） */
   private reflecting = false
+  /** 本帧主相机的场景深度拷贝（gfx.post 的 depth 输入；没有拷贝时为 null） */
+  private depthTex: WebGLTexture | null = null
   /** 倒影相机的视投影（斜裁剪后），pot_PlanarVP */
   private planarVP: M4 = new Float32Array(16)
   /** 当前 pass 的相机像素尺寸（pot_ScreenSize） */
@@ -1114,8 +1116,18 @@ export class WebRenderer {
     this.lastHeight = height
     this.screenW = width
     this.screenH = height
+    this.depthTex = null
     this.drawWorld(scene, camWorld, aspect, particles, 0, !!this.planarTex, w, h, true)
-    this.post.end(scene.render.post, width, height, this.frame.time)
+    const pc = scene.render.post
+    const stage = this.gfx.postStage()
+    if (stage === 0) {
+      // gfx.post 默认挂在 URP 后处理之前并关闭它：链读写解析后的场景目标，之后只做转 sRGB 拷贝
+      const sc = this.post.resolve()
+      if (sc) this.gfx.runPost(sc, (dst) => this.post.copyTo(sc, dst), this.depthTex)
+      this.post.end({ ...pc, enabled: false }, width, height, this.frame.time)
+    } else if (stage === 1) {
+      this.post.end(pc, width, height, this.frame.time, (t) => this.gfx.runPost(t, (dst) => this.post.copyTo(t, dst), this.depthTex))
+    } else this.post.end(pc, width, height, this.frame.time)
     // 后处理占用了单元 0、1、2
     this.bound = [null, null, null]
   }
@@ -1199,7 +1211,22 @@ export class WebRenderer {
       shadow: sh, shadowTex: this.shadowTex, envCube: this.envCube, sh: this.sh, globals: this.frame, sceneDepth: null,
     }
     if (!this.reflecting) this.gfx.framePass(pass)
-    if (this.gfx.draw(scene, 0, pass)) gl.useProgram(this.program)
+    if (!this.reflecting && this.gfx.wantsDepth()) {
+      // 场景深度拷贝（URP 的 _CameraDepthTexture）：普通不透明与带 sceneDepth 的 gfx 不透明之后拷贝，
+      // 透明队列里带 sceneDepth 的网格再补画进拷贝（深度预渲染）；不带 sceneDepth 的 gfx 不透明在拷贝之后画
+      this.gfx.draw(scene, 0, pass, true)
+      const d = this.post.copyDepth()
+      if (d) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo)
+        gl.viewport(0, 0, w, h)
+        this.gfx.drawDepth(scene, pass)
+        this.post.bindScene()
+        pass.sceneDepth = d.tex
+        this.depthTex = d.tex
+      }
+      this.gfx.draw(scene, 0, pass, false)
+      gl.useProgram(this.program)
+    } else if (this.gfx.draw(scene, 0, pass)) gl.useProgram(this.program)
     gl.enable(gl.BLEND)
     gl.depthMask(false)
     for (const t of transparent) this.draw(scene, t.o)

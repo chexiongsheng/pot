@@ -239,6 +239,57 @@ export function parseTargets(targets: string): BakeTarget[] | string {
   })
 }
 
+/** 后处理链配置（PotGfx.Post 的 json） */
+export interface PostTargetCfg { name: string; width: number; height: number; scale: number; format: string; filter: number; history: number }
+export interface PostPassCfg { program: string; output: string; inputs: string[]; bind: number; blend: number }
+export interface PostChainCfg { targets: PostTargetCfg[]; passes: PostPassCfg[]; shared: number; stage: number }
+
+/** 解析并校验后处理链（错误文字同 PotGfx.Post）；返回配置与每个 pass 的输入（uniform 名、目标名） */
+export function parsePost(json: string): { cfg: PostChainCfg; inputs: [string, string][][] } | string {
+  let raw: any
+  try {
+    raw = JSON.parse(json)
+  } catch (e) {
+    return `后处理链 JSON 无效：${(e as Error).message}`
+  }
+  if (!raw || !Array.isArray(raw.passes) || raw.passes.length === 0) return '后处理链没有 pass'
+  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+  const str = (v: unknown, d: string) => (typeof v === 'string' ? v : d)
+  const targets: PostTargetCfg[] = (Array.isArray(raw.targets) ? raw.targets : []).map((t: any) => ({
+    name: str(t?.name, ''), width: Math.trunc(num(t?.width, 0)), height: Math.trunc(num(t?.height, 0)), scale: num(t?.scale, 1),
+    format: str(t?.format, 'rgba16f'), filter: Math.trunc(num(t?.filter, 1)), history: Math.trunc(num(t?.history, 0)),
+  }))
+  const names = new Set<string>()
+  for (const t of targets) {
+    if (!t.name || t.name === 'scene' || t.name === 'depth' || t.name === 'screen') return `目标名无效：${t.name}`
+    names.add(t.name)
+  }
+  const passes: PostPassCfg[] = raw.passes.map((p: any) => ({
+    program: str(p?.program, ''), output: str(p?.output, ''), inputs: Array.isArray(p?.inputs) ? p.inputs.map(String) : [],
+    bind: Math.trunc(num(p?.bind, 0)), blend: Math.trunc(num(p?.blend, 0)),
+  }))
+  const inputs: [string, string][][] = []
+  for (let i = 0; i < passes.length; i++) {
+    const pc = passes[i]
+    if (pc.output !== 'screen' && !names.has(pc.output)) return `pass ${i} 的输出目标不存在：${pc.output}`
+    const ins: [string, string][] = []
+    for (const s of pc.inputs) {
+      const eq = s.indexOf('=')
+      if (eq <= 0) return `pass ${i} 的输入格式应为 uniform=目标：${s}`
+      const target = s.slice(eq + 1)
+      if (target !== 'scene' && target !== 'depth' && !names.has(target)) return `pass ${i} 的输入目标不存在：${target}`
+      ins.push([s.slice(0, eq), target])
+    }
+    inputs.push(ins)
+  }
+  return { cfg: { targets, passes, shared: Math.trunc(num(raw.shared, 0)), stage: Math.trunc(num(raw.stage, 0)) }, inputs }
+}
+
+/** 后处理目标尺寸：width/height 大于 0 用定值，否则按 scale 乘相机尺寸（四舍五入，至少 1） */
+export function postTargetSize(t: PostTargetCfg, W: number, H: number): [number, number] {
+  return [t.width > 0 ? t.width : Math.max(1, Math.round(W * t.scale)), t.height > 0 ? t.height : Math.max(1, Math.round(H * t.scale))]
+}
+
 // ---- WebGL 部分 ----
 
 /** uniform 类型 → [分量数, 上传方式]；f 浮点向量、i 整数/布尔、u 无符号、m 矩阵（列×行） */
@@ -358,6 +409,42 @@ export interface GfxContext {
   black: WebGLTexture
 }
 
+/** 后处理读写的画面（WebPost 给出：已解析的场景颜色目标，或 URP 后处理之后的中间目标） */
+export interface PostSurface {
+  fbo: WebGLFramebuffer
+  tex: WebGLTexture
+  w: number
+  h: number
+}
+
+interface PostRT extends PostSurface {
+  internal: number
+}
+
+interface PostTargetState {
+  cfg: PostTargetCfg
+  rts: (PostRT | null)[]
+  cur: number
+  fresh: boolean
+}
+
+interface PostChainState {
+  cfg: PostChainCfg
+  inputs: [string, string][][]
+  targets: Map<string, PostTargetState>
+  disabled: boolean[]
+  /** 绑定已释放时用的空绑定（按 pass 各一个，VAO 缓存不互相冲掉） */
+  empties: (GfxBinding | null)[]
+}
+
+const DEPTH_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uMVP;
+void main() { gl_Position = uMVP * vec4(aPos, 1.0); }`
+const DEPTH_FS = `#version 300 es
+precision mediump float;
+void main() {}`
+
 const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
 const DEFAULT_ATTRIBS = [[0, 0, 0, 1], [0, 1, 0, 0], [0, 0, 0, 0], [1, 1, 1, 1], [1, 0, 0, 1]]
 
@@ -388,6 +475,13 @@ export class WebGfx {
   private colorFloat: boolean
   private floatLinear: boolean
   private aniso: EXT_texture_filter_anisotropic | null
+  /** 当前后处理链（Post） */
+  private chain: PostChainState | null = null
+  /** 后处理的场景画面拷贝（scene 输入） */
+  private postScene: PostRT | null = null
+  /** 深度预渲染：只写深度的程序与按网格缓存的 VAO */
+  private depthProg: { p: WebGLProgram; mvp: WebGLUniformLocation | null } | null = null
+  private depthVaos = new Map<number, WebGLVertexArrayObject>()
 
   constructor(gl: WebGL2RenderingContext, ctx: GfxContext) {
     this.gl = gl
@@ -727,6 +821,233 @@ export class WebGfx {
     }
   }
 
+  // ---- 后处理链 ----
+
+  /** Post：设置每帧后处理链（替换旧链），空串表示关闭；成功返回空串，否则为错误（文字同 PotGfx.Post） */
+  post(json: string): string {
+    this.releasePost()
+    if (!json) return ''
+    const r = parsePost(json)
+    if (typeof r === 'string') return r
+    const targets = new Map<string, PostTargetState>()
+    for (const t of r.cfg.targets) targets.set(t.name, { cfg: t, rts: [null, null], cur: 0, fresh: true })
+    this.chain = { cfg: r.cfg, inputs: r.inputs, targets, disabled: r.cfg.passes.map(() => false), empties: r.cfg.passes.map(() => null) }
+    return ''
+  }
+
+  /** PostEnable：关闭输出到普通目标的 pass 时，该目标清成透明黑；history 目标保留；写 screen 的画面保持上一步 */
+  postEnable(pass: number, on: boolean): string {
+    const c = this.chain
+    if (!c) return '当前没有后处理链'
+    if (!(pass >= 0 && pass < c.cfg.passes.length)) return 'pass 下标越界：' + pass
+    pass = Math.trunc(pass)
+    if (c.disabled[pass] === !on) return ''
+    c.disabled[pass] = !on
+    const out = c.cfg.passes[pass].output
+    const t = c.targets.get(out)
+    if (!on && out !== 'screen' && t && t.cfg.history === 0) t.fresh = true
+    return ''
+  }
+
+  /** 后处理链挂在哪：-1 没有链、0 URP 后处理之前（关闭 URP 后处理）、1 URP 后处理之后 */
+  postStage(): number {
+    return this.chain ? (this.chain.cfg.stage === 1 ? 1 : 0) : -1
+  }
+
+  /** 本帧要不要场景深度拷贝：后处理链读 depth，或透明队列的程序采样 pot_SceneDepth */
+  wantsDepth(): boolean {
+    const c = this.chain
+    if (c && c.inputs.some((ins, i) => !c.disabled[i] && ins.some(([, t]) => t === 'depth'))) return true
+    for (const [id, b] of this.binds) {
+      if (id < 0 || b.queue !== 1) continue
+      const p = this.programs.get(b.program)
+      if (p && p.samplers.some((s) => s.name === 'pot_SceneDepth')) return true
+    }
+    return false
+  }
+
+  private postRT(rt: PostRT | null, w: number, h: number, format: string, filter: number): { rt: PostRT; created: boolean } {
+    const gl = this.gl
+    const f = this.targetFormat(format)
+    if (rt && rt.w === w && rt.h === h && rt.internal === f.internal) return { rt, created: false }
+    if (rt) this.freeRT(rt)
+    const tex = gl.createTexture()!
+    gl.activeTexture(gl.TEXTURE0 + GFX_FIRST_UNIT)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, f.internal, w, h)
+    const mode = filter === 0 || !f.filterable ? gl.NEAREST : gl.LINEAR
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    const fbo = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    return { rt: { fbo, tex, w, h, internal: f.internal }, created: true }
+  }
+
+  private freeRT(rt: PostRT): void {
+    this.gl.deleteFramebuffer(rt.fbo)
+    this.gl.deleteTexture(rt.tex)
+  }
+
+  /**
+   * RunPost：按链逐 pass 画全屏四边形。screen 为相机画面（读写），copy 把画面拷到给定目标（scene 输入用），depth 为场景深度拷贝。
+   * 调用后帧缓冲绑定已改变，状态经 restore() 恢复。
+   */
+  runPost(screen: PostSurface, copy: (dst: PostSurface) => void, depth: WebGLTexture | null): void {
+    const c = this.chain
+    const scene = this.scene
+    const lp = this.lastPass
+    if (!c || !scene || !lp) return
+    const gl = this.gl
+    const W = Math.max(1, screen.w), H = Math.max(1, screen.h)
+    const usesScene = c.inputs.some((ins, i) => !c.disabled[i] && ins.some(([, t]) => t === 'scene'))
+    if (usesScene) {
+      this.postScene = this.postRT(this.postScene, W, H, 'rgba16f', 1).rt
+      copy(this.postScene)
+    }
+    for (const t of c.targets.values()) {
+      const [w, h] = postTargetSize(t.cfg, W, H)
+      for (let i = 0; i < (t.cfg.history ? 2 : 1); i++) {
+        const r = this.postRT(t.rts[i], w, h, t.cfg.format, t.cfg.filter)
+        t.rts[i] = r.rt
+        if (r.created) t.fresh = true
+      }
+      if (t.fresh) {
+        for (const rt of t.rts) {
+          if (!rt) continue
+          gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fbo)
+          gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0])
+        }
+        t.fresh = false
+      }
+    }
+
+    const pass: GfxPass = { ...lp, sceneDepth: null }
+    this.frameBuiltins(scene, pass)
+    const restoreLights = (() => {
+      let a = this.builtins.get('pot_LightCount')
+      if (!a) this.builtins.set('pot_LightCount', (a = new Float32Array(4)))
+      const v = a[0]
+      a[0] = 0
+      return () => { a![0] = v }
+    })()
+    this.set('pot_Model', IDENTITY)
+    this.set('pot_ModelInv', IDENTITY)
+    this.set('pot_NormalMatrix', [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    const shared = this.binds.get(c.cfg.shared) ?? null
+    const quad = this.quad()
+    const inputs = new Map<string, WebGLTexture>()
+    for (let i = 0; i < c.cfg.passes.length; i++) {
+      if (c.disabled[i]) continue
+      const pc = c.cfg.passes[i]
+      const p = this.programs.get(pc.program)
+      if (!p) continue
+      let b = this.binds.get(pc.bind)
+      if (!b) b = c.empties[i] ??= { program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, vao: null }
+      inputs.clear()
+      for (const [u, tn] of c.inputs[i]) {
+        let tex: WebGLTexture | null
+        if (tn === 'scene') tex = this.postScene?.tex ?? null
+        else if (tn === 'depth') tex = depth ?? this.ctx.white
+        else {
+          const t = c.targets.get(tn)!
+          tex = t.rts[t.cfg.history ? t.cur : 0]?.tex ?? null
+        }
+        if (tex) inputs.set(u, tex)
+      }
+      let out: PostSurface = screen
+      const ot = pc.output === 'screen' ? null : c.targets.get(pc.output)!
+      if (ot) out = ot.rts[ot.cfg.history ? 1 - ot.cur : 0]!
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo)
+      gl.viewport(0, 0, out.w, out.h)
+      this.vec('pot_ScreenSize', out.w, out.h, 1 / out.w, 1 / out.h)
+      this.drawMesh(scene, b, p, quad, 2 | ((pc.blend & 3) << F_BLEND_SHIFT) | F_NO_DEPTH_TEST, pass, 2, shared, inputs)
+      if (ot && ot.cfg.history) ot.cur = 1 - ot.cur
+    }
+    restoreLights()
+    this.restore()
+  }
+
+  /** 释放后处理链：目标、各 pass 与共享的临时绑定 */
+  private releasePost(): void {
+    const c = this.chain
+    if (!c) return
+    for (const t of c.targets.values()) for (const rt of t.rts) if (rt) this.freeRT(rt)
+    for (const pc of c.cfg.passes) {
+      const b = pc.bind < 0 ? this.binds.get(pc.bind) : undefined
+      if (b) this.release(pc.bind, b)
+    }
+    const sb = c.cfg.shared < 0 ? this.binds.get(c.cfg.shared) : undefined
+    if (sb) this.release(c.cfg.shared, sb)
+    for (const e of c.empties) if (e?.vao) this.gl.deleteVertexArray(e.vao.vao)
+    this.chain = null
+    if (this.postScene) this.freeRT(this.postScene)
+    this.postScene = null
+  }
+
+  // ---- 深度预渲染 ----
+
+  /**
+   * 透明队列里带 sceneDepth 的网格写进场景深度拷贝（只写深度、用网格原始顶点、不做 alpha 裁剪；对应原生的 DepthOnly 预渲染）。
+   * 调用前帧缓冲为深度拷贝、视口已设好。返回画了几个。
+   */
+  drawDepth(scene: WebScene, pass: GfxPass): number {
+    if (!this.binds.size) return 0
+    const list = this.collect(scene, 1, pass, true).filter((e) => !e.b.inst)
+    if (!list.length) return 0
+    const gl = this.gl
+    if (!this.depthProg) {
+      const p = this.linkDepth()
+      this.depthProg = { p, mvp: gl.getUniformLocation(p, 'uMVP') }
+    }
+    gl.useProgram(this.depthProg.p)
+    const mvp = new Float32Array(16)
+    for (const e of list) {
+      multiply(pass.viewProj, e.model, mvp)
+      gl.uniformMatrix4fv(this.depthProg.mvp, false, mvp)
+      gl.bindVertexArray(this.depthVao(e.m))
+      this.applyState((e.b.flags & (F_CULL_MASK | F_FRONT_CCW)) | F_DEPTH_WRITE)
+      gl.drawElements(gl.TRIANGLES, e.m.count, gl.UNSIGNED_INT, 0)
+    }
+    this.restore()
+    return list.length
+  }
+
+  private linkDepth(): WebGLProgram {
+    const gl = this.gl
+    const p = gl.createProgram()!
+    for (const [type, src] of [[gl.VERTEX_SHADER, DEPTH_VS], [gl.FRAGMENT_SHADER, DEPTH_FS]] as const) {
+      const s = gl.createShader(type)!
+      gl.shaderSource(s, src)
+      gl.compileShader(s)
+      gl.attachShader(p, s)
+      gl.deleteShader(s)
+    }
+    gl.linkProgram(p)
+    return p
+  }
+
+  private depthVao(m: GfxMesh): WebGLVertexArrayObject {
+    let v = this.depthVaos.get(m.serial)
+    if (v) return v
+    const gl = this.gl
+    v = gl.createVertexArray()!
+    gl.bindVertexArray(v)
+    const e = m.buffers.get(0)!
+    gl.bindBuffer(gl.ARRAY_BUFFER, e.buf)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.index)
+    gl.bindVertexArray(null)
+    gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    this.depthVaos.set(m.serial, v)
+    return v
+  }
+
   // ---- 网格 ----
 
   private mesh(scene: WebScene, shape: string): GfxMesh | null {
@@ -794,6 +1115,11 @@ export class WebGfx {
   private freeMesh(m: GfxMesh): void {
     for (const b of m.buffers.values()) this.gl.deleteBuffer(b.buf)
     this.gl.deleteBuffer(m.index)
+    const v = this.depthVaos.get(m.serial)
+    if (v) {
+      this.gl.deleteVertexArray(v)
+      this.depthVaos.delete(m.serial)
+    }
   }
 
   /** 绑定的 VAO（网格、程序或实例布局变化时重建）；constants 为没有数据、需要设常量的 location */
@@ -1049,15 +1375,12 @@ export class WebGfx {
     else gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
   }
 
-  /**
-   * 画一个队列（0 不透明、1 透明）：过滤、视锥剔除、透明由远到近排序，逐对象设内置量与附加光。
-   * 调用前帧缓冲与视口已设好；画完调用 restore() 恢复 gl.ts 依赖的状态。返回画了几个。
-   */
-  draw(scene: WebScene, queue: number, pass: GfxPass): number {
-    if (!this.binds.size) return 0
+  /** 过滤出本 pass 要画的绑定（depth 给出时只取 sceneDepth 标志相符的）；已销毁对象的绑定顺带释放 */
+  private collect(scene: WebScene, queue: number, pass: GfxPass, depth?: boolean) {
     const list: { b: GfxBinding; p: GfxProgram; m: GfxMesh; model: ArrayLike<number>; min: number[]; max: number[]; d: number }[] = []
     for (const [id, b] of [...this.binds]) {
       if (id < 0 || b.queue !== queue) continue
+      if (depth !== undefined && ((b.flags & F_SCENE_DEPTH) !== 0) !== depth) continue
       const o: WebObject | undefined = scene.get(id)
       if (!o) {
         this.release(id, b)
@@ -1076,6 +1399,17 @@ export class WebGfx {
       const dx = model[12] - pass.camPos[0], dy = model[13] - pass.camPos[1], dz = model[14] - pass.camPos[2]
       list.push({ b, p, m, model, min, max, d: dx * dx + dy * dy + dz * dz })
     }
+    return list
+  }
+
+  /**
+   * 画一个队列（0 不透明、1 透明）：过滤、视锥剔除、透明由远到近排序，逐对象设内置量与附加光。
+   * depth 给出时只画 sceneDepth 标志相符的（不透明队列按深度拷贝前后分两次画）。
+   * 调用前帧缓冲与视口已设好；画完调用 restore() 恢复 gl.ts 依赖的状态。返回画了几个。
+   */
+  draw(scene: WebScene, queue: number, pass: GfxPass, depth?: boolean): number {
+    if (!this.binds.size) return 0
+    const list = this.collect(scene, queue, pass, depth)
     if (!list.length) return 0
     if (queue === 1) list.sort((a, b) => b.d - a.d)
     this.frameBuiltins(scene, pass)
@@ -1116,8 +1450,11 @@ export class WebGfx {
   }
 
   dispose(): void {
+    this.releasePost()
     this.clear()
     const gl = this.gl
+    if (this.depthProg) gl.deleteProgram(this.depthProg.p)
+    this.depthProg = null
     for (const p of this.programs.values()) gl.deleteProgram(p.program)
     this.programs.clear()
     for (const m of this.meshes.values()) if (m) this.freeMesh(m)

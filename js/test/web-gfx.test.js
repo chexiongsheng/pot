@@ -290,3 +290,98 @@ test('WebGfx.bake：句柄、程序、尺寸、目标数校验；成功时登记
   gfx.beginFrame(0.1)
   assert.equal(deleted.length, 1)
 })
+
+test('parsePost：缺省值与错误文字（同 PotGfx.Post）', () => {
+  const W = web()
+  const r = W.parsePost(JSON.stringify({
+    targets: [{ name: 'a' }, { name: 'h', width: 64, height: 32.7, history: 1, format: 'rgba8', filter: 0 }],
+    passes: [{ program: 'p', output: 'a', inputs: ['uScene=scene', 'uDepth=depth'] }, { program: 'q', output: 'screen', inputs: ['uA=a', 'uH=h'], bind: 3, blend: 1 }],
+    shared: 7, stage: 1,
+  }))
+  assert.deepEqual(r.cfg.targets[0], { name: 'a', width: 0, height: 0, scale: 1, format: 'rgba16f', filter: 1, history: 0 })
+  assert.deepEqual(r.cfg.targets[1], { name: 'h', width: 64, height: 32, scale: 1, format: 'rgba8', filter: 0, history: 1 })
+  assert.deepEqual(r.cfg.passes[0], { program: 'p', output: 'a', inputs: ['uScene=scene', 'uDepth=depth'], bind: 0, blend: 0 })
+  assert.deepEqual([r.cfg.passes[1].bind, r.cfg.passes[1].blend, r.cfg.shared, r.cfg.stage], [3, 1, 7, 1])
+  assert.deepEqual(r.inputs, [[['uScene', 'scene'], ['uDepth', 'depth']], [['uA', 'a'], ['uH', 'h']]])
+  assert.equal(W.parsePost('{"passes":[{"output":"screen"}]}').cfg.stage, 0)
+
+  assert.match(W.parsePost('{'), /^后处理链 JSON 无效：/)
+  assert.equal(W.parsePost('{}'), '后处理链没有 pass')
+  assert.equal(W.parsePost('{"passes":[]}'), '后处理链没有 pass')
+  for (const n of ['', 'scene', 'depth', 'screen']) {
+    assert.equal(W.parsePost(JSON.stringify({ targets: [{ name: n }], passes: [{ output: 'screen' }] })), '目标名无效：' + n)
+  }
+  assert.equal(W.parsePost('{"passes":[{"output":"screen"},{"output":"x"}]}'), 'pass 1 的输出目标不存在：x')
+  assert.equal(W.parsePost('{"passes":[{"output":"screen","inputs":["=scene"]}]}'), 'pass 0 的输入格式应为 uniform=目标：=scene')
+  assert.equal(W.parsePost('{"passes":[{"output":"screen","inputs":["uX"]}]}'), 'pass 0 的输入格式应为 uniform=目标：uX')
+  assert.equal(W.parsePost('{"passes":[{"output":"screen","inputs":["uX=nope"]}]}'), 'pass 0 的输入目标不存在：nope')
+})
+
+test('postTargetSize：定值优先，否则按 scale 四舍五入且至少 1', () => {
+  const W = web()
+  const t = (width, height, scale) => ({ name: 't', width, height, scale, format: 'rgba8', filter: 1, history: 0 })
+  assert.deepEqual(W.postTargetSize(t(0, 0, 1), 800, 600), [800, 600])
+  assert.deepEqual(W.postTargetSize(t(0, 0, 0.5), 801, 601), [401, 301])
+  assert.deepEqual(W.postTargetSize(t(128, 0, 0.25), 800, 600), [128, 150])
+  assert.deepEqual(W.postTargetSize(t(0, 0, 0), 800, 600), [1, 1])
+})
+
+test('WebGfx.post：替换与空串关闭、postStage、postEnable 越界与 fresh、wantsDepth', () => {
+  const { gfx } = makeGfx()
+  assert.equal(gfx.postStage(), -1)
+  assert.equal(gfx.postEnable(0, false), '当前没有后处理链')
+  assert.equal(gfx.post('{"passes":[]}'), '后处理链没有 pass')
+  assert.equal(gfx.postStage(), -1)
+  const json = JSON.stringify({
+    targets: [{ name: 'a' }, { name: 'h', history: 1 }],
+    passes: [{ program: 'p', output: 'a', inputs: ['uD=depth'] }, { program: 'p', output: 'h' }, { program: 'p', output: 'screen', inputs: ['uA=a'] }],
+  })
+  assert.equal(gfx.post(json), '')
+  assert.equal(gfx.postStage(), 0)
+  const c = gfx.chain
+  assert.equal(c.targets.get('a').fresh, true)
+  c.targets.get('a').fresh = false
+  c.targets.get('h').fresh = false
+  assert.equal(gfx.postEnable(3, false), 'pass 下标越界：3')
+  assert.equal(gfx.postEnable(-1, false), 'pass 下标越界：-1')
+  assert.equal(gfx.wantsDepth(), true)
+  // 关闭写普通目标的 pass：目标重新清成透明黑；history 目标保留
+  assert.equal(gfx.postEnable(0, false), '')
+  assert.equal(c.targets.get('a').fresh, true)
+  assert.equal(gfx.wantsDepth(), false)
+  assert.equal(gfx.postEnable(1, false), '')
+  assert.equal(c.targets.get('h').fresh, false)
+  assert.equal(gfx.postEnable(0, true), '')
+  assert.deepEqual(c.disabled, [false, true, false])
+  assert.equal(gfx.post('{"stage":1,"passes":[{"output":"screen"}]}'), '')
+  assert.equal(gfx.postStage(), 1)
+  assert.equal(gfx.wantsDepth(), false)
+  assert.equal(gfx.post(''), '')
+  assert.equal(gfx.postStage(), -1)
+  assert.equal(gfx.chain, null)
+
+  // 透明队列的程序采样 pot_SceneDepth 时也要深度拷贝；不透明队列与烘焙句柄不算
+  assert.equal(gfx.program('w', 'void main(){}', 'void main(){}'), '')
+  gfx.programs.get('w').samplers.push({ name: 'pot_SceneDepth' })
+  gfx.bind(9, 'w', 4, 0, 0)
+  assert.equal(gfx.wantsDepth(), false)
+  gfx.bind(9, 'w', 4, 1, 0)
+  assert.equal(gfx.wantsDepth(), true)
+  gfx.bind(9, '', 0, 0, 0)
+  assert.equal(gfx.wantsDepth(), false)
+})
+
+test('Web 宿主：gfxPost / gfxPostEnable 转给 WebGfx', () => {
+  const W = web()
+  const ui = new W.WebUI(fakeCtx())
+  const platform = { screen: () => [800, 600], focused: () => true, cursor() {}, cursorLocked: () => false }
+  const { gfx } = makeGfx()
+  const e = W.createWebHost({ files: {}, ui, platform, log() {}, gfx }).engine
+  assert.equal(e.gfxPostEnable(0, true), '当前没有后处理链')
+  assert.equal(e.gfxPost('{"passes":[{"output":"screen"}]}'), '')
+  assert.equal(gfx.postStage(), 0)
+  assert.equal(e.gfxPostEnable(0, 0), '')
+  assert.deepEqual(gfx.chain.disabled, [true])
+  assert.equal(e.gfxPost(''), '')
+  assert.equal(gfx.postStage(), -1)
+})

@@ -459,10 +459,11 @@ void main() {
   outColor = uEncode == 1 ? vec4(toSRGB(color), 1.0) : vec4(clamp(color, 0.0, 1.0), 1.0);
 }`
 
-/** FinalPost 的 FXAA（Common.hlsl ApplyFXAA），输出转 sRGB */
+/** FinalPost 的 FXAA（Common.hlsl ApplyFXAA）；uEncode 为 1 时转 sRGB 输出到画布 */
 const FXAA_FS = `${HEAD}
 uniform sampler2D uSource;
 uniform vec4 uSize;
+uniform int uEncode;
 float lumi(vec3 c) { return dot(c, vec3(0.2126729, 0.7151522, 0.072175)); }
 vec3 L(ivec2 p, int dx, int dy) {
   ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), ivec2(uSize.xy) - 1);
@@ -483,12 +484,18 @@ void main() {
   float lB = lumi(b);
   float lMin = min(lM, min(lNW, min(lNE, min(lSW, lSE))));
   float lMax = max(lM, max(lNW, max(lNE, max(lSW, lSE))));
-  outColor = vec4(toSRGB((lB < lMin || lB > lMax) ? a : b), 1.0);
+  vec3 c = (lB < lMin || lB > lMax) ? a : b;
+  outColor = uEncode == 1 ? vec4(toSRGB(c), 1.0) : vec4(c, 1.0);
 }`
+
+/** 原样拷贝（gfx.post 的 scene 输入） */
+const RAW_FS = `${HEAD}
+uniform sampler2D uSource;
+void main() { outColor = texture(uSource, vUV); }`
 
 // ---------------- GPU 部分 ----------------
 
-interface Target {
+export interface Target {
   fbo: WebGLFramebuffer
   tex: WebGLTexture
   w: number
@@ -512,6 +519,13 @@ export class WebPost {
   private upsample: Prog
   private uber: Prog
   private fxaa: Prog
+  private raw: Prog
+  /** 本帧已解析多重采样（gfx.post 在 end 之前取过画面） */
+  private resolved = false
+  /** 场景深度拷贝（pot_SceneDepth 与 gfx.post 的 depth） */
+  private depthCopy: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number } | null = null
+  /** URP 后处理之后挂 gfx.post 时的中间目标（线性值存 sRGB 格式） */
+  private outT: Target | null = null
   /** 场景目标：解析后的颜色贴图 + 深度（单采样时）；多重采样时另有 msFbo */
   private scene: (Target & { depth: WebGLRenderbuffer | null; ms: WebGLFramebuffer | null; msColor: WebGLRenderbuffer | null; msDepth: WebGLRenderbuffer | null; samples: number; hdr: boolean }) | null = null
   private ldr: Target | null = null
@@ -542,7 +556,8 @@ export class WebPost {
     this.upsample = mk(UPSAMPLE_FS, ['uLowSize', 'uScatter'], { uSource: 0, uLow: 1 })
     this.uber = mk(UBER_FS, ['uChroma', 'uBloomOn', 'uBloomSize', 'uBloomIntensity', 'uBloomTint', 'uVignette', 'uVSmooth', 'uVColor',
       'uExposure', 'uLutSize', 'uGrain', 'uGrainOffset', 'uEncode'], { uSource: 0, uBloom: 1, uLut: 2 })
-    this.fxaa = mk(FXAA_FS, ['uSize'])
+    this.fxaa = mk(FXAA_FS, ['uSize', 'uEncode'])
+    this.raw = mk(RAW_FS, [])
   }
 
   /** 绑定场景离屏目标（按画布尺寸、renderScale、msaa、hdr 重建），返回渲染尺寸 */
@@ -587,35 +602,136 @@ export class WebPost {
     }
     this.samples = samples
     this.hdr = hdr
+    this.resolved = false
     const sc = this.scene!
     gl.bindFramebuffer(gl.FRAMEBUFFER, sc.ms ?? sc.fbo)
     gl.viewport(0, 0, w, h)
     return [w, h]
   }
 
-  /** 解析多重采样，按 post 配置画到画布（width、height 为画布像素尺寸） */
-  end(p: PostConfig, width: number, height: number, time: number): void {
+  /** 解析多重采样（每帧一次），返回场景颜色目标；gfx.post 读写它 */
+  resolve(): Target | null {
     const gl = this.gl
     const sc = this.scene
-    if (!sc) return
-    if (sc.ms) {
+    if (!sc) return null
+    if (sc.ms && !this.resolved) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, sc.ms)
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, sc.fbo)
       gl.blitFramebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
     }
+    this.resolved = true
+    return sc
+  }
+
+  /** 原样拷贝 src 到 dst（全屏三角形，不混合） */
+  copyTo(src: { tex: WebGLTexture }, dst: { fbo: WebGLFramebuffer; w: number; h: number }): void {
+    const gl = this.gl
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo)
+    gl.viewport(0, 0, dst.w, dst.h)
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.BLEND)
     gl.disable(gl.CULL_FACE)
     gl.depthMask(false)
     gl.bindVertexArray(this.vao)
+    this.use(this.raw, src.tex)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.bindVertexArray(null)
+    gl.depthMask(true)
+  }
+
+  /**
+   * 把场景当前深度拷到深度贴图（DEPTH_COMPONENT24，点采样），之后重新绑回场景目标。
+   * 只用纹理单元 8 建贴图，不扰动 gl.ts 的 0-2 号单元缓存。返回贴图与它的帧缓冲（深度预渲染画进去）。
+   */
+  copyDepth(): { tex: WebGLTexture; fbo: WebGLFramebuffer } | null {
+    const gl = this.gl
+    const sc = this.scene
+    if (!sc) return null
+    let d = this.depthCopy
+    if (!d || d.w !== sc.w || d.h !== sc.h) {
+      this.freeDepth()
+      const tex = gl.createTexture()!
+      gl.activeTexture(gl.TEXTURE8)
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, sc.w, sc.h)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.bindTexture(gl.TEXTURE_2D, null)
+      gl.activeTexture(gl.TEXTURE0)
+      const fbo = gl.createFramebuffer()!
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0)
+      d = this.depthCopy = { tex, fbo, w: sc.w, h: sc.h }
+    }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, sc.ms ?? sc.fbo)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, d.fbo)
+    gl.blitFramebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+    this.bindScene()
+    return d
+  }
+
+  /** 重新绑定场景离屏目标与视口 */
+  bindScene(): void {
+    const sc = this.scene
+    if (!sc) return
+    this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, sc.ms ?? sc.fbo)
+    this.gl.viewport(0, 0, sc.w, sc.h)
+  }
+
+  private freeDepth(): void {
+    const d = this.depthCopy
+    if (!d) return
+    this.gl.deleteFramebuffer(d.fbo)
+    this.gl.deleteTexture(d.tex)
+    this.depthCopy = null
+  }
+
+  /**
+   * 解析多重采样，按 post 配置画到画布（width、height 为画布像素尺寸）。
+   * after 给出时（gfx.post 挂在 URP 后处理之后）：最终结果先画到线性的中间目标，调用 after 读写它，再转 sRGB 拷到画布。
+   */
+  end(p: PostConfig, width: number, height: number, time: number, after?: (t: Target) => void): void {
+    const gl = this.gl
+    const sc = this.resolve()
+    if (!sc) return
+    const prepare = () => {
+      gl.disable(gl.DEPTH_TEST)
+      gl.disable(gl.BLEND)
+      gl.disable(gl.CULL_FACE)
+      gl.depthMask(false)
+      gl.bindVertexArray(this.vao)
+    }
+    prepare()
 
     if (!p.enabled) {
+      if (after) {
+        after(sc)
+        prepare()
+      }
       this.toCanvas(width, height)
       this.use(this.copy, sc.tex)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     } else {
+      let out: Target | null = null
+      if (after) {
+        if (!this.outT || this.outT.w !== sc.w || this.outT.h !== sc.h) {
+          if (this.outT) this.freeTarget(this.outT)
+          this.outT = this.target(sc.w, sc.h, gl.SRGB8_ALPHA8)
+        }
+        out = this.outT
+      }
+      const toFinal = () => {
+        if (out) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo)
+          gl.viewport(0, 0, out.w, out.h)
+        } else this.toCanvas(width, height)
+      }
       const bloom = p.bloom > 0 ? this.bloom(p, sc) : null
       this.ensureLut(p)
       const fxaa = p.antialias > 0
@@ -626,7 +742,7 @@ export class WebPost {
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.ldr.fbo)
         gl.viewport(0, 0, sc.w, sc.h)
-      } else this.toCanvas(width, height)
+      } else toFinal()
       const u = this.uber.u
       this.use(this.uber, sc.tex)
       gl.activeTexture(gl.TEXTURE1)
@@ -650,12 +766,20 @@ export class WebPost {
       gl.uniform1f(u.uGrain, Math.max(0, p.grain))
       const seed = Math.floor(time * 60)
       gl.uniform2f(u.uGrainOffset, (seed * 37) % 251, (seed * 91) % 241)
-      gl.uniform1i(u.uEncode, fxaa ? 0 : 1)
+      gl.uniform1i(u.uEncode, fxaa || out ? 0 : 1)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       if (fxaa && this.ldr) {
-        this.toCanvas(width, height)
+        toFinal()
         this.use(this.fxaa, this.ldr.tex)
         gl.uniform4f(this.fxaa.u.uSize, this.ldr.w, this.ldr.h, 1 / this.ldr.w, 1 / this.ldr.h)
+        gl.uniform1i(this.fxaa.u.uEncode, out ? 0 : 1)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+      }
+      if (out && after) {
+        after(out)
+        prepare()
+        this.toCanvas(width, height)
+        this.use(this.copy, out.tex)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
       }
     }
@@ -782,6 +906,9 @@ export class WebPost {
   dispose(): void {
     const gl = this.gl
     this.freeScene()
+    this.freeDepth()
+    if (this.outT) this.freeTarget(this.outT)
+    this.outT = null
     if (this.ldr) this.freeTarget(this.ldr)
     for (const t of [...this.down, ...this.up]) this.freeTarget(t)
     this.ldr = null
@@ -789,7 +916,7 @@ export class WebPost {
     this.up = []
     if (this.lut) gl.deleteTexture(this.lut)
     this.lut = null
-    for (const p of [this.copy, this.prefilter, this.blurH, this.blurV, this.upsample, this.uber, this.fxaa]) gl.deleteProgram(p.p)
+    for (const p of [this.copy, this.prefilter, this.blurH, this.blurV, this.upsample, this.uber, this.fxaa, this.raw]) gl.deleteProgram(p.p)
     gl.deleteVertexArray(this.vao)
   }
 }
