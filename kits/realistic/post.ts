@@ -91,7 +91,7 @@ export function createPost(ctx: Context, opts: { exposure?: number; sunColor?: s
   passes.push({ name: 'bloom', shader: streak, output: 'sB', inputs: { tSrc: 'sA', tAdapt: 'adapt' }, uniforms: { uDirPx: 5, uThreshold: 0 } })
   passes.push({ shader: adapt, output: 'adapt', inputs: { tPrev: 'adapt', tLum: `d${LEVELS - 1}`, tDepth: 'depth', tAdapt: 'adapt' } })
   if (hasVol) passes.push({ name: 'vol', shader: volShader, output: 'vol', inputs: { tDepth: 'depth', tAdapt: 'adapt' } })
-  const gradeInputs: Record<string, string | Texture> = { tScene: 'scene', tBloom: 'u0', tBlur: 'd1', tStreak: 'sB', tDepth: 'depth', tAdapt: 'adapt', tVol: 'vol' }
+  const gradeInputs: Record<string, string | Texture> = { tScene: 'scene', tLow: 'd1', tBloom: 'u0', tBlur: 'd1', tStreak: 'sB', tDepth: 'depth', tAdapt: 'adapt', tVol: 'vol' }
   if (dirt) gradeInputs.tDirt = dirt
   passes.push({ shader: grade, output: 'ldr', inputs: gradeInputs, uniforms: { uLookPower: g.lookPower, uLookSat: g.lookSat } })
   passes.push({ shader: final, output: 'screen', inputs: { tSrc: 'ldr', tAdapt: 'adapt' } })

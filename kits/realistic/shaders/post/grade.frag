@@ -4,7 +4,7 @@
 #include <pot/post>
 #include <pot/lit>
 #include "common.glsl"
-uniform sampler2D tScene, tBloom, tBlur, tStreak, tDirt, tDepth, tVol;
+uniform sampler2D tScene, tLow, tBloom, tBlur, tStreak, tDirt, tDepth, tVol;
 uniform vec3 uSunCol, uFlashDir;
 uniform float uBloom, uDirt, uStreak, uFlare, uCA, uVignette;
 uniform float uDamage, uLowHealth, uAds, uFlash, uFade, uSaturation, uThunder, uAgxMix;
@@ -64,8 +64,15 @@ void main() {
   vec2 c = vUv - 0.5;
   float r2 = dot(c * vec2(uAspect, 1.0), c * vec2(uAspect, 1.0)) / (0.25 * (uAspect * uAspect + 1.0));
   vec4 ad = texture(tAdapt, vec2(0.5));
-  vec2 off = c * r2 * (uCA + uDamage * 0.006);
-  vec3 col = vec3(texture(tScene, vUv + off).r, texture(tScene, vUv).g, texture(tScene, vUv - off).b);
+  // 受伤：整幅画面按通道错位（偏移达数像素，本来就要显得撕裂）
+  vec2 hit = c * r2 * (uDamage * 0.006);
+  vec3 col = vec3(texture(tScene, vUv + hit).r, texture(tScene, vUv).g, texture(tScene, vUv - hit).b);
+  // 镜头色差：只错位 1/4 分辨率模糊图（bloom 降采样 d1）的低频部分。直接错位全分辨率画面时，边缘偏移约半像素，
+  // 瓦楞板这类 2~3 像素周期的细纹 R、B 恰好反相，会变成红蓝彩色摩尔纹
+  vec2 off = c * r2 * uCA;
+  vec3 lo = texture(tLow, vUv).rgb;
+  col.r += texture(tLow, vUv + off).r - lo.r;
+  col.b += texture(tLow, vUv - off).b - lo.b;
   col = max(col, vec3(0.0));
   if (uVol > 0.0) col += texture(tVol, vUv).rgb * uVol;
 
