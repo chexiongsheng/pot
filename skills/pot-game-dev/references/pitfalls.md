@@ -113,7 +113,7 @@
 - 时间累积（自动曝光、TAA）用 `history: true` 目标，首帧读到透明黑，着色器里把 `prev <= 0` 当作首帧直接取当前值，否则开局会从全黑慢慢亮起来。
 - 深度、世界坐标用 `<pot/post>` 的 `pot_WorldPos`、`pot_IsSky`，不要照搬原版的 `cameraNear/Far` 线性化：Unity 是 reversed Z，且远平面不同。
 - 原版的方向向量（太阳、闪电方向）是 three 坐标，传进来要把 z 取反；太阳屏幕位置用 `pot_WorldToUv(camPos + pot_SunDir * 500)`，z（w）< 0 时在相机后方，要关掉眩光。
-- 链生效时 URP 后处理被关闭，`scene.post` 里的 SSAO、景深、tonemap 全部失效；退路是先查 `ctx.gfx.supported` 和每个着色器的 `ok`，`gfx.post` 出错会抛异常，捕获后再走 `scene.post`（见 realistic 套件的 `kits/realistic/post.ts` 与 `atmosphere` 的 `chain`）。
+- 链生效时（默认 `after: 'scene'`）内置后处理被关闭，`scene.post` 里的 tonemap、bloom、暗角等全部失效；退路是先查 `ctx.gfx.supported` 和每个着色器的 `ok`，`gfx.post` 出错会抛异常，捕获后再走 `scene.post`（见 realistic 套件的 `kits/realistic/post.ts` 与 `atmosphere` 的 `chain`）。
 - 热重载中途报 `xxx is not defined`（新加了 import 的模块）多半是编辑过程中保存的中间版本，已自动回滚；以最后一次重载或冷启动的日志为准。
 
 ### 移植原版自定义材质补丁（onBeforeCompile）
@@ -250,7 +250,7 @@
 - `gfx.bake` 的 `rgba16f` 在没有 `EXT_color_buffer_float` 的设备上退回 `rgba8`，`rgba32f` 可能只能点采样；烘焙出的贴图不能用在界面图片上（界面是 Canvas2D）。
 - 后处理链与 `pot_SceneDepth` 可用；透明物体补进场景深度时不做 alpha 裁剪，镂空透明物体在深度里是实心的。
 - 画质：SMAA 按 FXAA 处理，SSAO 不绘制；阴影用 5×5 PCF 近似 URP 的 7×7 tent。
-- 雨丝随机数与原生不同（mulberry32），雨滴位置不同但密度一致；文字、界面字形由浏览器栅格化，宽度可能略有出入，布局要靠 `uiMeasure` 而不是写死宽度。
+- 雨丝、粒子迸发、内置后处理由运行时用 gfx 实现，与 Unity 版走同一份代码；文字、界面字形由浏览器栅格化，宽度可能略有出入，布局要靠 `uiMeasure` 而不是写死宽度。
 - 物理：convex 碰撞体按双面网格处理（不求凸包）。
 - 浏览器要求用户手势后才能出声、锁指针：第一次点击前没有声音，`cursor(true)` 会在下一次点击画布时生效。
 - 触屏与 Unity 一致：第一根手指当 `mouse0`（拖动计入 `look`），左侧按下的手指是 `move` 浮动摇杆；手机没有指针锁，触屏时 `cursor()` 返回游戏最近一次请求的状态，所以“`cursor() !== 想要的` 就再调一次”的写法不会每帧重复请求。开火、跳跃、暂停等屏幕按钮用 `controls.touch` 配（见 world.md），不要自己在界面里画；不用 World 的游戏调 `ctx.input.touchControls(配置)`，按钮只能用 `key`。按钮缺省只在锁定鼠标时显示（`show: 'lock'`），菜单里放开鼠标后按钮隐藏，手指照常点界面。只在特定时机出现的按钮（交互、拾取）写 `hidden: true`，在界面组件里每帧调 `ui.input.touchButton(名字, 条件)`；组件有提前 `return` 时，调用要放在 `return` 之前，否则按钮会停在上一帧的状态。

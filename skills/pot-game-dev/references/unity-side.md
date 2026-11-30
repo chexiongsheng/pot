@@ -54,8 +54,8 @@ Unity -batchmode -quit -projectPath <Unity 工程> -executeMethod Pot.Build.PotB
 
 ## 渲染（URP）
 
-- Runner 使用 URP + Linear + HDR。`PotRender.cs` 负责天空、雾、天气、平面反射、后处理、画质、粒子；`PotLit.shader`、`PotUnlit.shader` 在 core 的 `Resources/pot/` 下。
+- Runner 使用 URP + Linear + HDR。`PotRender.cs` 负责天空、雾、湿润与积水、平面反射、SSAO、画质；雨丝、粒子迸发、调色与 bloom 等内置后处理由运行时用 gfx 实现（`js/runtime/src/effects/`），`PotRender` 里对应的旧实现只在 gfx 不可用时作回退。`PotLit.shader`、`PotUnlit.shader` 在 core 的 `Resources/pot/` 下。
 - 每个对象的参数（贴图、tiling、湿润、自发光等）走 MaterialPropertyBlock，材质只按 mode 共享一份，避免几千个材质实例。
 - SSAO 等 URP 内部类型（`ScreenSpaceAmbientOcclusion` 的设置类）是 internal，只能反射设置；升级 URP 版本后要先验证。
 - 天空的环境反射探针按脚本刷新（`cullingMask = 0` 只拍天空），改天空参数后自动重拍。
-- 新增后处理参数：`PostCfg` 加字段 → 在应用函数里 Override → JS `PostOptions` 加类型，颜色字段在 `post()` 里经 `rgb()` 转换。
+- 新增后处理参数：在 `js/runtime/src/effects/post.ts` 的 `PostConfig`、`applyPost`、对应 uniform 与着色器里加 → JS `PostOptions` 加类型，颜色字段在 `post()` 里经 `rgb()` 转换；只有要回退到 URP 时才同步 `PostCfg`。
