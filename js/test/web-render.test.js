@@ -98,7 +98,7 @@ test('weather：只记湿润、积水、波纹（夹到 0..1），雨丝参数�
   r.configure('weather', JSON.stringify({ wetness: 2, puddles: -1 }))
   assert.equal(r.wetness, 1)
   assert.equal(r.puddles, 0)
-  r.configure('weather', JSON.stringify({ rain: 0.5, wind: [3, 1], speed: 20, drops: 10, strands: 0 }))
+  r.configure('weather', JSON.stringify({ rain: 0.5, wind: [3, 1], speed: 20, drops: 10 }))
   assert.equal(r.rain, 0.5)
   assert.equal(r.rainCfg, undefined)
   r.configure('weather', JSON.stringify({ wetness: 0.2 }))

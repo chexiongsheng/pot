@@ -1,7 +1,7 @@
 /**
  * 雨丝（004 第 21.4 节）：一个 quad 实体，每滴一个实例，顶点着色器按时间下落、在相机周围的盒子里循环，
  * 沿速度方向拉伸成雨丝并面向相机，迎着太阳更亮。预乘 alpha，不写深度、不剔除。
- * 着色器照原 web/rain.ts（PotRain.shader）；随机数用 mulberry32(1234)。
+ * 着色器移植自原 Unity PotRain.shader 与 web/rain.ts（两者均已删除，这里是唯一实现）；随机数用 mulberry32(1234)。
  */
 import type { Context } from 'cordis'
 import type { Shader } from '../gfx'
@@ -32,7 +32,7 @@ export interface RainConfig {
   drops: number
 }
 
-/** PotRain.shader 的属性缺省值 */
+/** 雨丝参数缺省值（同原 PotRain.shader） */
 export function defaultRain(): RainConfig {
   return { color: [0.7, 0.75, 0.8, 0.35], box: [28, 18, 28], speed: 11, wind: [1.2, 0.4], length: 0.9, width: 0.012, intensity: 1, drops: 8000 }
 }

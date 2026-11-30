@@ -4814,14 +4814,9 @@ var pot = (() => {
     }
     /** 天气：全局湿润、积水、雨丝与波纹 */
     weather(options) {
-      const rainColor = rgb(options.rainColor);
       const fx = this.effects;
-      if (fx?.available) {
-        fx.rain.apply({ ...options, rainColor });
-        this._render("weather", { wetness: options.wetness, puddles: options.puddles, rain: options.rain, strands: 0 });
-        return;
-      }
-      this._render("weather", { ...options, rainColor });
+      if (fx?.available) fx.rain.apply({ ...options, rainColor: rgb(options.rainColor) });
+      this._render("weather", { wetness: options.wetness, puddles: options.puddles, rain: options.rain });
     }
     /** 平面反射（湿地面、积水、水面）。材质需设置 planar */
     reflection(options) {

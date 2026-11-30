@@ -10,7 +10,7 @@ using Object = UnityEngine.Object;
 namespace Pot
 {
     /// <summary>
-    /// 通用渲染能力（URP）：后处理、程序化天空与环境反射、高度雾、天气（湿润/积水/雨）、平面反射、画质、粒子迸发、文字转贴图。
+    /// 通用渲染能力（URP）：后处理、程序化天空与环境反射、高度雾、天气（湿润/积水/雨滴波纹的全局量）、平面反射、画质、粒子迸发、文字转贴图。
     /// 统一入口 Configure(kind, json)：json 中缺省的字段保持不变（数值字段初值为 NaN，整型开关为 -1）。
     /// 颜色一律为 sRGB 数组 [r,g,b] 或 [r,g,b,a]。
     /// </summary>
@@ -54,12 +54,8 @@ namespace Pot
         [Serializable]
         class WeatherCfg
         {
+            // 雨丝由运行时用 gfx 绘制（004 第 21.4 节），宿主只管内置材质读取的全局量
             public float wetness = float.NaN, puddles = float.NaN, rain = float.NaN;
-            public float[] rainColor, wind, box;
-            public float speed = float.NaN, length = float.NaN, width = float.NaN;
-            public int drops = -1;
-            // 0：雨丝由运行时用 gfx 绘制，宿主不画（004 第 21.4 节）；-1 保持旧行为
-            public int strands = -1;
         }
 
         [Serializable]
@@ -340,10 +336,7 @@ namespace Pot
 
         // ---------------- 天气 ----------------
 
-        static GameObject rainGo;
-        static Material rainMat;
-        static Mesh rainMesh;
-
+        /// <summary>湿润、积水、雨滴波纹（PotLit 读取的全局量）；雨丝由运行时用 gfx 绘制</summary>
         static void Weather(string json)
         {
             var cfg = new WeatherCfg();
@@ -351,77 +344,6 @@ namespace Pot
             if (Has(cfg.wetness)) Shader.SetGlobalFloat("_PotWetness", Mathf.Clamp01(cfg.wetness));
             if (Has(cfg.puddles)) Shader.SetGlobalFloat("_PotPuddles", Mathf.Clamp01(cfg.puddles));
             if (Has(cfg.rain)) Shader.SetGlobalFloat("_PotRain", Mathf.Clamp01(cfg.rain));
-            if (cfg.strands == 0)
-            {
-                if (rainGo != null) Object.Destroy(rainGo);
-                rainGo = null;
-                return;
-            }
-            var needRain = Has(cfg.rain) ? cfg.rain > 0 : rainGo != null;
-            if (!needRain)
-            {
-                if (rainGo != null) rainGo.SetActive(false);
-                return;
-            }
-            var drops = cfg.drops > 0 ? Mathf.Clamp(cfg.drops, 100, 60000) : 8000;
-            if (rainGo == null || (cfg.drops > 0 && rainMesh.vertexCount != drops * 4))
-            {
-                if (rainMat == null) rainMat = new Material(PotScene.LoadShader("pot/PotRain", "Hidden/InternalErrorShader")) { name = "PotRain" };
-                if (rainMesh != null) Object.Destroy(rainMesh);
-                rainMesh = BuildRainMesh(drops);
-                if (rainGo == null)
-                {
-                    rainGo = new GameObject("PotRain");
-                    Object.DontDestroyOnLoad(rainGo);
-                    rainGo.AddComponent<MeshFilter>();
-                    var mr = rainGo.AddComponent<MeshRenderer>();
-                    mr.sharedMaterial = rainMat;
-                    mr.shadowCastingMode = ShadowCastingMode.Off;
-                    mr.receiveShadows = false;
-                }
-                rainGo.GetComponent<MeshFilter>().sharedMesh = rainMesh;
-            }
-            rainGo.SetActive(true);
-            if (Has(cfg.rain)) rainMat.SetFloat("_Intensity", Mathf.Clamp01(cfg.rain));
-            if (cfg.rainColor != null) rainMat.SetColor("_RainColor", Col(cfg.rainColor, Color.white));
-            if (cfg.wind != null && cfg.wind.Length >= 2) rainMat.SetVector("_RainWind", new Vector4(cfg.wind[0], 0, cfg.wind[1], 0));
-            if (cfg.box != null && cfg.box.Length >= 3) rainMat.SetVector("_RainBox", new Vector4(cfg.box[0], cfg.box[1], cfg.box[2], 0));
-            if (Has(cfg.speed)) rainMat.SetFloat("_RainSpeed", cfg.speed);
-            if (Has(cfg.length)) rainMat.SetFloat("_RainLen", cfg.length);
-            if (Has(cfg.width)) rainMat.SetFloat("_RainWidth", cfg.width);
-        }
-
-        static Mesh BuildRainMesh(int drops)
-        {
-            var rnd = new System.Random(1234);
-            var n = drops * 4;
-            var pos = new Vector3[n];
-            var uv = new Vector2[n];
-            var r = new Vector4[n];
-            var idx = new int[drops * 6];
-            for (var i = 0; i < drops; i++)
-            {
-                var v = new Vector4((float)rnd.NextDouble(), (float)rnd.NextDouble(), (float)rnd.NextDouble(), (float)rnd.NextDouble());
-                for (var k = 0; k < 4; k++)
-                {
-                    pos[i * 4 + k] = Vector3.zero;
-                    r[i * 4 + k] = v;
-                }
-                uv[i * 4] = new Vector2(0, 0);
-                uv[i * 4 + 1] = new Vector2(1, 0);
-                uv[i * 4 + 2] = new Vector2(1, 1);
-                uv[i * 4 + 3] = new Vector2(0, 1);
-                idx[i * 6] = i * 4; idx[i * 6 + 1] = i * 4 + 1; idx[i * 6 + 2] = i * 4 + 2;
-                idx[i * 6 + 3] = i * 4; idx[i * 6 + 4] = i * 4 + 2; idx[i * 6 + 5] = i * 4 + 3;
-            }
-            var mesh = new Mesh { name = "PotRainDrops" };
-            mesh.indexFormat = n > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16;
-            mesh.vertices = pos;
-            mesh.uv = uv;
-            mesh.SetUVs(1, new List<Vector4>(r));
-            mesh.triangles = idx;
-            mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 100000f);
-            return mesh;
         }
 
         // ---------------- 平面反射 ----------------
@@ -948,10 +870,6 @@ namespace Pot
             probeDelay = -1;
             skyAmbient = false;
             RenderSettings.skybox = null;
-            if (rainGo != null) Object.Destroy(rainGo);
-            rainGo = null;
-            if (rainMesh != null) Object.Destroy(rainMesh);
-            rainMesh = null;
             DestroyPlanar();
             foreach (var ps in systems.Values) if (ps != null) Object.Destroy(ps.gameObject);
             systems.Clear();
