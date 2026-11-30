@@ -1,5 +1,13 @@
 name: build & publish
 
+# 构建目标（plan job 判定，只能是 web 或 all）：
+#   web：只出各游戏的 Web 原生宿主版本并部署到 Pages（pages-web job，ubuntu，几分钟，不用 Unity）。
+#        站点整体替换，之前部署的 <游戏>_unity/ 会消失
+#   all：下面的完整流程（Win64 + Unity WebGL + Web 原生，发 Release 时再加 macOS）
+# 判定顺序：填了版本号 → all；手动运行选了 target（web / all）→ 按选择；
+#   否则看仓库变量 POT_CI_TARGET（Settings → Secrets and variables → Actions → Variables）；都没有 → web
+#   想让推送恢复完整构建，把 POT_CI_TARGET 设为 all 即可，不用改本文件
+#
 # Personal 授权同一时间只能在一台机器上激活，所以用到 Unity 的 job 严格串行：
 #   build（Windows）：激活一次授权，依次完成
 #     1. Win64（IL2CPP）：构建 Runner 与 games/ 下各游戏，打 zip 作为 artifact
@@ -35,15 +43,22 @@ on:
         description: '只构建这些游戏（games 下的目录名，逗号分隔；留空为全部）'
         required: false
         default: ''
+      target:
+        description: '构建目标：default 按仓库变量 POT_CI_TARGET（缺省 web）；web 只部署 Web 原生到 Pages；all 完整构建（填了版本号时总是 all）'
+        type: choice
+        options: [default, web, all]
+        default: default
 
 permissions:
   contents: write
   pages: write
   id-token: write
 
-# 全局串行：同一时间只有一个运行占用 Unity 授权。不取消进行中的运行（可能正在发 Release），新的运行排队
+# all：全局串行，同一时间只有一个运行占用 Unity 授权。不取消进行中的运行（可能正在发 Release），新的运行排队
+# web：单独一组，不占 Unity 授权，也不用等完整构建
+# 这里的判定表达式必须与 plan job 的 TARGET 保持一致
 concurrency:
-  group: unity-license
+  group: ${{ ((inputs.version && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web') == 'all' && 'unity-license' || 'pages-web' }}
   cancel-in-progress: false
 
 env:
@@ -53,7 +68,63 @@ env:
   GAMES: ${{ github.event_name == 'workflow_dispatch' && inputs.games || '' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.target.outputs.target }}
+    steps:
+      - id: target
+        shell: bash
+        env:
+          TARGET: ${{ (inputs.version && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web' }}
+        run: |
+          case "$TARGET" in
+            web|all) ;;
+            *) echo "构建目标只能是 web 或 all：$TARGET（检查仓库变量 POT_CI_TARGET）"; exit 1 ;;
+          esac
+          echo "构建目标：$TARGET" >> "$GITHUB_STEP_SUMMARY"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+
+  # ---------- 只部署 Web 原生宿主版本（target = web） ----------
+  pages-web:
+    needs: plan
+    if: ${{ needs.plan.outputs.target == 'web' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build JS runtime
+        working-directory: js
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.js
+
+      - name: Build Pages (Web native)
+        shell: bash
+        run: |
+          args=(tools/build-pages.js --out site --skip-unity)
+          if [ -n "$GAMES" ]; then args+=(--games "$GAMES"); fi
+          node "${args[@]}"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # ---------- 完整构建（target = all） ----------
   build:
+    needs: plan
+    if: ${{ needs.plan.outputs.target == 'all' }}
     runs-on: windows-2022
     timeout-minutes: 340
     outputs:
