@@ -104,6 +104,8 @@ node js/devserver/cli.js runner --platform win64,android --out D:\build\runner
 
 ## GitHub Pages 演示站点
 
-CI 用 `tools/build-pages.js` 把 `games/` 下所有游戏打成 WebGL 并汇总成静态站点。各游戏的引擎文件（`*.wasm.unityweb`、`*.framework.js.unityweb`、`*.loader.js`）只取决于 Unity 版本和 player 工程，逐字节相同，脚本按内容哈希把它们移到 `_shared/`，并改写各游戏 `index.html` 的 `loaderUrl`/`frameworkUrl`/`codeUrl`。打开过一个游戏后再开另一个，约 9 MB 的引擎走浏览器缓存，只需下载游戏自己的 `.data`（hello 约 5 MB，saltline 约 5.6 MB）。
+CI 用 `tools/build-pages.js` 把 `games/` 下所有游戏汇总成静态站点，每个游戏两个版本：`<游戏>/` 是 Web 原生宿主版本（`pot web`，不经 Unity，见 004 第 20 节），`<游戏>_unity/` 是 Unity WebGL 版本，首页每张卡片给出两个入口。Web 原生版本的 `pot-web.js`（运行时与 Web 宿主，约 0.9 MB）与游戏无关，同样按内容哈希移到 `_shared/pot-web.<hash>.js`。本地没装 Unity 时可用 `node tools/build-pages.js --skip-unity` 只出 Web 原生版本预览。
+
+Unity 版本的引擎文件（`*.wasm.unityweb`、`*.framework.js.unityweb`、`*.loader.js`）只取决于 Unity 版本和 player 工程，逐字节相同，脚本按内容哈希把它们移到 `_shared/`，并改写各游戏 `index.html` 的 `loaderUrl`/`frameworkUrl`/`codeUrl`。打开过一个游戏后再开另一个，约 9 MB 的引擎走浏览器缓存，只需下载游戏自己的 `.data`（hello 约 5 MB，saltline 约 5.6 MB）。
 
 GitHub Pages 不会给 `.unityweb` 加 `Content-Encoding`，由 Unity 加载器在浏览器里解压（`decompressionFallback`），控制台里的 “You can reduce startup time…” 提示可以忽略。首次打开 saltline 共约 14.6 MB，国内网络访问 GitHub Pages 可能很慢（实测有 20 KB/s 左右），进度条停住多半是还在下载，不是出错。

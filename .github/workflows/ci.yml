@@ -3,7 +3,8 @@ name: build & publish
 # Personal 授权同一时间只能在一台机器上激活，所以用到 Unity 的 job 严格串行：
 #   build（Windows）：激活一次授权，依次完成
 #     1. Win64（IL2CPP）：构建 Runner 与 games/ 下各游戏，打 zip 作为 artifact
-#     2. WebGL：构建各游戏的 WebGL，汇总成静态站点部署到 GitHub Pages
+#     2. Pages：各游戏的 Web 原生宿主版本（<游戏>/，pot web，不用 Unity）与 Unity WebGL 版本（<游戏>_unity/），
+#        由 tools/build-pages.js 汇总成静态站点部署到 GitHub Pages
 #   build-macos（只在发 Release 时）：等 build 结束（其 post 步骤已归还授权）后再激活，
 #     构建 macOS（IL2CPP，arm64+x86_64）的 Runner 与各游戏，打 zip 作为 artifact
 #   release：手动运行且填了版本号、且上面都成功时，发布 GitHub Release v<版本号>（附 Win64 与 macOS 的 zip）
@@ -176,9 +177,10 @@ jobs:
           }
           if ($failed.Count) { throw "Win64 构建失败：$($failed -join ', ')" }
 
-      # ---------- WebGL → Pages ----------
-      # Win64 失败不影响 WebGL 构建与 Pages 部署
-      - name: Build WebGL demos
+      # ---------- Web 原生 + Unity WebGL → Pages ----------
+      # Win64 失败不影响 Pages 构建与部署。站点里 <游戏>/ 是 Web 原生宿主版本（依赖上面 Build JS runtime 产出的 js/dist/web.js），
+      # <游戏>_unity/ 是 Unity WebGL 版本；两种版本只要有一个成功就部署，失败项在首页标注
+      - name: Build Pages (Web native + Unity WebGL)
         id: webgl
         if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
         shell: pwsh
