@@ -2598,7 +2598,7 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 
 - 基础能力（宿主必须实现）：实体与网格、材质、灯光与阴影、相机、射线与碰撞、音频、界面、文字贴图，以及 render 中与渲染管线绑定的部分（fog、sky、ambient、reflection、quality、湿润与积水的全局量、SSAO），还有 gfx 的程序、绑定、实例、烘焙、后处理链。
 - 内置效果（运行时用 gfx 实现）：雨丝、粒子迸发、内置后处理（bloom、调色、暗角、色差、颗粒、FXAA）。
-- 回退：gfx 不可用（`gfx.supported` 为假或宿主没有 `gfxInstances`）时，运行时仍调用宿主旧的 `render('weather')`、`burst()`、`render('post')`，Unity 现有实现保留作回退。新平台只要实现了 gfx，就不需要实现这些效果。
+- 回退：gfx 不可用（`gfx.supported` 为假或宿主没有 `gfxInstances`）时，雨丝与粒子迸发不画，宿主不提供第二份实现（见 21.10）；内置后处理仍调用宿主的 `render('post')`，Unity 用 URP Volume 做调色与 bloom，这只是开关引擎自带的后处理，不是另写一份效果。新平台只要实现了 gfx，就不需要实现这些效果。
 
 判断标准：只依赖“画一批三角形、读写屏幕贴图”的效果下沉；需要改动渲染管线本身（额外相机、深度法线预渲染、所有内置材质共享的全局量）的留在宿主。
 
@@ -2616,7 +2616,7 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 
 - 运行时内部服务 `effects`（`runtime/src/effects/`），安装在 Gfx 之后，注入 scene、gfx、clock、data。不对插件公开，也不加入 CORE_SERVICES。
 - 资源（程序、实体、帧监听）建在 effects 自己的 ctx 里，属于运行时，不随调用方插件卸载。这与原来宿主状态的语义一致：插件调了 `scene.weather({ rain: 1 })` 后卸载，雨仍然在下。
-- effects 构造时登记到 `scene.effects`，dispose 时清除。`scene.weather / burst / post` 在 `effects` 存在且 gfx 可用时委托给它，否则回退到宿主。
+- effects 构造时登记到 `scene.effects`，dispose 时清除。`scene.weather / burst / post` 在 `effects` 存在且 gfx 可用时委托给它；不可用时 weather 只发湿润参数，burst 什么都不做，post 交给宿主。
 - 内置效果的实体名以 `pot:` 开头，`collider: false`，不进阴影，关闭视锥剔除。`scene.find` 等查询可以看到它们，游戏不应改动。
 
 ### 21.4 雨丝
@@ -2625,14 +2625,14 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 - uniform：`uRainColor`（rgb 转线性，a 不变）、`uBox`、`uSpeed`、`uWind`、`uLen`、`uWidth`、`uIntensity`。相机、时间、雾色、太阳都取内置 uniform。
 - 绑定：blend premultiplied，transparent 队列，cull none，不写深度，不做视锥剔除，不投影。
 - 状态语义同 Web 的 setWeather：rain、wetness、puddles 夹到 0..1。需要雨丝的条件是：给了 rain 时看 rain>0，没给时保持当前开关只改参数（旧宿主没给 rain 时只看是否建过，rain 归零后再调 weather 改别的字段会让雨丝按旧强度重新出现，这里不照搬）。drops 给了就用：0 或负数表示不画雨丝（地图自己画雨，例如 realistic 套件），其余夹到 100..60000；没给时首次为 8000，之后不变（旧宿主把 0 当 8000，这里按套件本意改正）。只在 drops 变化时重传实例。intensity 等于 rain。rainColor、wind、box、speed、length、width 局部覆盖。缺省值：color [0.7,0.75,0.8,0.35]，box [28,18,28]，speed 11，wind [1.2,0.4]，length 0.9，width 0.012。rain 为 0 或 drops 为 0 时实体隐藏。
-- 发给宿主的只有 `render('weather', { wetness, puddles, rain, strands: 0 })`。`strands: 0` 让宿主不画自己的雨丝（Unity 不建或销毁 rainGo），缺省 -1 保持旧行为；Web 宿主不再有雨丝，忽略该字段。
+- 不论 gfx 是否可用，发给宿主的都只有 `render('weather', { wetness, puddles, rain })`，宿主只设湿润、积水与波纹的全局量，不画雨丝。原来的 `strands` 字段（让 Unity 关掉自己的雨丝）随 Unity 雨丝一起删除（21.10）。
 
 ### 21.5 粒子迸发
 
 - 模拟移到运行时（`effects/particles.ts`），照原 web/particles.ts：spark、glow、smoke 三个池，各 4000 上限，参数缺省、曲线、重力、smoke 阻尼 `pow(1 - 0.08, dt*30)`、spark 用 `engine.raycast`（mask -1，所有层）做的碰撞反弹都不变。在 effects 的 `update` 里推进，所以受时钟暂停影响。随机数用 Math.random（可替换，测试用）。`scene.burst` 直接把参数对象交给模拟，不再经过 JSON。
 - 绘制：每种一个 quad 实体（`pot:particles:smoke` 等），首次迸发时按 smoke、spark、glow 的顺序建齐。每帧推进后把活着的粒子写成实例数据：`iPos`（位置 + 当前尺寸，尺寸已乘生命周期曲线）、`iVel`（速度）、`iColor`（颜色已乘曲线），没有粒子时实例数为 0。半轴在顶点着色器里算，算法同 gl.ts：默认取相机的右、上轴（来自 `pot_View`）；spark 有 `uStretch` 时沿速度去掉视线分量的方向拉长，长为 `size + |v|·stretch`。这样不依赖 CPU 端的相机矩阵，相机在 update 之后移动也不会滞后一帧。圆点在片元里按原圆点贴图的公式现算（`1 - 距中心距离` 再 smoothstep），不用贴图。雾：spark、glow 乘 `pot_FogFactor`（雾透过率），smoke 用 `pot_ApplyFog`。spark、glow 用 add 混合，smoke 用 alpha 混合，都不写深度、不剔除、不投影。
 - 颜色照 HDR 规则转线性后除以最大分量（至少 1），alpha 保留。
-- 回退：gfx 不可用时仍调用 `engine.burst`。`Host.burst` 改为可选，新宿主可以不实现。
+- gfx 不可用时不画粒子。`Host.burst` 删除（21.10），宿主不再实现粒子。
 
 ### 21.6 内置后处理
 
@@ -2659,12 +2659,12 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 ### 21.7 各平台改动
 
 - Web：删除 web/rain.ts、web/particles.ts 及其在 gl.ts、render.ts 中的引用；web/post.ts 只保留离屏、MSAA 解析、深度拷贝、gfx 链的执行与最后转 sRGB（有链时不论 stage 都在解析后的场景目标上执行）。参数换算（白平衡、阴影高光、bloom）移到 `runtime/src/effects/post.ts`；CPU 版调色与 LUT 烘焙（gradeColor、bakeLut、色调映射）删除，改由 GPU 烘焙。`burst` 不再实现，`render('weather')` 只处理湿润与积水，`render('post')` 只保存 SSAO 参数。
-- Unity：PotRender.Weather 支持 `strands`；其余保留作回退，不删除。
+- Unity：雨丝（PotRender.Weather 的 rainGo、BuildRainMesh、PotRain.shader）与粒子（PotRender.Burst、ParticleSystem 池、圆点贴图）删除，见 21.10；后处理保留 URP Volume 作回退。
 - 新平台：只需实现 21.2 的基础能力。
 
 ### 21.8 测试
 
-- mock 宿主：效果走 gfx 时断言程序、绑定 flags、实例数与 uniform，宿主收到 `strands: 0` 与 `enabled: 0`；去掉 `gfxInstances` 时断言回退到 `render('weather')` 与 `burst`。
+- mock 宿主：效果走 gfx 时断言程序、绑定 flags、实例数与 uniform，宿主收到的 weather 只有 `wetness`、`puddles`、`rain`，post 为 `enabled: 0`；去掉 `gfxInstances` 时断言 weather 仍只发湿润参数、burst 不报错也不画、post 回退到宿主。
 - 粒子模拟：数量上限、寿命回收、重力、阻尼、碰撞反弹（mock raycast）、暂停时不推进。
 - 后处理：pass 列表、bloom 开关、LUT 重烘条件、与 `after: 'urp'` 游戏链组合后的下标偏移与 `scene` 改写、stage 0 游戏链独占。
 - Web 宿主相关测试随删改同步。
@@ -2681,4 +2681,21 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 6. 内置后处理：运行时链、LUT 烘焙、与游戏链组合、测试。
 7. 精简 Web 后处理。
 8. Skill 文档同步。
+9. 删除 Unity 雨丝回退（21.10）。
+10. 删除 Unity 粒子回退与 `Host.burst`（21.10）。
+
+### 21.10 删除 Unity 雨丝与粒子回退
+
+21.2 原本让 Unity 保留旧的雨丝与粒子，在 gfx 不可用（pot_gfx 原生插件加载失败）时回退。实际价值很小，代价却是 Unity 里留着第二份实现：
+
+- realistic、harbor 等套件的画面本来就依赖 gfx。gfx 不可用时整个画面已经缺了一大块，只保住雨丝和火花没有意义。
+- 留着它，改雨丝或粒子参数时 TS 与 C# 要两边同步，正是 21.1 想避免的情况。
+
+所以删除：
+
+- 雨丝：PotRender 的 rainGo、rainMat、rainMesh、BuildRainMesh，WeatherCfg 的 rainColor、wind、box、speed、length、width、drops、strands，以及 PotRain.shader。`Weather` 只设 `_PotWetness`、`_PotPuddles`、`_PotRain` 三个全局量（`_PotRain` 是 PotLit 的雨滴波纹强度，属于内置材质，保留）。
+- 粒子：PotRender 的 BurstCfg、Burst、Particles、DotTexture 与粒子池，`Host.burst` 及 unity.ts 的绑定。`scene.burst` 在 gfx 不可用时什么都不做。
+- 后处理不删：gfx 不可用时仍由 `render('post')` 开关 URP Volume。它只是配置引擎自带的后处理，没有自己写的着色器，维护成本低，至少还能有色调映射。
+
+gfx 不可用时游戏仍能运行，只是没有雨丝和粒子；`gfx.supported` 为假时 Runner 已有告警（加载 pot_gfx 失败的日志），不另加提示。
 
