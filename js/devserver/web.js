@@ -36,15 +36,21 @@ function indexHtml(title) {
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1a1f; overscroll-behavior: none;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   #pot { position: fixed; inset: 0; touch-action: none; }
-  #pot-loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 10;
-    color: #c8c8d0; font: 15px "Microsoft YaHei", "PingFang SC", sans-serif; white-space: pre-wrap; pointer-events: none; }
-  #pot-loading.pot-error { color: #ff8080; left: 16px; top: 16px; transform: none; max-width: calc(100% - 32px);
-    font-family: Consolas, monospace; font-size: 13px; pointer-events: auto; user-select: text; }
+  #pot-loading { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: #0e0f12; color: #b3bdc7; font: 13px "Microsoft YaHei", "PingFang SC", sans-serif; pointer-events: none; }
+  #pot-loading .pot-title { color: #ebeff5; font-size: 26px; font-weight: bold; margin-bottom: 28px; text-align: center; }
+  #pot-loading .pot-bar { position: relative; width: min(520px, calc(100% - 64px)); height: 6px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  #pot-loading .pot-bar > i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(89, 191, 255, 0.95); }
+  #pot-loading .pot-bar.pot-indeterminate > i { width: 22%; animation: pot-slide 1.25s ease-in-out infinite alternate; }
+  @keyframes pot-slide { from { transform: translateX(0); } to { transform: translateX(354.55%); } }
+  #pot-loading .pot-text { margin-top: 12px; white-space: pre-wrap; text-align: center; }
+  #pot-loading.pot-error { display: block; padding: 16px; background: rgba(14, 15, 18, 0.88); color: #ff8080;
+    font: 13px Consolas, monospace; white-space: pre-wrap; overflow: auto; pointer-events: auto; -webkit-user-select: text; user-select: text; }
 </style>
 </head>
 <body>
 <div id="pot"></div>
-<div id="pot-loading">加载中…</div>
+<div id="pot-loading"><div class="pot-title">${escapeHtml(title)}</div><div class="pot-bar pot-indeterminate"><i></i></div><div class="pot-text">加载中…</div></div>
 <script src="pot-web.js"></script>
 <script src="game.js"></script>
 <script>pot.web.boot()</script>

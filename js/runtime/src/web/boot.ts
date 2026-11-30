@@ -12,13 +12,14 @@ import { WebRenderer } from './gl'
 import { AudioContextLike, WebAudio } from './audio'
 import { rotateVector } from './math'
 import { createWebHost, WebHost, WebPlatform } from './host'
+import { Splash, SplashElement } from './splash'
 
 export interface WebBootOptions {
   /** 承载画布的元素，缺省 #pot，没有则用 body */
   container?: HTMLElement | null
   /** 游戏文件表，缺省 globalThis.__potFiles */
   files?: Record<string, string>
-  /** 加载提示元素，缺省 #pot-loading */
+  /** 加载界面元素，缺省 #pot-loading（004 第 20.6 节） */
   loadingElement?: HTMLElement | null
   /** 3D 画布的像素比上限，缺省 2 */
   maxPixelRatio?: number
@@ -52,19 +53,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const loadingEl = options.loadingElement ?? document.getElementById('pot-loading')
   const maxRatio = options.maxPixelRatio ?? 2
   const files: Record<string, string> = options.files ?? g.__potFiles ?? {}
-
-  const showMessage = (text: string, error = false) => {
-    if (!loadingEl) {
-      if (error) console.error(text)
-      return
-    }
-    loadingEl.style.display = ''
-    loadingEl.textContent = text
-    if (error) loadingEl.classList.add('pot-error')
-  }
-  const hideMessage = () => {
-    if (loadingEl) loadingEl.style.display = 'none'
-  }
+  const splash = new Splash(loadingEl as unknown as SplashElement | null)
 
   if (getComputedStyle(container).position === 'static') container.style.position = 'relative'
   if (container.tabIndex < 0) container.tabIndex = 0
@@ -79,7 +68,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const gl = glCanvas.getContext('webgl2', { antialias: false, alpha: false })
   const ctx = uiCanvas.getContext('2d')
   if (!gl || !ctx) {
-    showMessage('浏览器不支持 WebGL2，无法运行', true)
+    splash.error('浏览器不支持 WebGL2，无法运行')
     return null
   }
 
@@ -162,7 +151,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     ui,
     platform,
     storage,
-    loading: (progress, text) => showMessage(`${text || '加载中'} ${Math.round((progress || 0) * 100)}%`),
+    loading: (progress, text) => splash.progress(progress, text),
     now: () => performance.now(),
     gfx: renderer.gfx,
   })
@@ -253,9 +242,9 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   let failed = false
   const fail = (error: any) => {
     failed = true
-    showMessage(`启动失败：${error?.stack ?? error}`, true)
+    splash.error(`启动失败：${error?.stack ?? error}`)
   }
-  showMessage('加载中…')
+  splash.progress(-1, '启动中')
   try {
     Promise.resolve(g.pot.createRuntime(host))
       .then((r: any) => {
@@ -266,7 +255,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
         const failures = runtime?.failures ?? []
         if (runtime?.status === 'failed' || failures.length) {
           fail(failures.map((f: any) => `${f.id ?? f.name ?? ''} ${f.error ?? f.message ?? ''}`).join('\n') || runtime?.status)
-        } else hideMessage()
+        } else splash.hide()
       }, fail)
   } catch (error) {
     fail(error)

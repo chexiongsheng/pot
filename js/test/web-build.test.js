@@ -47,6 +47,8 @@ test('pot web：产出三个文件，game.js 带文件表与屏蔽层包裹的 b
     const order = ['pot-web.js', 'game.js', 'pot.web.boot()'].map((s) => html.indexOf(s))
     assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), '依次加载 pot-web.js、game.js 再 boot')
     assert.ok(html.includes('id="pot"') && html.includes('id="pot-loading"'))
+    assert.ok(html.includes('<div class="pot-title">探针 &lt;&amp;&gt;</div>'), '加载界面显示游戏名')
+    assert.ok(html.includes('<div class="pot-bar pot-indeterminate"><i></i></div>') && html.includes('class="pot-text"'), '进度条与文字')
 
     // 独立上下文：放上浏览器与 Node 的专有全局，检查游戏代码里看不到它们
     const sandbox = { console, setTimeout, clearTimeout }
