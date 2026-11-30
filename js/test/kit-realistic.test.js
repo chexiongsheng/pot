@@ -43,6 +43,8 @@ async function start(env, extra, { errors = true, head } = {}) {
 
 const suns = (engine) => [...engine.objects.values()].filter((o) => o.light === 'directional')
 const storm = (runtime) => runtime.root.world.query().find((e) => e.b.weather)
+/** 雨丝由运行时绘制（004 第 21.4 节），雨滴数在 effects.rain 上 */
+const drops = (runtime) => runtime.root.scene.effects.rain.cfg.drops
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} 期望 ${b}，实际 ${a}`)
 const loopsNamed = (engine, name) => [...(engine.loops ?? new Map()).entries()].filter(([, n]) => n === name).map(([id]) => engine.loopVolumes.get(id))
 
@@ -163,7 +165,7 @@ test('atmosphere：后处理链（chain）、画质档位（quality 按 w.vars.r
   near(e.renderState.quality.renderScale, 1)
   assert.equal(e.renderState.quality.msaa, 4)
   assert.ok(e.renderState.reflection.enabled)
-  assert.equal(e.renderState.weather.drops, 0, 'paintRain：地图自己画雨时内置雨滴为 0')
+  assert.equal(drops(g.runtime), 0, 'paintRain：地图自己画雨时内置雨滴为 0')
   near(e.renderState.weather.rain, 0.5)
   const w = g.runtime.root.world
   w.vars.q = 0
@@ -171,11 +173,11 @@ test('atmosphere：后处理链（chain）、画质档位（quality 按 w.vars.r
   near(e.renderState.quality.renderScale, 0.5)
   assert.ok(!e.renderState.reflection.enabled)
   assert.ok(e.postDisabled.size > 0, '关 bloom 的 pass')
-  assert.equal(e.renderState.weather.drops, 0)
+  assert.equal(drops(g.runtime), 0)
   // 地图撤销声明（例如退出）：内置雨滴回到画质档
   globalThis.__paintRain(w, 'map', false)
   frames(g.runtime, 1)
-  assert.equal(e.renderState.weather.drops, 100)
+  assert.equal(drops(g.runtime), 100)
   globalThis.__setPost(w, { uDamage: 0.7 })
   frames(g.runtime, 1)
   assert.ok(JSON.stringify(e.post).length > 0)
@@ -183,10 +185,10 @@ test('atmosphere：后处理链（chain）、画质档位（quality 按 w.vars.r
 
 test('weather：地图不画雨时内置雨滴数跟 atmosphere 的画质档', async () => {
   const g = await startQuality(`{ rain: 0.5 }`)
-  assert.equal(g.engine.renderState.weather.drops, 900)
+  assert.equal(drops(g.runtime), 900)
   g.runtime.root.world.vars.q = 0
   frames(g.runtime, 6)
-  assert.equal(g.engine.renderState.weather.drops, 100)
+  assert.equal(drops(g.runtime), 100)
   near(g.engine.renderState.weather.rain, 0.5, '换档不改雨量')
 })
 

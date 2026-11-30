@@ -58,6 +58,8 @@ namespace Pot
             public float[] rainColor, wind, box;
             public float speed = float.NaN, length = float.NaN, width = float.NaN;
             public int drops = -1;
+            // 0：雨丝由运行时用 gfx 绘制，宿主不画（004 第 21.4 节）；-1 保持旧行为
+            public int strands = -1;
         }
 
         [Serializable]
@@ -349,6 +351,12 @@ namespace Pot
             if (Has(cfg.wetness)) Shader.SetGlobalFloat("_PotWetness", Mathf.Clamp01(cfg.wetness));
             if (Has(cfg.puddles)) Shader.SetGlobalFloat("_PotPuddles", Mathf.Clamp01(cfg.puddles));
             if (Has(cfg.rain)) Shader.SetGlobalFloat("_PotRain", Mathf.Clamp01(cfg.rain));
+            if (cfg.strands == 0)
+            {
+                if (rainGo != null) Object.Destroy(rainGo);
+                rainGo = null;
+                return;
+            }
             var needRain = Has(cfg.rain) ? cfg.rain > 0 : rainGo != null;
             if (!needRain)
             {

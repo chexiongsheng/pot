@@ -2624,7 +2624,7 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 - 一个 quad 实体（`pot:rain`），每滴是一个实例，实例属性 `aRnd`（vec4），用 mulberry32(1234) 依次取 4 个数。着色器原样移植 web/rain.ts 的顶点与片元逻辑：雨滴在以相机为中心的盒子里循环，按风和速度下落，朝向相机展开成细条，近处与盒子边缘淡出，逆光方向加太阳高光，颜色受雾色影响。
 - uniform：`uRainColor`（rgb 转线性，a 不变）、`uBox`、`uSpeed`、`uWind`、`uLen`、`uWidth`、`uIntensity`。相机、时间、雾色、太阳都取内置 uniform。
 - 绑定：blend premultiplied，transparent 队列，cull none，不写深度，不做视锥剔除，不投影。
-- 状态语义同 Web 的 setWeather：rain、wetness、puddles 夹到 0..1。需要雨丝的条件是：给了 rain 时看 rain>0，没给时看是否已经建过。drops 大于 0 时夹到 100..60000，否则为 8000，只在首次创建或 drops 变化时重建实例。intensity 等于 rain。rainColor、wind、box、speed、length、width 局部覆盖。缺省值：color [0.7,0.75,0.8,0.35]，box [28,18,28]，speed 11，wind [1.2,0.4]，length 0.9，width 0.012。rain 为 0 时实体隐藏。
+- 状态语义同 Web 的 setWeather：rain、wetness、puddles 夹到 0..1。需要雨丝的条件是：给了 rain 时看 rain>0，没给时保持当前开关只改参数（旧宿主没给 rain 时只看是否建过，rain 归零后再调 weather 改别的字段会让雨丝按旧强度重新出现，这里不照搬）。drops 给了就用：0 或负数表示不画雨丝（地图自己画雨，例如 realistic 套件），其余夹到 100..60000；没给时首次为 8000，之后不变（旧宿主把 0 当 8000，这里按套件本意改正）。只在 drops 变化时重传实例。intensity 等于 rain。rainColor、wind、box、speed、length、width 局部覆盖。缺省值：color [0.7,0.75,0.8,0.35]，box [28,18,28]，speed 11，wind [1.2,0.4]，length 0.9，width 0.012。rain 为 0 或 drops 为 0 时实体隐藏。
 - 发给宿主的只有 `render('weather', { wetness, puddles, rain, strands: 0 })`。`strands: 0` 让宿主不画自己的雨丝（Unity 不建或销毁 rainGo），缺省 -1 保持旧行为；Web 宿主不再有雨丝，忽略该字段。
 
 ### 21.5 粒子迸发

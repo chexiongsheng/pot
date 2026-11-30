@@ -16,6 +16,7 @@ import { TimerService } from './timer'
 import { UIService } from './ui'
 import { AudioService } from './audio'
 import { GfxService } from './gfx'
+import { EffectsService } from './effects'
 import { LoadingService } from './loading'
 import { WorldService } from './world/world'
 import * as jsxRuntime from './jsx-runtime'
@@ -120,6 +121,7 @@ export class Runtime {
     await install(bind(UIService, host))
     await install(bind(AudioService, host))
     await install(bind(GfxService, host))
+    await install(bind(EffectsService, host))
     await install(bind(LoadingService, host))
     await install(bind(WorldService, host))
     await install(bind(PluginsService, host, modules, this.options.loader))

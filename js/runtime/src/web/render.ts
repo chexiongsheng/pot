@@ -310,6 +310,12 @@ export class WebRenderConfig {
     if (has(puddles)) this.puddles = clamp01(puddles)
     const rain = num(o, 'rain')
     if (has(rain)) this.rain = clamp01(rain)
+    if (int(o, 'strands') === 0) {
+      // 雨丝由运行时用 gfx 绘制（004 第 21.4 节）
+      this.rainActive = false
+      this.rainCreated = false
+      return
+    }
     const need = has(rain) ? rain > 0 : this.rainCreated
     if (!need) {
       this.rainActive = false

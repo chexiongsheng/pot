@@ -4540,6 +4540,8 @@ var pot = (() => {
       __publicField(this, "skinned", /* @__PURE__ */ new Set());
       /** 灯光 id → 强度换算系数（units: 'three' 为 1/π） */
       __publicField(this, "lightScale", /* @__PURE__ */ new Map());
+      /** 运行时内置效果（EffectsService 安装后登记；004 第 21 节） */
+      __publicField(this, "effects");
     }
     /** 主相机（不归任何插件所有，不能销毁） */
     get camera() {
@@ -4804,7 +4806,14 @@ var pot = (() => {
     }
     /** 天气：全局湿润、积水、雨丝与波纹 */
     weather(options) {
-      this._render("weather", { ...options, rainColor: rgb(options.rainColor) });
+      const rainColor = rgb(options.rainColor);
+      const fx = this.effects;
+      if (fx?.available) {
+        fx.rain.apply({ ...options, rainColor });
+        this._render("weather", { wetness: options.wetness, puddles: options.puddles, rain: options.rain, strands: 0 });
+        return;
+      }
+      this._render("weather", { ...options, rainColor });
     }
     /** 平面反射（湿地面、积水、水面）。材质需设置 planar */
     reflection(options) {
@@ -7230,6 +7239,178 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
     }
   };
 
+  // runtime/src/effects/util.ts
+  function srgbToLinear2(c) {
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = a + 1831565813 >>> 0;
+      let t = a;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  var clamp012 = (v) => Math.max(0, Math.min(1, v));
+  var has = (v) => typeof v === "number" && !Number.isNaN(v);
+
+  // runtime/src/effects/rain.ts
+  function defaultRain() {
+    return { color: [0.7, 0.75, 0.8, 0.35], box: [28, 18, 28], speed: 11, wind: [1.2, 0.4], length: 0.9, width: 0.012, intensity: 1, drops: 8e3 };
+  }
+  var RAIN_VERTEX = `uniform vec4 uRainColor;
+uniform vec3 uBox;
+uniform float uSpeed;
+uniform vec2 uWind;
+uniform float uLen;
+uniform float uWidth;
+uniform float uIntensity;
+out vec2 vRainUv;
+out vec4 vTint;
+void main() {
+  vec3 cam = pot_CameraPos.xyz;
+  vec3 box = uBox;
+  float speed = uSpeed * (0.85 + 0.3 * aRnd.w);
+  vec3 vel = vec3(uWind.x, -speed, uWind.y);
+  vec3 p = aRnd.xyz * box + vel * pot_Time.x;
+  p = cam + (fract((p - cam) / box + 0.5) - 0.5) * box;
+  vec3 dir = normalize(vel);
+  vec3 toCam = cam - p;
+  float dist = length(toCam);
+  vec3 V = toCam / max(dist, 1e-3);
+  vec3 right = normalize(cross(dir, V) + 1e-5);
+  float len = uLen * (0.7 + 0.6 * aRnd.y);
+  vec3 wp = p + right * (pot_UV.x - 0.5) * uWidth * (1.0 + dist * 0.06) + dir * (pot_UV.y * len);
+  gl_Position = pot_ViewProj * vec4(wp, 1.0);
+  if (aRnd.w > uIntensity) gl_Position = vec4(0.0, 0.0, -1.0, 1.0);
+  vRainUv = pot_UV;
+  float fade = clamp((dist - 0.6) / 1.5, 0.0, 1.0) * clamp(1.0 - dist / (box.x * 0.5), 0.0, 1.0);
+  float glow = pow(clamp(dot(-V, pot_SunDir.xyz), 0.0, 1.0), 5.0);
+  vec3 c = uRainColor.rgb * (pot_Fog.rgb * 0.8 + 0.25) + pot_SunColor.rgb * glow * 0.5;
+  vTint = vec4(c, uRainColor.a * fade * (0.6 + 0.4 * glow));
+}
+`;
+  var RAIN_FRAGMENT = `in vec2 vRainUv;
+in vec4 vTint;
+out vec4 fragColor;
+void main() {
+  float across = 1.0 - abs(vRainUv.x * 2.0 - 1.0);
+  float along = sin(vRainUv.y * 3.14159);
+  float a = vTint.a * across * along;
+  fragColor = vec4(vTint.rgb * a, a);
+}
+`;
+  function rainInstances(drops, seed = 1234) {
+    const rnd = mulberry32(seed);
+    const data = new Float32Array(drops * 4);
+    for (let i = 0; i < data.length; i++) data[i] = rnd();
+    return data;
+  }
+  var clampDrops = (n2) => Math.max(100, Math.min(6e4, n2));
+  var Rain = class {
+    constructor(_own) {
+      __publicField(this, "_own", _own);
+      __publicField(this, "cfg", defaultRain());
+      /** 是否建过（drops 首次确定） */
+      __publicField(this, "created", false);
+      /** 当前是否显示 */
+      __publicField(this, "active", false);
+      __publicField(this, "_entity");
+      __publicField(this, "_shader");
+      __publicField(this, "_uploaded", 0);
+    }
+    /**
+     * 状态语义：给了 rain 时按 rain > 0 开关；没给时保持当前开关，只改参数。
+     * drops 给了就用（0 或负数表示不画雨丝，例如地图自己画雨；其余夹到 100..60000），没给时首次为 8000、之后不变。
+     * 其余字段局部覆盖。
+     */
+    apply(o) {
+      const cfg = this.cfg;
+      if (has(o.rain)) {
+        const rain = clamp012(o.rain);
+        if (rain <= 0) {
+          this.active = false;
+          this._sync();
+          return;
+        }
+        this.active = true;
+        cfg.intensity = rain;
+      } else if (!this.created) return;
+      if (has(o.drops)) {
+        const d = Math.trunc(o.drops);
+        cfg.drops = d > 0 ? clampDrops(d) : 0;
+      } else if (!this.created) cfg.drops = 8e3;
+      this.created = true;
+      const c = o.rainColor;
+      if (c) cfg.color = [c[0] ?? 1, c[1] ?? 1, c[2] ?? 1, c[3] ?? 1];
+      if (o.wind && o.wind.length >= 2) cfg.wind = [o.wind[0], o.wind[1]];
+      if (o.box && o.box.length >= 3) cfg.box = [o.box[0], o.box[1], o.box[2]];
+      if (has(o.speed)) cfg.speed = o.speed;
+      if (has(o.length)) cfg.length = o.length;
+      if (has(o.width)) cfg.width = o.width;
+      this._sync();
+    }
+    /** 实体（测试与调试用） */
+    get entity() {
+      return this._entity;
+    }
+    _sync() {
+      if (!this.active || this.cfg.drops <= 0) {
+        this._entity?.visible(false);
+        return;
+      }
+      if (!this._entity) {
+        const own = this._own;
+        this._shader ?? (this._shader = own.gfx.shader({ name: "pot:rain", vertexSource: RAIN_VERTEX, fragmentSource: RAIN_FRAGMENT, instanced: { aRnd: "vec4" } }));
+        if (this._shader.error) return;
+        this._entity = own.scene.spawn({ shape: "quad", name: "pot:rain", collider: false });
+        this._entity.shader(this._shader, { blend: "premultiplied", queue: "transparent", cull: "none", depthWrite: false, frustumCull: false, shadows: false, sceneDepth: false });
+        this._uploaded = 0;
+      }
+      const cfg = this.cfg;
+      const e = this._entity;
+      if (this._uploaded !== cfg.drops) {
+        e.instances({ aRnd: 4 }, rainInstances(cfg.drops), cfg.drops);
+        this._uploaded = cfg.drops;
+      }
+      const [r, g, b, a] = cfg.color;
+      e.uniforms({
+        uRainColor: [srgbToLinear2(r), srgbToLinear2(g), srgbToLinear2(b), a],
+        uBox: cfg.box,
+        uSpeed: cfg.speed,
+        uWind: cfg.wind,
+        uLen: cfg.length,
+        uWidth: cfg.width,
+        uIntensity: cfg.intensity
+      });
+      e.visible(true);
+    }
+  };
+
+  // runtime/src/effects/index.ts
+  var EffectsService = class extends Service {
+    constructor(ctx, _host) {
+      super(ctx, "effects");
+      __publicField(this, "_host", _host);
+      __publicField(this, "rain");
+      __publicField(this, "_own");
+      this._own = ctx;
+      this.rain = new Rain(ctx);
+      const scene = ctx.scene;
+      scene.effects = this;
+      ctx.effect(() => () => {
+        if (scene.effects === this) scene.effects = void 0;
+      });
+    }
+    /** gfx 与实例绘制都可用时由运行时绘制内置效果，否则交给宿主 */
+    get available() {
+      return this._own.gfx.supported && !!this._host.engine.gfxInstances;
+    }
+  };
+  __publicField(EffectsService, "inject", ["scene", "gfx", "clock", "data"]);
+
   // runtime/src/world/node.ts
   var Fragment = /* @__PURE__ */ Symbol.for("pot.fragment");
   var PREFAB = /* @__PURE__ */ Symbol.for("pot.prefab");
@@ -7908,8 +8089,8 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
   }
   function kitOf(kind, name) {
     for (const kit of catalog.values()) {
-      const has = kind === "block" ? kit.blocks.some((b) => b.name === name) : kit.prefabs.some((p) => p.prefab === name);
-      if (has) return kit.name;
+      const has2 = kind === "block" ? kit.blocks.some((b) => b.name === name) : kit.prefabs.some((p) => p.prefab === name);
+      if (has2) return kit.name;
     }
   }
   function kitHint(kind, name) {
@@ -10909,6 +11090,7 @@ TS：${r.layout.text}
       await install(bind(UIService, host));
       await install(bind(AudioService, host));
       await install(bind(GfxService, host));
+      await install(bind(EffectsService, host));
       await install(bind(LoadingService, host));
       await install(bind(WorldService, host));
       await install(bind(PluginsService, host, modules, this.options.loader));
