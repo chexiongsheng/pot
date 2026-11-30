@@ -42,24 +42,6 @@ export function defaultSky(): SkyConfig {
   }
 }
 
-export interface RainConfig {
-  /** sRGB + alpha */
-  color: C4
-  box: V3
-  speed: number
-  /** xz */
-  wind: [number, number]
-  length: number
-  width: number
-  intensity: number
-  drops: number
-}
-
-/** PotRain.shader 的属性缺省值 */
-export function defaultRain(): RainConfig {
-  return { color: [0.7, 0.75, 0.8, 0.35], box: [28, 18, 28], speed: 11, wind: [1.2, 0.4], length: 0.9, width: 0.012, intensity: 1, drops: 8000 }
-}
-
 export interface PostConfig {
   /** 相机 renderPostProcessing */
   enabled: boolean
@@ -175,12 +157,8 @@ export class WebRenderConfig {
   fog = { height: 0, base: 0, sun: 0 }
   wetness = 0
   puddles = 0
-  /** 全局 _PotRain（波纹） */
+  /** 全局 _PotRain（波纹）；雨丝由运行时用 gfx 绘制（004 第 21.4 节） */
   rain = 0
-  /** 雨丝对象存在且启用 */
-  rainActive = false
-  rainCreated = false
-  rainCfg: RainConfig = defaultRain()
   planar: PlanarConfig = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
   quality: QualityConfig = defaultQuality()
   post: PostConfig = defaultPost()
@@ -303,6 +281,7 @@ export class WebRenderConfig {
     if (has(sun)) this.fog.sun = Math.max(0, sun)
   }
 
+  /** 只有材质读的全局量；雨丝（drops、rainColor 等）由运行时用 gfx 绘制，宿主忽略（004 第 21.4 节） */
   private setWeather(o: Json): void {
     const wetness = num(o, 'wetness')
     if (has(wetness)) this.wetness = clamp01(wetness)
@@ -310,37 +289,6 @@ export class WebRenderConfig {
     if (has(puddles)) this.puddles = clamp01(puddles)
     const rain = num(o, 'rain')
     if (has(rain)) this.rain = clamp01(rain)
-    if (int(o, 'strands') === 0) {
-      // 雨丝由运行时用 gfx 绘制（004 第 21.4 节）
-      this.rainActive = false
-      this.rainCreated = false
-      return
-    }
-    const need = has(rain) ? rain > 0 : this.rainCreated
-    if (!need) {
-      this.rainActive = false
-      return
-    }
-    const r = this.rainCfg
-    const drops = int(o, 'drops')
-    if (!this.rainCreated || (drops > 0 && Math.max(100, Math.min(60000, drops)) !== r.drops)) {
-      r.drops = drops > 0 ? Math.max(100, Math.min(60000, drops)) : 8000
-      this.rainCreated = true
-    }
-    this.rainActive = true
-    if (has(rain)) r.intensity = clamp01(rain)
-    const color = arr(o, 'rainColor')
-    if (color) r.color = col(color, [1, 1, 1, 1])
-    const wind = arr(o, 'wind')
-    if (wind && wind.length >= 2) r.wind = [wind[0], wind[1]]
-    const box = arr(o, 'box')
-    if (box && box.length >= 3) r.box = [box[0], box[1], box[2]]
-    const speed = num(o, 'speed')
-    if (has(speed)) r.speed = speed
-    const length = num(o, 'length')
-    if (has(length)) r.length = length
-    const width = num(o, 'width')
-    if (has(width)) r.width = width
   }
 
   private setReflection(o: Json): void {
@@ -389,9 +337,6 @@ export class WebRenderConfig {
     this.wetness = 0
     this.puddles = 0
     this.rain = 0
-    this.rainActive = false
-    this.rainCreated = false
-    this.rainCfg = defaultRain()
     this.planar = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
     this.post = defaultPost()
     this.postCreated = false

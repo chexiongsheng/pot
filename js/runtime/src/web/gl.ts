@@ -13,7 +13,6 @@ import { WebObject, WebScene } from './scene'
 import { kindCurve, MAX_PARTICLES, PARTICLE_KINDS, WebParticles } from './particles'
 import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
-import { WebRain } from './rain'
 import { computeShadows, shadowFade, ShadowSetup } from './shadow'
 import { GfxPass, WebGfx } from './gfx'
 
@@ -730,8 +729,6 @@ export class WebRenderer {
   private planarFbo: WebGLFramebuffer | null = null
   private planarW = 0
   private planarH = 0
-  /** PotRain 雨丝（首次需要时创建） */
-  private rain: WebRain | null = null
   /** 主光阴影：ShadowCaster 程序（同 VS + 只做 alpha 裁剪的片元）、深度图集与本帧级联 */
   private shadowProgram: WebGLProgram
   private shadowLoc: Record<string, WebGLUniformLocation | null> = {}
@@ -1236,13 +1233,7 @@ export class WebRenderer {
       gl.enable(gl.BLEND)
       gl.depthMask(false)
     }
-    // PotRain（队列 3050，层 0）：透明之后、粒子（3100）之前
-    const rr = scene.render
-    if (rr.rainActive && (exclude & 1) === 0) {
-      this.rain ??= new WebRain(gl)
-      this.rain.draw(this.viewProj, camPos, rr.rainCfg, this.frame)
-      gl.useProgram(this.program)
-    }
+    // 雨丝由运行时用 gfx 绘制（004 第 21.4 节，pot:rain 实体走上面的透明队列）
     if (particles && particles.alive > 0) this.drawParticles(scene, particles, camWorld)
     gl.depthMask(true)
     gl.disable(gl.BLEND)
@@ -1749,8 +1740,6 @@ export class WebRenderer {
     this.envCube = null
     this.envFbo = null
     this.freePlanar()
-    this.rain?.dispose()
-    this.rain = null
     this.freeShadow()
     gl.deleteProgram(this.shadowProgram)
     this.post.dispose()

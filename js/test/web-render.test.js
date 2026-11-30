@@ -93,33 +93,18 @@ test('sky：ambient 把环境光改为天空，reflectionIntensity 写入 env.am
   assert.equal(s.env.ambient.reflection, 0.4)
 })
 
-test('weather：夹取、needRain、drops 缺省与夹取', () => {
+test('weather：只记湿润、积水、波纹（夹到 0..1），雨丝参数由运行时绘制、宿主忽略', () => {
   const r = new (web().WebRenderConfig)()
   r.configure('weather', JSON.stringify({ wetness: 2, puddles: -1 }))
   assert.equal(r.wetness, 1)
   assert.equal(r.puddles, 0)
-  // 没给 rain 且雨对象未创建：不建
-  assert.equal(r.rainCreated, false)
-  assert.equal(r.rainActive, false)
-  r.configure('weather', JSON.stringify({ rain: 0.5, wind: [3, 1], speed: 20 }))
-  assert.ok(r.rainCreated && r.rainActive)
+  r.configure('weather', JSON.stringify({ rain: 0.5, wind: [3, 1], speed: 20, drops: 10, strands: 0 }))
   assert.equal(r.rain, 0.5)
-  assert.equal(r.rainCfg.drops, 8000)
-  assert.equal(r.rainCfg.intensity, 0.5)
-  assert.deepEqual(r.rainCfg.wind, [3, 1])
-  assert.equal(r.rainCfg.speed, 20)
-  assert.deepEqual(r.rainCfg.box, [28, 18, 28])
-  // 没给 rain、雨已存在：继续应用其他参数
-  r.configure('weather', JSON.stringify({ drops: 10, length: 2 }))
-  assert.equal(r.rainCfg.drops, 100)
-  assert.equal(r.rainCfg.length, 2)
-  r.configure('weather', JSON.stringify({ drops: 99999 }))
-  assert.equal(r.rainCfg.drops, 60000)
-  // rain 0：停雨，直接返回，不应用其他参数
-  r.configure('weather', JSON.stringify({ rain: 0, speed: 1 }))
-  assert.equal(r.rainActive, false)
-  assert.equal(r.rain, 0)
-  assert.equal(r.rainCfg.speed, 20)
+  assert.equal(r.rainCfg, undefined)
+  r.configure('weather', JSON.stringify({ wetness: 0.2 }))
+  assert.equal(r.rain, 0.5, '没给 rain 不变')
+  r.configure('weather', JSON.stringify({ rain: 3 }))
+  assert.equal(r.rain, 1)
 })
 
 test('reflection：启用、局部覆盖、scale 夹取与禁用', () => {
@@ -186,7 +171,7 @@ test('reset：天空、探针、天气、平面反射复位，envVersion 加一'
   assert.equal(r.skyAmbient, false)
   assert.equal(r.fog.height, 0)
   assert.equal(r.wetness, 0)
-  assert.equal(r.rainCreated, false)
+  assert.equal(r.rain, 0)
   assert.equal(r.planar.enabled, false)
   assert.equal(r.envVersion, v + 1)
 })
@@ -271,16 +256,4 @@ test('平面反射：镜像相机（位置关于 y = h 镜像、正常旋转、�
   assert.ok(clip([1, 0.2, 8]) < -1)
   // 相机在平面负侧
   assert.ok(plane[3] < 0)
-})
-test('PotRain：雨滴网格（每滴 4 顶点共用随机数，uv 顺序与索引照 BuildRainMesh），随机数确定', () => {
-  const W = web()
-  const { vertices, indices } = W.rainMesh(3)
-  assert.equal(vertices.length, 3 * 4 * 6)
-  assert.deepEqual([...indices.slice(0, 12)], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
-  const uv = [0, 1, 2, 3].map((k) => [vertices[k * 6], vertices[k * 6 + 1]])
-  assert.deepEqual(uv, [[0, 0], [1, 0], [1, 1], [0, 1]])
-  for (let k = 1; k < 4; k++) assert.deepEqual([...vertices.slice(k * 6 + 2, k * 6 + 6)], [...vertices.slice(2, 6)])
-  assert.notDeepEqual([...vertices.slice(2, 6)], [...vertices.slice(26, 30)])
-  for (let i = 2; i < vertices.length; i += 6) for (let j = 0; j < 4; j++) assert.ok(vertices[i + j] >= 0 && vertices[i + j] < 1)
-  assert.deepEqual([...W.rainMesh(3).vertices], [...vertices])
 })
