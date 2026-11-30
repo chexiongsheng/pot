@@ -2437,6 +2437,8 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 - `mouse()`：画布内的像素坐标，左上角为原点；`screen()`：画布的像素尺寸（CSS 尺寸 × `devicePixelRatio`）；`wheel()`：本帧滚轮量，向上为正；`focused()`：页面可见且有焦点；`textInput()`：本帧输入的字符，退格为 `\b`，回车为 `\n`。
 - `cursor(true)` 请求 Pointer Lock，浏览器要求在用户手势里调用，所以失败时在下一次点击画布时重试；`cursorLocked()` 读实际状态。
 - 浏览器的默认行为（空格滚页、方向键、Tab、右键菜单）在画布有焦点时屏蔽。
+- 触屏照 Unity 的鼠标模拟与 `PotInput.TouchMove`：第一根按下的手指当鼠标左键 `mouse0`（按下前先把 `mouse()` 移到触点，拖动计入 `look`），这根手指抬起后下一根按下的手指才接替；在左半屏按下的手指做虚拟摇杆，以按下点为中心，拖 80 像素为满量程，有摇杆手指时 `axis('move')` 取摇杆值（代替键盘值，同 `PotInput`）。画布设 `touch-action: none` 并屏蔽触摸的默认行为（滚动、缩放、浏览器补发的鼠标事件）；触摸不请求指针锁。
+- 按下至少持续一帧：同一帧内按下又抬起时（触屏轻点时浏览器补发的 mousedown、mouseup 是一起到达的，很快的点击也可能），这一帧报按下边沿且按住为真，抬起推迟到下一帧。界面按钮和 World 指令都按前后帧的“按住”求边沿，不这样处理这次点击就丢了。Unity 侧 `PotInput.Key` 同样处理（真实输入的 `GetKeyDown` 与 `GetKeyUp` 同帧时）。
 
 ### 20.5 界面
 
@@ -2486,7 +2488,7 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 
 | 文件 | 覆盖 |
 |---|---|
-| `web-keys.test.js` | DOM `code` 到 Unity 键名的映射；`move` 轴的合成；按下、抬起边沿只在一帧内为真 |
+| `web-keys.test.js` | DOM `code` 到 Unity 键名的映射；`move` 轴的合成；按下、抬起边沿只在一帧内为真；同帧按下又抬起时抬起推迟一帧；触屏的鼠标模拟与左半屏摇杆 |
 | `web-scene.test.js` | `WebScene` 的层级与局部、世界变换；`setTransforms` 的四种 flags；`getVec('rotation')` 与 Unity 一致的欧拉角范围；`lookAt`；默认相机与环境 |
 | `web-ui.test.js` | 命令串解析；`uiMeasure` 的断行与行高（用假的测量函数） |
 | `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined` |
