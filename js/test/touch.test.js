@@ -22,7 +22,7 @@ function pad() {
 
 test('touch：没有配置时只有左半屏摇杆，y 向上为正，超出满量程按长度归一', () => {
   const { STICK_RANGE, TOUCH_BASE } = loadPot()
-  assert.equal(STICK_RANGE, 80)
+  assert.equal(STICK_RANGE, 58)
   assert.equal(TOUCH_BASE, 390)
   const { p, frame } = pad()
   frame(null)
@@ -32,7 +32,7 @@ test('touch：没有配置时只有左半屏摇杆，y 向上为正，超出满�
   assert.equal(p.active, true)
   assert.equal(p.shown, false)
   assert.deepEqual(p.stick(), [0, 0])
-  frame(1, 140, 200, 0)
+  frame(1, 129, 200, 0)
   assert.deepEqual(p.stick(), [0.5, 0])
   frame(1, 100, 40, 0, 2, 500, 100, 0)
   assert.deepEqual(p.stick(), [0, 1])
@@ -137,6 +137,84 @@ test('touch：视角拖动；隐藏时放开按钮，没抬起的手指继续屏
   frame(4, 200, 200, 1, 5, 100, 200, 0)
   frame(5, 120, 200, 0)
   assert.deepEqual(p.stick(), [0.5, 0])
+})
+
+/** 记录绘制调用的假界面 */
+function mockUi() {
+  const calls = []
+  return { calls, rect: (...a) => calls.push(['rect', ...a]), border: (...a) => calls.push(['border', ...a]), text: (...a) => calls.push(['text', ...a]) }
+}
+
+test('touch：浮动摇杆画在按下处，没按时不画；推到底向前时按住 sprint', () => {
+  const { p, frame } = pad()
+  const bad = p.configure({ show: 'always', stick: { zone: 0.45, sprint: 'sprint' }, buttons: {} }, { sprint: ['LeftShift'] })
+  assert.deepEqual(bad, [])
+  let ui = mockUi()
+  frame()
+  p.draw(ui)
+  assert.equal(ui.calls.length, 0, '没按时不画摇杆')
+  frame(1, 120, 300, 0)
+  ui = mockUi()
+  p.draw(ui)
+  const ring = ui.calls.find((c) => c[0] === 'border')
+  assert.deepEqual(ring.slice(1, 5), [120 - 58, 300 - 58, 116, 116], '底座以按下处为中心，半径 58')
+  frame(1, 120, 250, 0)
+  assert.equal(p.key('leftshift', 0), false, '没推到底')
+  frame(1, 125, 200, 0)
+  assert.equal(p.key('leftshift', 1), true, '推到底向前')
+  frame(1, 200, 300, 0)
+  assert.equal(p.key('leftshift', 2), true, '向右推到底不算')
+  frame(1, 200, 300, 1)
+  frame(2, 360, 300, 0)
+  assert.equal(p.stick(), null, '屏宽 45% 以外不是摇杆')
+  frame(2, 360, 300, 1)
+})
+
+test('touch：方形按钮按边长判定、画成直角；hidden 按钮由 setVisible 显示，藏起时放开', () => {
+  const { p, frame } = pad()
+  p.configure({
+    show: 'always',
+    buttons: {
+      pause: { key: 'escape', label: '暂停', at: [-33, 33], size: 42, shape: 'square' },
+      interact: { key: 'e', label: '交互', at: [-220, -130], size: 68, hidden: true },
+      aim: { key: 'mouse1', at: [-150, -64], toggle: true },
+    },
+  })
+  frame(1, 780 - 33 + 23, 33 + 23, 0)
+  assert.equal(p.key('escape', 1), true, '方形角上也按得到')
+  let ui = mockUi()
+  p.draw(ui)
+  const box = ui.calls.find((c) => c[0] === 'rect')
+  assert.equal(box[6].radius, 0)
+  assert.ok(ui.calls.some((c) => c[0] === 'text' && c[1] === '暂停' && c[4].size === 12))
+  assert.ok(!ui.calls.some((c) => c[0] === 'text' && c[1] === '交互'), 'hidden 不画')
+  frame(1, 770, 56, 1)
+  frame(2, 560, 260, 0)
+  assert.equal(p.key('e', 0), false, 'hidden 按不到')
+  frame(2, 560, 260, 1)
+
+  p.setVisible('interact', true)
+  frame(3, 560, 260, 0)
+  assert.equal(p.key('e', 1), true)
+  p.setVisible('interact', false)
+  frame(3, 560, 260, 0)
+  assert.equal(p.key('e', 2), true, '按着时藏起就放开')
+  frame(3, 560, 260, 1)
+
+  frame(4, 630, 326, 1)
+  frame()
+  assert.equal(p.key('mouse1', 0), true)
+  p.setVisible('aim', false)
+  frame()
+  assert.equal(p.key('mouse1', 2), true, '藏起切换式按钮时放开')
+  p.setVisible('aim', true)
+  frame()
+  assert.equal(p.key('mouse1', 0), false, '再显示时不恢复')
+  p.setVisible('interact', true)
+  p.configure({ show: 'always', buttons: { interact: { key: 'e', at: [-220, -130], hidden: true } } })
+  frame(5, 560, 260, 0)
+  assert.equal(p.key('e', 0), false, '重新配置后回到 hidden 缺省')
+  frame(5, 560, 260, 1)
 })
 
 test('touch：mergeTouch 后面的覆盖前面，stick 浅合并，buttons 按名字合并、null 删除', () => {

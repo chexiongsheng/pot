@@ -6,12 +6,20 @@
 import type { Engine } from './host'
 import type { UIService } from './ui'
 
-/** 摇杆满量程的拖动距离（像素，乘布局比例） */
-export const STICK_RANGE = 80
+/** 摇杆满量程的拖动距离（像素，乘布局比例；同 V1 的底座半径） */
+export const STICK_RANGE = 58
 /** 布局的基准短边（像素）：位置与尺寸乘 min(屏宽, 屏高) / TOUCH_BASE */
 export const TOUCH_BASE = 390
 const SCALE_MIN = 0.8
 const SCALE_MAX = 3
+/** 摇杆推到底触发 sprint 的门槛（同 V1） */
+const SPRINT_LEN = 0.93
+const SPRINT_Y = 0.8
+
+// 外观照 V1：底色 ink、边框与字 bone；按住时 signal
+const INK = '#0b0d0f'
+const BONE = '#e8e4da'
+const SIGNAL = '#ffb347'
 
 export interface TouchButton {
   /** 动作名：按下时按住 controls.actions 里这个动作的第一个键 */
@@ -22,19 +30,25 @@ export interface TouchButton {
   label?: string
   /** 按钮中心（像素，乘布局比例）；负数从右边、下边量 */
   at: [number, number]
-  /** 直径，缺省 64 */
+  /** 直径（方形为边长），缺省 64 */
   size?: number
+  /** circle（缺省）或 square */
+  shape?: 'circle' | 'square'
+  /** 字号，缺省 12 */
+  textSize?: number
   /** 切换式：点一下按住，再点一下放开 */
   toggle?: boolean
   /** 按住时拖动同时转视角 */
   look?: boolean
+  /** 缺省不显示，游戏用 ctx.input.touchButton(名字, true) 显示 */
+  hidden?: boolean
 }
 
 export interface TouchControls {
   /** 何时显示按钮与视角拖动：lock（游戏请求锁定鼠标时，缺省）、always、never */
   show?: 'lock' | 'always' | 'never'
-  /** 摇杆：在屏幕左侧 zone（屏宽比例，缺省 0.5）内按下的手指，拖 range（缺省 80）像素为满量程；false 关闭 */
-  stick?: { zone?: number; range?: number } | false
+  /** 浮动摇杆：在屏幕左侧 zone（屏宽比例，缺省 0.5）内按下的手指，拖 range（缺省 58）像素为满量程；sprint 为推到底向前时按住的动作；false 关闭 */
+  stick?: { zone?: number; range?: number; sprint?: string } | false
   /** 视角拖动：摇杆区和按钮以外的手指每像素的 look 量（缺省 0.1，同鼠标）；0 关闭 */
   look?: number
   /** 按钮，按名字合并；null 删掉 */
@@ -78,6 +92,8 @@ interface Placed {
   x: number
   y: number
   r: number
+  square: boolean
+  text: number
   toggle: boolean
   look: boolean
 }
@@ -93,6 +109,8 @@ export class TouchPad {
   wantLock = false
   private _config: TouchControls | undefined
   private _buttons: Resolved[] = []
+  private _visible = new Map<string, boolean>()
+  private _sprintKey = ''
   private _fingers = new Map<number, Finger>()
   private _toggled = new Set<string>()
   private _held = new Set<string>()
@@ -104,7 +122,6 @@ export class TouchPad {
   private _maskMouse = false
   private _placed: Placed[] = []
   private _scale = 1
-  private _screen: [number, number] = [0, 0]
 
   /** 设置布局；actions 为 controls.actions（把按钮的 action 换成键）。返回解析不了的按钮名 */
   configure(config: TouchControls | null | undefined, actions?: Record<string, string | string[]>): string[] {
@@ -121,8 +138,18 @@ export class TouchPad {
       }
       this._buttons.push({ name, key: String(key).toLowerCase(), b })
     }
+    const st = config?.stick
+    const sprint = st && st.sprint !== undefined ? actions?.[st.sprint] ?? st.sprint : undefined
+    const sprintKey = Array.isArray(sprint) ? sprint[0] : sprint
+    this._sprintKey = sprintKey ? String(sprintKey).toLowerCase() : ''
+    this._visible.clear()
     this._toggled.clear()
     return bad
+  }
+
+  /** 显示或藏起 hidden 按钮（也可以藏起普通按钮）；藏起时正按着的放开 */
+  setVisible(name: string, visible: boolean): void {
+    this._visible.set(name, !!visible)
   }
 
   get config(): TouchControls | undefined {
@@ -186,7 +213,6 @@ export class TouchPad {
     }
     this._mode = true
     const [W, H] = engine.screen()
-    this._screen = [W, H]
     this._scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.min(W, H) / TOUCH_BASE))
     const cfg = this._config
     const show = cfg?.show ?? 'lock'
@@ -197,6 +223,7 @@ export class TouchPad {
     }
     this._shown = shown
     this._placed = shown ? this._place(W, H) : []
+    for (const name of this._toggled) if (!this._placed.some((p) => p.name === name)) this._toggled.delete(name)
     const zone = this._stickZone()
     const sens = cfg ? cfg.look ?? 0.1 : 0
     const seen = new Set<number>()
@@ -236,35 +263,41 @@ export class TouchPad {
         if (p) this._held.add(p.key)
       }
     }
+    if (this._sprintKey) {
+      const v = this.stick()
+      if (v && Math.hypot(v[0], v[1]) > SPRINT_LEN && v[1] > SPRINT_Y) this._held.add(this._sprintKey)
+    }
     // 抬起的手指（与宿主漏报的）在算完本帧之后删掉：同帧按下又抬起的按钮这一帧仍算按住
     for (const [id, f] of this._fingers) if (f.ended || !seen.has(id)) this._fingers.delete(id)
     if (!this._fingers.size) this._maskMouse = false
     this._edges(prev)
   }
 
-  /** 帧末提交界面前：画按钮与摇杆（只在布局显示时） */
+  /** 帧末提交界面前：画按钮与摇杆（只在布局显示时；摇杆只在手指按着时，画在按下处） */
   draw(ui: UIService): void {
     if (!this._shown) return
     const s = this._scale
+    const line = Math.max(1, 1.5 * s)
     for (const p of this._placed) {
       const on = this._held.has(p.key)
-      ui.rect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? '#ffffff59' : '#0000004d', { radius: p.r })
-      ui.border(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? '#ffffffe6' : '#ffffff8c', Math.max(1.5, 2 * s), { radius: p.r })
-      if (p.label) ui.text(p.label, p.x, p.y, { size: Math.round(Math.min(15 * s, p.r * 0.62)), align: 'center', valign: 'middle', bold: true, shadow: true, alpha: on ? 1 : 0.85 })
+      const radius = p.square ? 0 : p.r
+      const x = p.x - p.r, y = p.y - p.r, d = p.r * 2
+      ui.rect(x, y, d, d, on ? SIGNAL : INK, { radius, alpha: on ? 0.32 : 0.38 })
+      ui.border(x, y, d, d, on ? SIGNAL : BONE, line, { radius, alpha: on ? 1 : 0.55 })
+      if (p.label) ui.text(p.label, p.x, p.y, { size: p.text, color: on ? SIGNAL : BONE, align: 'center', valign: 'middle', weight: 600, spacing: 0.14 })
     }
-    const zone = this._stickZone()
-    if (zone <= 0) return
-    const range = this._stickRange()
     let stick: Finger | undefined
     for (const f of this._fingers.values()) if (f.role === 'stick') stick = f
-    const [, H] = this._screen
-    const cx = stick ? stick.x0 : 110 * s
-    const cy = stick ? stick.y0 : H - 110 * s
-    ui.border(cx - range, cy - range, range * 2, range * 2, '#ffffff', Math.max(1.5, 2 * s), { radius: range, alpha: stick ? 0.55 : 0.25 })
+    if (!stick) return
+    const range = this._stickRange()
+    const cx = stick.x0, cy = stick.y0
+    ui.rect(cx - range, cy - range, range * 2, range * 2, INK, { radius: range, alpha: 0.18 })
+    ui.border(cx - range, cy - range, range * 2, range * 2, BONE, line, { radius: range, alpha: 0.5 })
     const v = this.stick() ?? [0, 0]
-    const kr = range * 0.42
+    const kr = range * 0.414
     const kx = cx + v[0] * range, ky = cy - v[1] * range
-    ui.rect(kx - kr, ky - kr, kr * 2, kr * 2, '#ffffff', { radius: kr, alpha: stick ? 0.45 : 0.18 })
+    ui.rect(kx - kr, ky - kr, kr * 2, kr * 2, BONE, { radius: kr, alpha: 0.3 })
+    ui.border(kx - kr, ky - kr, kr * 2, kr * 2, BONE, line, { radius: kr, alpha: 0.7 })
   }
 
   private _edges(prev: Set<string>) {
@@ -288,27 +321,32 @@ export class TouchPad {
 
   private _place(W: number, H: number): Placed[] {
     const s = this._scale
-    return this._buttons.map(({ name, key, b }) => {
+    const out: Placed[] = []
+    for (const { name, key, b } of this._buttons) {
+      if (!(this._visible.get(name) ?? !b.hidden)) continue
       const ax = Number(b.at[0]) || 0, ay = Number(b.at[1]) || 0
-      return {
+      out.push({
         name,
         key,
         label: b.label ?? '',
         x: ax < 0 || Object.is(ax, -0) ? W + ax * s : ax * s,
         y: ay < 0 || Object.is(ay, -0) ? H + ay * s : ay * s,
         r: ((b.size ?? 64) * s) / 2,
+        square: b.shape === 'square',
+        text: Math.round((b.textSize ?? 12) * s),
         toggle: !!b.toggle,
         look: !!b.look,
-      }
-    })
+      })
+    }
+    return out
   }
 
-  /** 按下点落在哪个按钮上（判定半径放大 15%，取最近的） */
+  /** 按下点落在哪个按钮上（判定半径放大 15%，取最近的；方形按边长判定） */
   private _hit(x: number, y: number): Placed | undefined {
     let best: Placed | undefined
     let bestD = Infinity
     for (const p of this._placed) {
-      const d = Math.hypot(x - p.x, y - p.y)
+      const d = p.square ? Math.max(Math.abs(x - p.x), Math.abs(y - p.y)) : Math.hypot(x - p.x, y - p.y)
       if (d <= p.r * 1.15 && d < bestD) {
         best = p
         bestD = d

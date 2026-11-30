@@ -82,6 +82,11 @@ export class InputService extends Service {
     return this.touchPad.active
   }
 
+  /** 显示或藏起一个触屏按钮（配置里 hidden: true 的缺省藏起，例如靠近中继才出“交互”）；每帧调用即可 */
+  touchButton(name: string, visible: boolean) {
+    this.touchPad.setVisible(name, visible)
+  }
+
   /** 运行时每帧开头调用：读触点 */
   beginFrame() {
     this.touchPad.sample(this._host.engine)

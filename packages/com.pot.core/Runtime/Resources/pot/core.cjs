@@ -2555,10 +2555,15 @@ var pot = (() => {
   }
 
   // runtime/src/touch.ts
-  var STICK_RANGE = 80;
+  var STICK_RANGE = 58;
   var TOUCH_BASE = 390;
   var SCALE_MIN = 0.8;
   var SCALE_MAX = 3;
+  var SPRINT_LEN = 0.93;
+  var SPRINT_Y = 0.8;
+  var INK = "#0b0d0f";
+  var BONE = "#e8e4da";
+  var SIGNAL = "#ffb347";
   function mergeTouch(list) {
     const items = list.filter(Boolean);
     if (!items.length) return void 0;
@@ -2583,6 +2588,8 @@ var pot = (() => {
       __publicField(this, "wantLock", false);
       __publicField(this, "_config");
       __publicField(this, "_buttons", []);
+      __publicField(this, "_visible", /* @__PURE__ */ new Map());
+      __publicField(this, "_sprintKey", "");
       __publicField(this, "_fingers", /* @__PURE__ */ new Map());
       __publicField(this, "_toggled", /* @__PURE__ */ new Set());
       __publicField(this, "_held", /* @__PURE__ */ new Set());
@@ -2594,7 +2601,6 @@ var pot = (() => {
       __publicField(this, "_maskMouse", false);
       __publicField(this, "_placed", []);
       __publicField(this, "_scale", 1);
-      __publicField(this, "_screen", [0, 0]);
     }
     /** 设置布局；actions 为 controls.actions（把按钮的 action 换成键）。返回解析不了的按钮名 */
     configure(config, actions) {
@@ -2611,8 +2617,17 @@ var pot = (() => {
         }
         this._buttons.push({ name, key: String(key).toLowerCase(), b });
       }
+      const st = config?.stick;
+      const sprint = st && st.sprint !== void 0 ? actions?.[st.sprint] ?? st.sprint : void 0;
+      const sprintKey = Array.isArray(sprint) ? sprint[0] : sprint;
+      this._sprintKey = sprintKey ? String(sprintKey).toLowerCase() : "";
+      this._visible.clear();
       this._toggled.clear();
       return bad;
+    }
+    /** 显示或藏起 hidden 按钮（也可以藏起普通按钮）；藏起时正按着的放开 */
+    setVisible(name, visible2) {
+      this._visible.set(name, !!visible2);
     }
     get config() {
       return this._config;
@@ -2668,7 +2683,6 @@ var pot = (() => {
       }
       this._mode = true;
       const [W, H] = engine.screen();
-      this._screen = [W, H];
       this._scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.min(W, H) / TOUCH_BASE));
       const cfg = this._config;
       const show = cfg?.show ?? "lock";
@@ -2679,6 +2693,7 @@ var pot = (() => {
       }
       this._shown = shown;
       this._placed = shown ? this._place(W, H) : [];
+      for (const name of this._toggled) if (!this._placed.some((p) => p.name === name)) this._toggled.delete(name);
       const zone = this._stickZone();
       const sens = cfg ? cfg.look ?? 0.1 : 0;
       const seen = /* @__PURE__ */ new Set();
@@ -2718,33 +2733,39 @@ var pot = (() => {
           if (p) this._held.add(p.key);
         }
       }
+      if (this._sprintKey) {
+        const v = this.stick();
+        if (v && Math.hypot(v[0], v[1]) > SPRINT_LEN && v[1] > SPRINT_Y) this._held.add(this._sprintKey);
+      }
       for (const [id, f] of this._fingers) if (f.ended || !seen.has(id)) this._fingers.delete(id);
       if (!this._fingers.size) this._maskMouse = false;
       this._edges(prev);
     }
-    /** 帧末提交界面前：画按钮与摇杆（只在布局显示时） */
+    /** 帧末提交界面前：画按钮与摇杆（只在布局显示时；摇杆只在手指按着时，画在按下处） */
     draw(ui) {
       if (!this._shown) return;
       const s = this._scale;
+      const line = Math.max(1, 1.5 * s);
       for (const p of this._placed) {
         const on = this._held.has(p.key);
-        ui.rect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? "#ffffff59" : "#0000004d", { radius: p.r });
-        ui.border(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, on ? "#ffffffe6" : "#ffffff8c", Math.max(1.5, 2 * s), { radius: p.r });
-        if (p.label) ui.text(p.label, p.x, p.y, { size: Math.round(Math.min(15 * s, p.r * 0.62)), align: "center", valign: "middle", bold: true, shadow: true, alpha: on ? 1 : 0.85 });
+        const radius = p.square ? 0 : p.r;
+        const x = p.x - p.r, y2 = p.y - p.r, d = p.r * 2;
+        ui.rect(x, y2, d, d, on ? SIGNAL : INK, { radius, alpha: on ? 0.32 : 0.38 });
+        ui.border(x, y2, d, d, on ? SIGNAL : BONE, line, { radius, alpha: on ? 1 : 0.55 });
+        if (p.label) ui.text(p.label, p.x, p.y, { size: p.text, color: on ? SIGNAL : BONE, align: "center", valign: "middle", weight: 600, spacing: 0.14 });
       }
-      const zone = this._stickZone();
-      if (zone <= 0) return;
-      const range = this._stickRange();
       let stick;
       for (const f of this._fingers.values()) if (f.role === "stick") stick = f;
-      const [, H] = this._screen;
-      const cx = stick ? stick.x0 : 110 * s;
-      const cy = stick ? stick.y0 : H - 110 * s;
-      ui.border(cx - range, cy - range, range * 2, range * 2, "#ffffff", Math.max(1.5, 2 * s), { radius: range, alpha: stick ? 0.55 : 0.25 });
+      if (!stick) return;
+      const range = this._stickRange();
+      const cx = stick.x0, cy = stick.y0;
+      ui.rect(cx - range, cy - range, range * 2, range * 2, INK, { radius: range, alpha: 0.18 });
+      ui.border(cx - range, cy - range, range * 2, range * 2, BONE, line, { radius: range, alpha: 0.5 });
       const v = this.stick() ?? [0, 0];
-      const kr = range * 0.42;
+      const kr = range * 0.414;
       const kx = cx + v[0] * range, ky = cy - v[1] * range;
-      ui.rect(kx - kr, ky - kr, kr * 2, kr * 2, "#ffffff", { radius: kr, alpha: stick ? 0.45 : 0.18 });
+      ui.rect(kx - kr, ky - kr, kr * 2, kr * 2, BONE, { radius: kr, alpha: 0.3 });
+      ui.border(kx - kr, ky - kr, kr * 2, kr * 2, BONE, line, { radius: kr, alpha: 0.7 });
     }
     _edges(prev) {
       this._down.clear();
@@ -2764,26 +2785,31 @@ var pot = (() => {
     }
     _place(W, H) {
       const s = this._scale;
-      return this._buttons.map(({ name, key, b }) => {
+      const out = [];
+      for (const { name, key, b } of this._buttons) {
+        if (!(this._visible.get(name) ?? !b.hidden)) continue;
         const ax = Number(b.at[0]) || 0, ay = Number(b.at[1]) || 0;
-        return {
+        out.push({
           name,
           key,
           label: b.label ?? "",
           x: ax < 0 || Object.is(ax, -0) ? W + ax * s : ax * s,
           y: ay < 0 || Object.is(ay, -0) ? H + ay * s : ay * s,
           r: (b.size ?? 64) * s / 2,
+          square: b.shape === "square",
+          text: Math.round((b.textSize ?? 12) * s),
           toggle: !!b.toggle,
           look: !!b.look
-        };
-      });
+        });
+      }
+      return out;
     }
-    /** 按下点落在哪个按钮上（判定半径放大 15%，取最近的） */
+    /** 按下点落在哪个按钮上（判定半径放大 15%，取最近的；方形按边长判定） */
     _hit(x, y2) {
       let best;
       let bestD = Infinity;
       for (const p of this._placed) {
-        const d = Math.hypot(x - p.x, y2 - p.y);
+        const d = p.square ? Math.max(Math.abs(x - p.x), Math.abs(y2 - p.y)) : Math.hypot(x - p.x, y2 - p.y);
         if (d <= p.r * 1.15 && d < bestD) {
           best = p;
           bestD = d;
@@ -2850,6 +2876,10 @@ var pot = (() => {
     /** 最近的输入是否来自触屏 */
     touching() {
       return this.touchPad.active;
+    }
+    /** 显示或藏起一个触屏按钮（配置里 hidden: true 的缺省藏起，例如靠近中继才出“交互”）；每帧调用即可 */
+    touchButton(name, visible2) {
+      this.touchPad.setVisible(name, visible2);
     }
     /** 运行时每帧开头调用：读触点 */
     beginFrame() {
