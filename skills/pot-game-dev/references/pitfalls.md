@@ -240,3 +240,16 @@
 - 在 await 之后注册的 `ctx.on('update')`、`ctx.effect` 照常生效，`update` 用到的变量在 await 前后都可访问。
 - 其他单元在启动期间读 `ctx.state` 时，被 await 中的单元可能还没 define 好，读时要判空。
 - 运行时着色器的编译结果缓存在 `persistentDataPath/cache/shaders`（按后端、编译器版本和源码哈希），第二次打开不再编译。怀疑缓存有问题时删掉这个目录即可；启动日志 `[pot] 游戏已启动（X 秒，着色器缓存命中 a/b）` 可以看命中情况。saltline 由此从 9.8 秒降到 3.8 秒。
+
+## Web 原生宿主（pot web）与 Unity 版的差异
+
+目标是观感与玩法一致，做不到逐像素一致。来源：004 第 20.12 节。
+
+- `ctx.gfx.backend` 是 `'webgl2'`，不是 Unity WebGL 包的 `'gles3'`；按后端分支时两者都当 GLES 处理（`gl_FragCoord.y` 原点在左下）。
+- 着色器版本头由宿主换成 `#version 300 es`；采样器从纹理单元 8 起分配，单个着色器的采样器不要超过 16 个。
+- `gfx.bake` 的 `rgba16f` 在没有 `EXT_color_buffer_float` 的设备上退回 `rgba8`，`rgba32f` 可能只能点采样；烘焙出的贴图不能用在界面图片上（界面是 Canvas2D）。
+- 后处理链与 `pot_SceneDepth` 可用；透明物体补进场景深度时不做 alpha 裁剪，镂空透明物体在深度里是实心的。
+- 画质：SMAA 按 FXAA 处理，SSAO 不绘制；阴影用 5×5 PCF 近似 URP 的 7×7 tent。
+- 雨丝随机数与原生不同（mulberry32），雨滴位置不同但密度一致；文字、界面字形由浏览器栅格化，宽度可能略有出入，布局要靠 `uiMeasure` 而不是写死宽度。
+- 物理：convex 碰撞体按双面网格处理（不求凸包）。
+- 浏览器要求用户手势后才能出声、锁指针：第一次点击前没有声音，`cursor(true)` 会在下一次点击画布时生效。

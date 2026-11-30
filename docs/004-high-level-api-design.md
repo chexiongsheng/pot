@@ -2514,5 +2514,38 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 
 ### 20.12 实施时补充的约定
 
-（实施过程中逐步记录。）
+宿主与构建：
+
+- 没实现的方法在运行时第一次调用时 `warn` 一次并返回中性值；20.2 末尾说的“`pot web` 构建后打印没实现的方法”没有做，以运行时告警为准。
+- `ctx.gfx.backend` 在 Web 宿主上为 `'webgl2'`（Unity 的 WebGL 包是 `'gles3'`）；没有 WebGL2 上下文时 `gfxUnsupported` 返回原因，gfx 的方法整组不提供。
+- 界面与 `mouse()`、`screen()` 用 CSS 像素；WebGL 画布按 `devicePixelRatio` 与 `quality.renderScale` 决定实际分辨率。
+
+顶点、贴图单元与蒙皮：
+
+- 顶点属性 location：0 位置、1 法线、2 UV、3 顶点色（已转线性）、4 切线、5 起为 `meshAttribute` 与 gfx 的自定义输入，12、13 为骨骼下标（整数）与权重。
+- 纹理单元：0 到 2 为材质贴图与内置后处理（gl.ts 只缓存这三个的绑定），3 环境立方体、4 平面反射、5 阴影图集、7 骨骼贴图，8 起给 gfx 的采样器。gfx 建贴图、拷贝深度等临时绑定一律用单元 8，避免打乱 gl.ts 的缓存。
+- GPU 蒙皮：骨骼矩阵 = 骨骼世界矩阵 × bindPose，写进 RGBA32F 骨骼贴图，顶点着色器里蒙皮，结果直接在世界空间。蒙皮实体不能用运行时着色器（同原生）。
+
+物理、音频、文字、粒子：
+
+- 碰撞在 JS 里做，网格碰撞体用局部空间三角形 BVH；convex 按双面网格处理（不求凸包），层级里有切变时盒子的球体扫掠按正交盒近似。
+- 音频照 PotAudio：一次性声音池 24 个，空间声音 2 到 70 米线性衰减、z 取反；浏览器要求手势，第一次按键或点击时解锁。
+- 文字贴图照 `PotRender.TextTexture`：行高 1.2 倍字号，按 sRGB 带 mipmap 注册；用离屏 Canvas2D 栅格化，字形与 Unity 不逐像素一致。
+- 粒子三个池（spark、glow、smoke）各 4000 上限；spark 的世界碰撞用射线近似，smoke 的阻尼换算成与帧率无关。
+
+环境与画面：
+
+- HDR 颜色（sky.sun、粒子、发光）照 `PotScene.HdrToLinear`：最大分量大于 1 时先除以它转线性再乘回，不能整体按 sRGB 转换，否则过曝。
+- sky.ambient 用天空球谐做环境光；sky.reflection 的探针是立方体贴图，按粗糙度取 mip；雾为高度雾加太阳散射，全局量按 `SyncSun` 同步。
+- 场景画到 HDR 离屏（RGBA16F，可多重采样）再解析；后处理照 URP 14 的 Uber 顺序，调色 LUT 在 CPU 上烘焙成 3D 贴图；`antialias` 为 2（SMAA）时按 FXAA 处理；SSAO 只解析配置，不绘制。
+- 平面反射：镜像相机加斜裁剪画到半分辨率 HDR mipmap 目标，按层剔除；gfx 物体不进反射（同原生）。
+- 雨丝的随机数用 mulberry32(1234)，不是 `System.Random(1234)`，雨滴分布不同但统计一致。
+- 主光阴影照 URP 14：缺省 140 米、4 级（0.04、0.13、0.38）、4096 图集；软阴影用 5×5 双线性 PCF，近似 URP 高质量的 7×7 tent。
+
+gfx：
+
+- 每次 gfx 绘制、烘焙、后处理之后调用 `restore()` 恢复 GL 状态，gl.ts 随后重新 `useProgram`。
+- 渲染目标格式：`rgba16f` 需要 `EXT_color_buffer_float`，没有时退回 `rgba8`；`rgba32f` 没有 `OES_texture_float_linear` 时只能点采样。烘焙贴图是 GPU 贴图，不能用在界面（Canvas2D）上。
+- 场景深度拷贝只在主相机、非倒影、`wantsDepth()` 为真时做（后处理链有未关闭的 pass 读 `depth`，或透明队列的程序采样 `pot_SceneDepth`）。顺序：普通不透明 → 带 sceneDepth 的 gfx 不透明 → 拷贝深度（DEPTH_COMPONENT24，必须 NEAREST 采样）→ 透明队列里带 sceneDepth 的非实例网格用纯深度程序补画进拷贝（对应原生的 DepthOnly 预渲染，不做 alpha 裁剪）→ 不带 sceneDepth 的 gfx 不透明 → 透明。
+- 后处理链：stage 0 在内置后处理之前执行并关闭内置后处理；stage 1 在内置后处理之后执行，此时内置后处理先画到 SRGB8_ALPHA8 的中间目标（存线性值），链读写它，最后拷到画布。`scene` 输入是画面的 RGBA16F 拷贝；`depth` 没有拷贝时给白贴图。目标新建或所写 pass 被关闭时清成透明黑；history 目标两张交替，读当前、写另一张，画完翻转。pass 里 `pot_LightCount` 为 0、模型矩阵为单位阵。错误文字与 `PotGfx.Post` 相同。
 

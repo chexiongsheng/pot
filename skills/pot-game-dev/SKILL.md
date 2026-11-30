@@ -67,6 +67,15 @@ node <pot>/js/devserver/cli.js open games/<game>   # 让 Runner 打开游戏（�
 
 MCP 方式：`pot mcp --port 7788` 提供同名工具（`pot_status`、`pot_open`、`pot_check`、`pot_logs`、`pot_state`、`pot_input`、`pot_screenshot` 等）。
 
+## 网页发布（不经 Unity）
+
+`pot web <游戏目录> [输出目录]` 先做发布构建，再产出静态站点（`index.html`、`pot-web.js`、`game.js`，缺省在 `<游戏目录>/.pot/web`），任何静态服务器托管即可在浏览器里玩。渲染由 WebGL2 自己实现，`host.platform` 为 `'web'`，`ctx.gfx.backend` 为 `'webgl2'`。只跑发布包，不热重载，开发期仍用 Runner。
+
+- 游戏代码里 `window`、`document`、`fetch`、`localStorage` 等宿主全局对象一律为 `undefined`（屏蔽层），`pot check` 会对自由引用报警告；缓存与 state 存档由宿主走 `localStorage`。
+- Web 宿主没实现的 `Engine` 方法第一次调用时告警一次并返回中性值，不会崩；看浏览器控制台的“Web 宿主不支持 X”。
+- 原生积木（C#）在网页上不可用，自动回退到 TS 实现。
+- 与 Unity 版的已知差异见 `references/pitfalls.md` 的“Web 原生宿主”。
+
 ## 详细参考（按需读取）
 
 - `references/world.md`：高层写法：defineGame、积木与预制件、套件、写实环境、加载进度、规则、World、流程、界面标签、原生积木（C#）与 verify、测试脚本格式。
