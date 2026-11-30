@@ -1,0 +1,924 @@
+/**
+ * Web 宿主的运行时着色器（004 第 20.2 节 web-3，engine.gfx*）：语义照 PotGfx.cs 与 native/pot_gfx 的 GLES3 后端。
+ * - 源码：去掉 #version，换成 #version 300 es 与精度声明（ToEs300）；编译、链接错误加 [vertex]/[fragment]/[link] 前缀，runtime 的 mapErrors 映射回文件名。
+ * - 反射：getActiveUniform 得到 uniform 与采样器；采样器从纹理单元 8 起按出现顺序分配（gl.ts 占 0-7）。
+ * - 值的查找：绑定的 uniform → 共享绑定（后处理链）→ 内置量（pot_*）；都没有写 0，不足补 0。
+ * - 绘制：不透明队列在普通不透明之后，透明队列在普通透明之后（由远到近）；有绑定的对象不走普通路径。
+ * - 顶点属性：0-4 为位置、法线、UV、顶点色、切线；5-15 按顶点着色器的 layout(location) 声明取网格自定义属性或实例缓冲（// pot:instance）。
+ * 纯函数（toGles300、parseInputs、parseFlags、parseInstanceLayout、pickLights）不碰 WebGL，Node 上可测（web-gfx 测试）。
+ */
+import { invert, M4, multiply, srgbToLinear } from './math'
+import { primitiveMesh } from './geometry'
+import { computeTangents } from './mesh'
+import { evalSH } from './render'
+import type { WebObject, WebScene } from './scene'
+import type { ShadowSetup } from './shadow'
+
+/** 采样器起始纹理单元与上限（同原生 kMaxUnits） */
+export const GFX_FIRST_UNIT = 8
+export const GFX_MAX_SAMPLERS = 16
+/** 每个对象最多的附加光（pot_Light*[16]） */
+export const GFX_MAX_LIGHTS = 16
+
+/** Bind 的 flags 位（PotGfx.Bind） */
+export const F_CULL_MASK = 3
+export const F_DEPTH_WRITE = 4
+export const F_BLEND_SHIFT = 3
+export const F_FRONT_CCW = 32
+export const F_REVERSED_Z = 64
+export const F_NO_DEPTH_TEST = 128
+export const F_NO_FRUSTUM_CULL = 256
+export const F_SCENE_DEPTH = 512
+/** 调用方可设的位（其余为帧标志） */
+export const USER_MASK = (3 | 4 | (3 << 3) | 128 | 0xffff0000) >>> 0
+
+const ES300_PREFIX = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\n' +
+  'precision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp samplerCubeShadow;\n#line 1\n'
+
+/** ToEs300：去掉开头的 #version 行（第一个非空白字符起），换成 ES 3.00 头与精度声明 */
+export function toGles300(src: string): string {
+  const m = /^\s*#[ \t]*version\b[^\n]*(\n|$)/.exec(src)
+  return ES300_PREFIX + (m ? src.slice(m[0].length) : src)
+}
+
+export interface GfxInputs {
+  /** location 5-15 → 属性名 */
+  names: (string | undefined)[]
+  /** location 5-15 → 是否为实例属性 */
+  instanced: boolean[]
+}
+
+/** ParseInputs：顶点着色器里 location 5-15 的输入（行尾 // pot:instance 表示按实例步进） */
+export function parseInputs(vs: string): GfxInputs {
+  const names: (string | undefined)[] = new Array(16)
+  const instanced: boolean[] = new Array(16).fill(false)
+  const re = /layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s*in\s+\w+\s+(\w+)\s*;[ \t]*(\/\/\s*pot:instance)?/g
+  for (let m; (m = re.exec(vs));) {
+    const loc = Number(m[1])
+    if (loc < 5 || loc > 15) continue
+    names[loc] = m[2]
+    instanced[loc] = !!m[3]
+  }
+  return { names, instanced }
+}
+
+export interface GfxFlags {
+  /** 0 背面、1 正面、2 不剔除 */
+  cull: number
+  depthWrite: boolean
+  /** 0 无、1 alpha、2 叠加、3 预乘 */
+  blend: number
+  frontCCW: boolean
+  reversedZ: boolean
+  noDepthTest: boolean
+  noFrustumCull: boolean
+  sceneDepth: boolean
+  offsetFactor: number
+  offsetUnits: number
+}
+
+export function parseFlags(flags: number): GfxFlags {
+  const f = flags | 0
+  return {
+    cull: f & F_CULL_MASK,
+    depthWrite: (f & F_DEPTH_WRITE) !== 0,
+    blend: (f >> F_BLEND_SHIFT) & 3,
+    frontCCW: (f & F_FRONT_CCW) !== 0,
+    reversedZ: (f & F_REVERSED_Z) !== 0,
+    noDepthTest: (f & F_NO_DEPTH_TEST) !== 0,
+    noFrustumCull: (f & F_NO_FRUSTUM_CULL) !== 0,
+    sceneDepth: (f & F_SCENE_DEPTH) !== 0,
+    offsetFactor: (f << 8) >> 24,
+    offsetUnits: f >> 24,
+  }
+}
+
+export interface InstanceLayout {
+  items: { name: string; comps: number; offset: number }[]
+  /** 每个实例的 float 数 */
+  floats: number
+}
+
+/** 实例布局 "名:分量;..."（1 到 11 项，分量 1-4）；出错返回错误信息 */
+export function parseInstanceLayout(layout: string): InstanceLayout | string {
+  const parts = layout.split(';').map((s) => s.trim()).filter((s) => s)
+  if (parts.length < 1 || parts.length > 11) return `实例布局应有 1 到 11 项：${layout}`
+  const items: InstanceLayout['items'] = []
+  let floats = 0
+  for (const p of parts) {
+    const m = /^(\w+)\s*:\s*(\d+)$/.exec(p)
+    const comps = m ? Number(m[2]) : 0
+    if (!m || comps < 1 || comps > 4) return `实例布局项无效：${p}`
+    items.push({ name: m[1], comps, offset: floats })
+    floats += comps
+  }
+  return { items, floats }
+}
+
+export interface GfxLight {
+  pos: [number, number, number]
+  range: number
+  /** 线性颜色 × 强度 */
+  color: [number, number, number]
+  /** 聚光为 −forward，点光为 (0,0,1) */
+  spot: [number, number, number]
+  /** 聚光 (1/(cosInner−cosOuter), −cosOuter·inv)，点光 (0,1) */
+  atten: [number, number]
+  lum: number
+}
+
+/** 场景附加光（主光以外的点光与聚光，亮度大于 0） */
+export function frameLights(scene: WebScene): GfxLight[] {
+  const main = scene.mainLight()
+  const out: GfxLight[] = []
+  for (const o of scene.lights()) {
+    const l = o.light
+    if (o === main || !l || (l.type !== 'point' && l.type !== 'spot')) continue
+    const color: [number, number, number] = [srgbToLinear(l.color[0]) * l.intensity, srgbToLinear(l.color[1]) * l.intensity, srgbToLinear(l.color[2]) * l.intensity]
+    const lum = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
+    if (!(lum > 0)) continue
+    const w = scene.worldMatrix(o)
+    let spot: [number, number, number] = [0, 0, 1]
+    let atten: [number, number] = [0, 1]
+    if (l.type === 'spot') {
+      // 世界 forward = 世界矩阵第 3 列
+      const fx = w[8], fy = w[9], fz = w[10]
+      const fl = Math.hypot(fx, fy, fz) || 1
+      const cosOuter = Math.cos((l.spotAngle * Math.PI) / 360)
+      const cosInner = Math.cos((l.spotAngle * 0.8 * Math.PI) / 360)
+      const inv = 1 / Math.max(0.001, cosInner - cosOuter)
+      spot = [-fx / fl, -fy / fl, -fz / fl]
+      atten = [inv, -cosOuter * inv]
+    }
+    out.push({ pos: [w[12], w[13], w[14]], range: Math.max(l.range, 1e-3), color, spot, atten, lum })
+  }
+  return out
+}
+
+/** 影响包围盒的附加光：包围盒到光源的距离平方 d² < range²，按 lum/(d²+1) 取前 max 个，返回下标 */
+export function pickLights(lights: GfxLight[], min: ArrayLike<number>, max: ArrayLike<number>, limit = GFX_MAX_LIGHTS): number[] {
+  const cand: { i: number; s: number }[] = []
+  for (let i = 0; i < lights.length; i++) {
+    const L = lights[i]
+    let d2 = 0
+    for (let k = 0; k < 3; k++) {
+      const p = L.pos[k]
+      const d = p < min[k] ? min[k] - p : p > max[k] ? p - max[k] : 0
+      d2 += d * d
+    }
+    if (d2 >= L.range * L.range) continue
+    cand.push({ i, s: L.lum / (d2 + 1) })
+  }
+  cand.sort((a, b) => b.s - a.s)
+  return cand.slice(0, limit).map((c) => c.i)
+}
+
+/** 局部包围盒经矩阵变换后的世界包围盒 */
+export function worldBounds(m: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>, outMin: number[], outMax: number[]): void {
+  for (let r = 0; r < 3; r++) {
+    let lo = m[12 + r], hi = m[12 + r]
+    for (let c = 0; c < 3; c++) {
+      const a = m[c * 4 + r] * min[c], b = m[c * 4 + r] * max[c]
+      lo += Math.min(a, b)
+      hi += Math.max(a, b)
+    }
+    outMin[r] = lo
+    outMax[r] = hi
+  }
+}
+
+/** 世界包围盒是否与视锥相交（8 个角在裁剪空间里全在某一平面外则剔除） */
+export function boundsVisible(vp: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>): boolean {
+  let out = 0x3f
+  for (let i = 0; i < 8; i++) {
+    const x = i & 1 ? max[0] : min[0], y = i & 2 ? max[1] : min[1], z = i & 4 ? max[2] : min[2]
+    const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12]
+    const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13]
+    const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14]
+    const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15]
+    let o = 0
+    if (cx < -cw) o |= 1
+    if (cx > cw) o |= 2
+    if (cy < -cw) o |= 4
+    if (cy > cw) o |= 8
+    if (cz < -cw) o |= 16
+    if (cz > cw) o |= 32
+    out &= o
+    if (!out) return true
+  }
+  return out === 0
+}
+
+// ---- WebGL 部分 ----
+
+/** uniform 类型 → [分量数, 上传方式]；f 浮点向量、i 整数/布尔、u 无符号、m 矩阵（列×行） */
+const UNIFORM_TYPES: Record<number, [number, string]> = {
+  0x1406: [1, 'f'], 0x8b50: [2, 'f'], 0x8b51: [3, 'f'], 0x8b52: [4, 'f'],
+  0x1404: [1, 'i'], 0x8b53: [2, 'i'], 0x8b54: [3, 'i'], 0x8b55: [4, 'i'],
+  0x8b56: [1, 'i'], 0x8b57: [2, 'i'], 0x8b58: [3, 'i'], 0x8b59: [4, 'i'],
+  0x1405: [1, 'u'], 0x8dc6: [2, 'u'], 0x8dc7: [3, 'u'], 0x8dc8: [4, 'u'],
+  0x8b5a: [4, 'm2'], 0x8b5b: [9, 'm3'], 0x8b5c: [16, 'm4'],
+  0x8b65: [6, 'm2x3'], 0x8b66: [8, 'm2x4'], 0x8b67: [6, 'm3x2'], 0x8b68: [12, 'm3x4'], 0x8b69: [8, 'm4x2'], 0x8b6a: [12, 'm4x3'],
+}
+
+/** 采样器类型 → 贴图目标名 */
+const SAMPLER_TARGETS: Record<number, 'TEXTURE_2D' | 'TEXTURE_CUBE_MAP' | 'TEXTURE_3D' | 'TEXTURE_2D_ARRAY'> = {
+  0x8b5e: 'TEXTURE_2D', 0x8b62: 'TEXTURE_2D', 0x8dca: 'TEXTURE_2D', 0x8dd2: 'TEXTURE_2D',
+  0x8b60: 'TEXTURE_CUBE_MAP', 0x8dc5: 'TEXTURE_CUBE_MAP', 0x8dcc: 'TEXTURE_CUBE_MAP', 0x8dd4: 'TEXTURE_CUBE_MAP',
+  0x8b5f: 'TEXTURE_3D', 0x8dcb: 'TEXTURE_3D', 0x8dd3: 'TEXTURE_3D',
+  0x8dc1: 'TEXTURE_2D_ARRAY', 0x8dc4: 'TEXTURE_2D_ARRAY', 0x8dcf: 'TEXTURE_2D_ARRAY', 0x8dd7: 'TEXTURE_2D_ARRAY',
+}
+
+interface UniformInfo {
+  name: string
+  loc: WebGLUniformLocation
+  comps: number
+  kind: string
+  size: number
+}
+
+interface SamplerInfo {
+  name: string
+  target: number
+  unit: number
+}
+
+interface GfxProgram {
+  program: WebGLProgram
+  vs: string
+  fs: string
+  inputs: GfxInputs
+  uniforms: UniformInfo[]
+  samplers: SamplerInfo[]
+  /** 重建 VAO 用 */
+  serial: number
+}
+
+export interface GfxBinding {
+  program: string
+  flags: number
+  queue: number
+  shadows: boolean
+  uniforms: Map<string, Float32Array>
+  textures: Map<string, number>
+  inst: { count: number; layout: InstanceLayout; buffer: WebGLBuffer; serial: number } | null
+  vao: { key: string; vao: WebGLVertexArrayObject; constants: number[] } | null
+}
+
+interface GfxMesh {
+  version: number
+  count: number
+  min: [number, number, number]
+  max: [number, number, number]
+  /** 0-4 内置通道、自定义属性按 UV 通道号（8 + ch） */
+  buffers: Map<number, { buf: WebGLBuffer; size: number; name?: string }>
+  index: WebGLBuffer
+  serial: number
+}
+
+/** 本帧全局量（gl.ts 的 frame） */
+export interface GfxGlobals {
+  fogColor: ArrayLike<number>
+  fogDensity: number
+  fogHeight: number
+  fogBase: number
+  fogSun: number
+  sunDir: ArrayLike<number>
+  sunColor: ArrayLike<number>
+  time: number
+}
+
+/** 一个相机 pass 的输入（gl.ts 在 drawWorld 里给出） */
+export interface GfxPass {
+  view: M4
+  proj: M4
+  viewProj: M4
+  camPos: ArrayLike<number>
+  /** 相机像素尺寸（pot_ScreenSize） */
+  screenW: number
+  screenH: number
+  /** 实际渲染尺寸（含 renderScale，pot_Resolution） */
+  resW: number
+  resH: number
+  fov: number
+  aspect: number
+  near: number
+  far: number
+  /** 剔除的层掩码 */
+  exclude: number
+  /** 正在画平面反射（此时不采样 planarTex） */
+  reflecting: boolean
+  planarTex: WebGLTexture | null
+  planarVP: M4 | null
+  planarHeight: number
+  shadow: ShadowSetup | null
+  shadowTex: WebGLTexture | null
+  envCube: WebGLTexture | null
+  sh: Float32Array | null
+  globals: GfxGlobals
+  /** 透明队列可采样的场景深度拷贝 */
+  sceneDepth: WebGLTexture | null
+}
+
+/** gl.ts 提供的资源 */
+export interface GfxContext {
+  /** 场景贴图 id → GPU 贴图（不存在为 null） */
+  texture(scene: WebScene, id: number): WebGLTexture | null
+  white: WebGLTexture
+  black: WebGLTexture
+}
+
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+const DEFAULT_ATTRIBS = [[0, 0, 0, 1], [0, 1, 0, 0], [0, 0, 0, 0], [1, 1, 1, 1], [1, 0, 0, 1]]
+
+function lin3(c: ArrayLike<number>): [number, number, number] {
+  return [srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])]
+}
+
+export class WebGfx {
+  readonly gl: WebGL2RenderingContext
+  private ctx: GfxContext
+  private programs = new Map<string, GfxProgram>()
+  readonly binds = new Map<number, GfxBinding>()
+  private meshes = new Map<string, GfxMesh | null>()
+  private builtins = new Map<string, Float32Array>()
+  private serial = 0
+  private lastTime = -1
+  private dt = 0
+  private frameCount = 0
+  /** 绘制用的场景（宿主 attach） */
+  scene: WebScene | null = null
+
+  constructor(gl: WebGL2RenderingContext, ctx: GfxContext) {
+    this.gl = gl
+    this.ctx = ctx
+  }
+
+  attach(scene: WebScene): void {
+    this.scene = scene
+  }
+
+  /** 每帧开头：Time.deltaTime 与 frameCount */
+  beginFrame(time: number): void {
+    this.dt = this.lastTime < 0 ? 0 : Math.max(0, time - this.lastTime)
+    this.lastTime = time
+    this.frameCount++
+  }
+
+  // ---- 程序 ----
+
+  program(name: string, vs: string, fs: string): string {
+    const old = this.programs.get(name)
+    if (old && old.vs === vs && old.fs === fs) return ''
+    const gl = this.gl
+    const compile = (type: number, src: string, tag: string): WebGLShader | string => {
+      const s = gl.createShader(type)!
+      gl.shaderSource(s, toGles300(src))
+      gl.compileShader(s)
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        const log = (gl.getShaderInfoLog(s) || '编译失败').trim()
+        gl.deleteShader(s)
+        return log.split('\n').map((l) => `[${tag}] ${l}`).join('\n')
+      }
+      return s
+    }
+    const v = compile(gl.VERTEX_SHADER, vs, 'vertex')
+    const f = compile(gl.FRAGMENT_SHADER, fs, 'fragment')
+    if (typeof v === 'string' || typeof f === 'string') {
+      if (typeof v !== 'string') gl.deleteShader(v)
+      if (typeof f !== 'string') gl.deleteShader(f)
+      return [v, f].filter((x) => typeof x === 'string').join('\n')
+    }
+    const p = gl.createProgram()!
+    gl.attachShader(p, v)
+    gl.attachShader(p, f)
+    gl.linkProgram(p)
+    gl.deleteShader(v)
+    gl.deleteShader(f)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const log = (gl.getProgramInfoLog(p) || '链接失败').trim()
+      gl.deleteProgram(p)
+      return log.split('\n').map((l) => `[link] ${l}`).join('\n')
+    }
+    const uniforms: UniformInfo[] = []
+    const samplers: SamplerInfo[] = []
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) as number
+    gl.useProgram(p)
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(p, i)
+      if (!info || !info.name) continue
+      const loc = gl.getUniformLocation(p, info.name)
+      if (!loc) continue
+      const uname = info.name.endsWith('[0]') ? info.name.slice(0, -3) : info.name
+      if (uname.includes('.') || uname.includes('[')) continue
+      const target = SAMPLER_TARGETS[info.type]
+      if (target) {
+        if (samplers.length >= GFX_MAX_SAMPLERS) continue
+        const unit = GFX_FIRST_UNIT + samplers.length
+        samplers.push({ name: uname, target: gl[target], unit })
+        gl.uniform1i(loc, unit)
+        continue
+      }
+      const t = UNIFORM_TYPES[info.type]
+      if (t) uniforms.push({ name: uname, loc, comps: t[0], kind: t[1], size: info.size })
+    }
+    if (old) gl.deleteProgram(old.program)
+    this.programs.set(name, { program: p, vs, fs, inputs: parseInputs(vs), uniforms, samplers, serial: ++this.serial })
+    return ''
+  }
+
+  destroyProgram(name: string): void {
+    const p = this.programs.get(name)
+    if (!p) return
+    this.gl.deleteProgram(p.program)
+    this.programs.delete(name)
+  }
+
+  // ---- 绑定 ----
+
+  /** 对象绑定或烘焙用的临时绑定 */
+  find(id: number): GfxBinding | undefined {
+    return this.binds.get(id)
+  }
+
+  bind(id: number, program: string, flags: number, queue: number, shadows: number): void {
+    const old = this.binds.get(id)
+    if (!program) {
+      if (old) this.release(id, old)
+      return
+    }
+    if (old) {
+      old.program = program
+      old.flags = flags >>> 0
+      old.queue = queue
+      old.shadows = shadows !== 0
+      return
+    }
+    this.binds.set(id, {
+      program, flags: flags >>> 0, queue, shadows: shadows !== 0,
+      uniforms: new Map(), textures: new Map(), inst: null, vao: null,
+    })
+  }
+
+  uniform(id: number, name: string, _n: number, x: number, y: number, z: number, w: number): void {
+    const b = this.find(id)
+    if (b) b.uniforms.set(name, new Float32Array([x, y, z, w]))
+  }
+
+  uniformArray(id: number, name: string, data: ArrayBuffer | ArrayBufferView): void {
+    const b = this.find(id)
+    if (!b) return
+    const f = ArrayBuffer.isView(data)
+      ? new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + (data.byteLength & ~3)) as ArrayBuffer)
+      : new Float32Array(data.slice(0, data.byteLength & ~3))
+    b.uniforms.set(name, f)
+  }
+
+  texture(id: number, name: string, tex: number): void {
+    const b = this.find(id)
+    if (!b) return
+    if (tex) b.textures.set(name, tex)
+    else b.textures.delete(name)
+  }
+
+  instances(id: number, count: number, layout: string, data: ArrayBuffer | ArrayBufferView): string {
+    const b = this.binds.get(id)
+    if (!b) return '实体没有绑定运行时着色器，先调用 shader()'
+    const gl = this.gl
+    if (count <= 0) {
+      if (b.inst) {
+        gl.deleteBuffer(b.inst.buffer)
+        b.inst = null
+      }
+      return ''
+    }
+    const parsed = parseInstanceLayout(layout)
+    if (typeof parsed === 'string') return parsed
+    const need = parsed.floats * count
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)
+    if (bytes.byteLength < need * 4) return `实例数据长度不足：需要 ${need} 个 float`
+    const buffer = b.inst?.buffer ?? gl.createBuffer()!
+    gl.bindVertexArray(null)
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+    gl.bufferData(gl.ARRAY_BUFFER, bytes.subarray(0, need * 4), gl.DYNAMIC_DRAW)
+    gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    const sameLayout = b.inst && b.inst.layout.items.map((i) => `${i.name}:${i.comps}`).join(';') === parsed.items.map((i) => `${i.name}:${i.comps}`).join(';')
+    b.inst = { count, layout: parsed, buffer, serial: sameLayout ? b.inst!.serial : ++this.serial }
+    return ''
+  }
+
+  /** 有绑定的对象不走普通绘制 */
+  bound(id: number): boolean {
+    return this.binds.has(id)
+  }
+
+  /** 有绑定的对象是否投射阴影（shadows 为真且没有实例） */
+  casts(id: number): boolean {
+    const b = this.binds.get(id)
+    return !!b && b.shadows && !b.inst
+  }
+
+  private release(id: number, b: GfxBinding): void {
+    const gl = this.gl
+    if (b.inst) gl.deleteBuffer(b.inst.buffer)
+    if (b.vao) gl.deleteVertexArray(b.vao.vao)
+    this.binds.delete(id)
+  }
+
+  // ---- 网格 ----
+
+  private mesh(scene: WebScene, shape: string): GfxMesh | null {
+    if (shape.startsWith('mesh:')) {
+      const data = scene.meshes.get(shape.slice(5))
+      let g = this.meshes.get(shape) ?? null
+      if (g && (!data || g.version !== data.version)) {
+        this.freeMesh(g)
+        this.meshes.delete(shape)
+        g = null
+      }
+      if (!data || data.vertexCount === 0 || data.indices.length === 0) return null
+      if (!g) {
+        const chans: [number, Float32Array | null, number, string?][] = [
+          [0, data.positions, 3], [1, data.normals, 3], [2, data.uvs, 2], [3, data.colors, 4], [4, data.tangents, 4],
+        ]
+        for (const [ch, a] of data.attributes) chans.push([8 + ch, a.data, a.size, a.name])
+        g = this.uploadMesh(chans, data.indices, data.min, data.max, data.version)
+        this.meshes.set(shape, g)
+      }
+      return g
+    }
+    if (this.meshes.has(shape)) return this.meshes.get(shape)!
+    const data = primitiveMesh(shape)
+    let g: GfxMesh | null = null
+    if (data) {
+      const vc = data.positions.length / 3
+      const min: [number, number, number] = [Infinity, Infinity, Infinity]
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+      for (let i = 0; i < vc; i++)
+        for (let k = 0; k < 3; k++) {
+          const v = data.positions[i * 3 + k]
+          if (v < min[k]) min[k] = v
+          if (v > max[k]) max[k] = v
+        }
+      const tangents = data.uvs ? computeTangents(data.positions, data.normals, data.uvs, data.indices, vc) : null
+      g = this.uploadMesh([[0, data.positions, 3], [1, data.normals, 3], [2, data.uvs, 2], [4, tangents, 4]], data.indices, min, max, 0)
+    }
+    this.meshes.set(shape, g)
+    return g
+  }
+
+  private uploadMesh(chans: [number, Float32Array | null, number, string?][], indices: Uint32Array, min: ArrayLike<number>, max: ArrayLike<number>, version: number): GfxMesh {
+    const gl = this.gl
+    gl.bindVertexArray(null)
+    const buffers: GfxMesh['buffers'] = new Map()
+    for (const [ch, arr, size, name] of chans) {
+      if (!arr) continue
+      const buf = gl.createBuffer()!
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW)
+      buffers.set(ch, { buf, size, name })
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    const index = gl.createBuffer()!
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index)
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null)
+    return {
+      version, count: indices.length, buffers, index, serial: ++this.serial,
+      min: [min[0], min[1], min[2]], max: [max[0], max[1], max[2]],
+    }
+  }
+
+  private freeMesh(m: GfxMesh): void {
+    for (const b of m.buffers.values()) this.gl.deleteBuffer(b.buf)
+    this.gl.deleteBuffer(m.index)
+  }
+
+  /** 绑定的 VAO（网格、程序或实例布局变化时重建）；constants 为没有数据、需要设常量的 location */
+  private vao(b: GfxBinding, p: GfxProgram, m: GfxMesh): { vao: WebGLVertexArrayObject; constants: number[] } {
+    const key = `${m.serial}|${p.serial}|${b.inst ? b.inst.serial : 0}`
+    if (b.vao && b.vao.key === key) return b.vao
+    const gl = this.gl
+    if (b.vao) gl.deleteVertexArray(b.vao.vao)
+    const vao = gl.createVertexArray()!
+    const constants: number[] = []
+    gl.bindVertexArray(vao)
+    const attach = (loc: number, buf: WebGLBuffer, size: number, stride: number, offset: number, divisor: number) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      gl.enableVertexAttribArray(loc)
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset)
+      gl.vertexAttribDivisor(loc, divisor)
+    }
+    for (let loc = 0; loc < 16; loc++) {
+      if (loc < 5) {
+        const e = m.buffers.get(loc)
+        if (e) attach(loc, e.buf, e.size, 0, 0, 0)
+        else constants.push(loc)
+        continue
+      }
+      const name = p.inputs.names[loc]
+      if (!name) continue
+      if (p.inputs.instanced[loc]) {
+        const item = b.inst?.layout.items.find((i) => i.name === name)
+        if (b.inst && item) attach(loc, b.inst.buffer, item.comps, b.inst.layout.floats * 4, item.offset * 4, 1)
+        else constants.push(loc)
+        continue
+      }
+      let e: { buf: WebGLBuffer; size: number } | undefined
+      for (const [ch, v] of m.buffers) if (ch >= 8 && v.name === name) e = v
+      if (e) attach(loc, e.buf, e.size, 0, 0, 0)
+      else constants.push(loc)
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.index)
+    gl.bindVertexArray(null)
+    gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    b.vao = { key, vao, constants }
+    return b.vao
+  }
+
+  // ---- 内置量 ----
+
+  private set(name: string, v: ArrayLike<number>): void {
+    let a = this.builtins.get(name)
+    if (!a || a.length !== v.length) this.builtins.set(name, (a = new Float32Array(v.length)))
+    a.set(v)
+  }
+
+  private vec(name: string, x: number, y: number, z: number, w: number): void {
+    this.set(name, [x, y, z, w])
+  }
+
+  /** FrameBuiltins：相机、时间、太阳、环境光、雾、反射、阴影 */
+  frameBuiltins(scene: WebScene, p: GfxPass): void {
+    this.set('pot_View', p.view)
+    this.set('pot_Proj', p.proj)
+    this.set('pot_ViewProj', p.viewProj)
+    this.vec('pot_CameraPos', p.camPos[0], p.camPos[1], p.camPos[2], 1)
+    const g = p.globals
+    this.vec('pot_Time', g.time, this.dt, this.frameCount, g.time)
+    const sw = Math.max(1, p.screenW), sh = Math.max(1, p.screenH)
+    this.vec('pot_ScreenSize', sw, sh, 1 / sw, 1 / sh)
+    this.vec('pot_SunDir', g.sunDir[0], g.sunDir[1], g.sunDir[2], 0)
+    this.vec('pot_SunColor', g.sunColor[0], g.sunColor[1], g.sunColor[2], 0)
+    const a = scene.env.ambient
+    let sky: ArrayLike<number>, eq: ArrayLike<number>, gr: ArrayLike<number>
+    if (a.mode === 'sky' && p.sh) {
+      sky = evalSH(p.sh, 0, 1, 0)
+      eq = evalSH(p.sh, 0, 0, 1)
+      gr = evalSH(p.sh, 0, -1, 0)
+    } else if (a.mode === 'trilight') {
+      sky = lin3(a.sky)
+      eq = lin3(a.equator)
+      gr = lin3(a.ground)
+    } else sky = eq = gr = lin3(a.color)
+    this.vec('pot_AmbientSky', sky[0], sky[1], sky[2], 1)
+    this.vec('pot_AmbientEquator', eq[0], eq[1], eq[2], 1)
+    this.vec('pot_AmbientGround', gr[0], gr[1], gr[2], 1)
+    this.vec('pot_Fog', g.fogColor[0], g.fogColor[1], g.fogColor[2], g.fogDensity)
+    this.vec('pot_FogParams', g.fogHeight, g.fogBase, g.fogSun, 0)
+    this.vec('pot_Env', a.reflection, p.envCube ? 1 : 0, 0, 0)
+    const planarOn = !p.reflecting && !!p.planarTex
+    this.vec('pot_Planar', planarOn ? 1 : 0, p.planarHeight, 0, 0)
+    this.set('pot_PlanarVP', planarOn && p.planarVP ? p.planarVP : IDENTITY)
+    this.set('pot_ScreenVP', p.viewProj)
+    this.set('pot_ScreenInvVP', invert(p.viewProj))
+    this.vec('pot_DepthParams', p.near, p.far, 0, 0)
+    const fov = (p.fov * Math.PI) / 180
+    this.vec('pot_Camera', fov, p.aspect, Math.tan(fov * 0.5), 0)
+    const rw = Math.max(1, p.resW), rh = Math.max(1, p.resH)
+    this.vec('pot_Resolution', rw, rh, 1 / rw, 1 / rh)
+    const s = p.shadow
+    if (s && p.shadowTex) {
+      this.set('pot_ShadowMatrix', s.matrices)
+      this.set('pot_ShadowSpheres', s.spheres)
+      this.vec('pot_ShadowParams', 1, s.count, s.distance, 0)
+    } else {
+      this.set('pot_ShadowMatrix', new Float32Array(64))
+      this.set('pot_ShadowSpheres', new Float32Array(16))
+      this.vec('pot_ShadowParams', 0, 0, 0, 0)
+    }
+  }
+
+  /** ObjectBuiltins：模型矩阵、逆矩阵与法线矩阵（(M⁻¹)ᵀ 左上 3×3，列主序） */
+  private objectBuiltins(model: ArrayLike<number>): void {
+    const inv = invert(model)
+    this.set('pot_Model', model)
+    this.set('pot_ModelInv', inv)
+    const n = new Float32Array(9)
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) n[c * 3 + r] = inv[r * 4 + c]
+    this.set('pot_NormalMatrix', n)
+  }
+
+  private objectLights(lights: GfxLight[], min: number[], max: number[]): void {
+    const pick = pickLights(lights, min, max)
+    const pos = new Float32Array(64), col = new Float32Array(64), spot = new Float32Array(64), att = new Float32Array(64)
+    pick.forEach((li, k) => {
+      const L = lights[li]
+      pos.set([L.pos[0], L.pos[1], L.pos[2], 1 / (L.range * L.range)], k * 4)
+      col.set([L.color[0], L.color[1], L.color[2], 0], k * 4)
+      spot.set([L.spot[0], L.spot[1], L.spot[2], 0], k * 4)
+      att.set([L.atten[0], L.atten[1], 0, 0], k * 4)
+    })
+    this.set('pot_LightPos', pos)
+    this.set('pot_LightColor', col)
+    this.set('pot_LightSpot', spot)
+    this.set('pot_LightAtten', att)
+    this.vec('pot_LightCount', pick.length, 0, 0, 0)
+  }
+
+  // ---- 绘制 ----
+
+  /** 上传程序的 uniform：绑定 → 共享 → 内置，没有写 0，不足补 0 */
+  private uploadUniforms(p: GfxProgram, b: GfxBinding, shared: GfxBinding | null): void {
+    const gl = this.gl
+    for (const u of p.uniforms) {
+      const src = b.uniforms.get(u.name) ?? shared?.uniforms.get(u.name) ?? this.builtins.get(u.name)
+      const need = u.comps * u.size
+      let d: Float32Array
+      if (src && src.length >= need) d = src.length === need ? src : src.subarray(0, need)
+      else {
+        d = new Float32Array(need)
+        if (src) d.set(src)
+      }
+      switch (u.kind) {
+        case 'f':
+          if (u.comps === 1) gl.uniform1fv(u.loc, d)
+          else if (u.comps === 2) gl.uniform2fv(u.loc, d)
+          else if (u.comps === 3) gl.uniform3fv(u.loc, d)
+          else gl.uniform4fv(u.loc, d)
+          break
+        case 'i': {
+          const iv = Int32Array.from(d, (x) => Math.trunc(x))
+          if (u.comps === 1) gl.uniform1iv(u.loc, iv)
+          else if (u.comps === 2) gl.uniform2iv(u.loc, iv)
+          else if (u.comps === 3) gl.uniform3iv(u.loc, iv)
+          else gl.uniform4iv(u.loc, iv)
+          break
+        }
+        case 'u': {
+          const uv = Uint32Array.from(d, (x) => Math.max(0, Math.trunc(x)))
+          if (u.comps === 1) gl.uniform1uiv(u.loc, uv)
+          else if (u.comps === 2) gl.uniform2uiv(u.loc, uv)
+          else if (u.comps === 3) gl.uniform3uiv(u.loc, uv)
+          else gl.uniform4uiv(u.loc, uv)
+          break
+        }
+        case 'm2': gl.uniformMatrix2fv(u.loc, false, d); break
+        case 'm3': gl.uniformMatrix3fv(u.loc, false, d); break
+        case 'm4': gl.uniformMatrix4fv(u.loc, false, d); break
+        case 'm2x3': gl.uniformMatrix2x3fv(u.loc, false, d); break
+        case 'm2x4': gl.uniformMatrix2x4fv(u.loc, false, d); break
+        case 'm3x2': gl.uniformMatrix3x2fv(u.loc, false, d); break
+        case 'm3x4': gl.uniformMatrix3x4fv(u.loc, false, d); break
+        case 'm4x2': gl.uniformMatrix4x2fv(u.loc, false, d); break
+        case 'm4x3': gl.uniformMatrix4x3fv(u.loc, false, d); break
+      }
+    }
+  }
+
+  /** 绑定采样器：特殊贴图（环境、阴影、平面反射、场景深度）→ inputs → 绑定 → 共享；找不到绑 null */
+  private bindSamplers(scene: WebScene, p: GfxProgram, b: GfxBinding, pass: GfxPass | null, queue: number, shared: GfxBinding | null, inputs: Map<string, WebGLTexture> | null): void {
+    const gl = this.gl
+    const ctx = this.ctx
+    for (const s of p.samplers) {
+      let tex: WebGLTexture | null = null
+      if (s.name === 'pot_EnvMap') tex = pass?.envCube ?? null
+      else if (s.name === 'pot_ShadowMap') tex = pass?.shadow && pass.shadowTex ? pass.shadowTex : ctx.white
+      else if (s.name === 'pot_PlanarMap') tex = pass && !pass.reflecting && pass.planarTex ? pass.planarTex : ctx.black
+      else if (s.name === 'pot_SceneDepth') tex = queue === 1 && pass?.sceneDepth ? pass.sceneDepth : ctx.white
+      else {
+        const hit = inputs?.get(s.name)
+        if (hit) tex = hit
+        else {
+          const id = b.textures.get(s.name) ?? shared?.textures.get(s.name)
+          if (id) tex = ctx.texture(scene, id)
+        }
+      }
+      gl.activeTexture(gl.TEXTURE0 + s.unit)
+      gl.bindTexture(s.target, tex)
+    }
+  }
+
+  /** ApplyState（backend_gles3.cpp） */
+  private applyState(flags: number): void {
+    const gl = this.gl
+    const f = parseFlags(flags)
+    if (f.cull === 2) gl.disable(gl.CULL_FACE)
+    else {
+      gl.enable(gl.CULL_FACE)
+      gl.cullFace(f.cull === 0 ? gl.BACK : gl.FRONT)
+    }
+    gl.frontFace(f.frontCCW ? gl.CCW : gl.CW)
+    if (f.noDepthTest) gl.disable(gl.DEPTH_TEST)
+    else {
+      gl.enable(gl.DEPTH_TEST)
+      gl.depthFunc(f.reversedZ ? gl.GEQUAL : gl.LEQUAL)
+    }
+    gl.depthMask(f.depthWrite)
+    if (f.offsetFactor || f.offsetUnits) {
+      gl.enable(gl.POLYGON_OFFSET_FILL)
+      const sign = f.reversedZ ? -1 : 1
+      gl.polygonOffset(sign * f.offsetFactor, sign * f.offsetUnits)
+    } else gl.disable(gl.POLYGON_OFFSET_FILL)
+    if (f.blend === 0) gl.disable(gl.BLEND)
+    else {
+      gl.enable(gl.BLEND)
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD)
+      const src = f.blend === 3 ? gl.ONE : gl.SRC_ALPHA
+      const dst = f.blend === 2 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA
+      gl.blendFuncSeparate(src, dst, gl.ONE, dst)
+    }
+  }
+
+  /** 画一个网格（对象绘制、烘焙与后处理共用）；返回是否画了 */
+  drawMesh(scene: WebScene, b: GfxBinding, p: GfxProgram, m: GfxMesh, flags: number, pass: GfxPass | null, queue: number, shared: GfxBinding | null = null, inputs: Map<string, WebGLTexture> | null = null): void {
+    const gl = this.gl
+    gl.useProgram(p.program)
+    this.uploadUniforms(p, b, shared)
+    this.bindSamplers(scene, p, b, pass, queue, shared, inputs)
+    const v = this.vao(b, p, m)
+    gl.bindVertexArray(v.vao)
+    for (const loc of v.constants) {
+      const d = loc < 5 ? DEFAULT_ATTRIBS[loc] : DEFAULT_ATTRIBS[2]
+      gl.vertexAttrib4f(loc, d[0], d[1], d[2], d[3])
+    }
+    this.applyState(flags)
+    if (b.inst && b.inst.count > 0) gl.drawElementsInstanced(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0, b.inst.count)
+    else gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
+  }
+
+  /**
+   * 画一个队列（0 不透明、1 透明）：过滤、视锥剔除、透明由远到近排序，逐对象设内置量与附加光。
+   * 调用前帧缓冲与视口已设好；画完调用 restore() 恢复 gl.ts 依赖的状态。返回画了几个。
+   */
+  draw(scene: WebScene, queue: number, pass: GfxPass): number {
+    if (!this.binds.size) return 0
+    const list: { b: GfxBinding; p: GfxProgram; m: GfxMesh; model: ArrayLike<number>; min: number[]; max: number[]; d: number }[] = []
+    for (const [id, b] of [...this.binds]) {
+      if (id < 0 || b.queue !== queue) continue
+      const o: WebObject | undefined = scene.get(id)
+      if (!o) {
+        this.release(id, b)
+        continue
+      }
+      const p = this.programs.get(b.program)
+      if (!p || !scene.activeInHierarchy(o)) continue
+      if (pass.exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) continue
+      if (!o.visible || o.shape === 'empty' || o.shape === 'camera' || o.shape.startsWith('skin:')) continue
+      const m = this.mesh(scene, o.shape)
+      if (!m) continue
+      const model = scene.worldMatrix(o)
+      const min = [0, 0, 0], max = [0, 0, 0]
+      worldBounds(model, m.min, m.max, min, max)
+      if (!(b.flags & F_NO_FRUSTUM_CULL) && !b.inst && !boundsVisible(pass.viewProj, min, max)) continue
+      const dx = model[12] - pass.camPos[0], dy = model[13] - pass.camPos[1], dz = model[14] - pass.camPos[2]
+      list.push({ b, p, m, model, min, max, d: dx * dx + dy * dy + dz * dz })
+    }
+    if (!list.length) return 0
+    if (queue === 1) list.sort((a, b) => b.d - a.d)
+    this.frameBuiltins(scene, pass)
+    const lights = frameLights(scene)
+    for (const e of list) {
+      this.objectBuiltins(e.model)
+      this.objectLights(lights, e.min, e.max)
+      this.drawMesh(scene, e.b, e.p, e.m, e.b.flags & USER_MASK, pass, queue)
+    }
+    this.restore()
+    return list.length
+  }
+
+  /** 恢复 gl.ts 依赖的全局状态：顶点属性常量（12 为整数）、多边形偏移、深度测试、混合函数、单元 0 */
+  restore(): void {
+    const gl = this.gl
+    gl.bindVertexArray(null)
+    for (let loc = 5; loc < 16; loc++) if (loc !== 12 && loc !== 13) gl.vertexAttrib4f(loc, 0, 0, 0, 0)
+    gl.vertexAttrib4f(0, 0, 0, 0, 1)
+    gl.vertexAttrib4f(1, 0, 1, 0, 0)
+    gl.vertexAttrib2f(2, 0, 0)
+    gl.vertexAttrib4f(3, 1, 1, 1, 1)
+    gl.vertexAttrib4f(4, 1, 0, 0, 1)
+    gl.vertexAttribI4ui(12, 0, 0, 0, 0)
+    gl.vertexAttrib4f(13, 1, 0, 0, 0)
+    gl.disable(gl.POLYGON_OFFSET_FILL)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LEQUAL)
+    gl.blendEquation(gl.FUNC_ADD)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.frontFace(gl.CW)
+    gl.activeTexture(gl.TEXTURE0)
+  }
+
+  /** 场景清空（scene.clear）时：释放所有绑定 */
+  clear(): void {
+    for (const [id, b] of [...this.binds]) this.release(id, b)
+  }
+
+  dispose(): void {
+    this.clear()
+    const gl = this.gl
+    for (const p of this.programs.values()) gl.deleteProgram(p.program)
+    this.programs.clear()
+    for (const m of this.meshes.values()) if (m) this.freeMesh(m)
+    this.meshes.clear()
+  }
+}

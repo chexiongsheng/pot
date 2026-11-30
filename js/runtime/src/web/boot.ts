@@ -155,6 +155,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     storage,
     loading: (progress, text) => showMessage(`${text || '加载中'} ${Math.round((progress || 0) * 100)}%`),
     now: () => performance.now(),
+    gfx: renderer.gfx,
   })
 
   // ---- 事件 ----

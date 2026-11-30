@@ -9,6 +9,7 @@ import { WebInput } from './input'
 import { WebParticles } from './particles'
 import { WebPhysics } from './physics'
 import { CAMERA_ID, WebScene } from './scene'
+import type { WebGfx } from './gfx'
 import { Text2DLike, WebText } from './text'
 import { WebUI } from './ui'
 
@@ -42,6 +43,8 @@ export interface WebHostOptions {
   log?: (level: LogLevel, text: string) => void
   loading?: (progress: number, text: string) => void
   now?: () => number
+  /** 运行时着色器（boot.ts 传 WebRenderer.gfx）；缺省时 gfxBackend 为空串 */
+  gfx?: WebGfx | null
 }
 
 export interface WebHost extends Host {
@@ -90,6 +93,8 @@ export function createWebHost(options: WebHostOptions): WebHost {
   const audio = options.audio ?? new WebAudio(null)
   audio.warn = (text) => log('warn', text)
   const text = new WebText(scene.textures, options.text2d ?? null)
+  const gfx = options.gfx ?? null
+  gfx?.attach(scene)
   const impl: Partial<Engine> = {
     spawn: (shape, name, parent) => scene.spawn(shape, name, parent),
     destroy: (id) => scene.destroy(id),
@@ -125,8 +130,17 @@ export function createWebHost(options: WebHostOptions): WebHost {
     textInput: () => input.textInput(),
     uiSubmit: (list) => ui.submit(list),
     uiMeasure: (text, size, flags) => ui.measure(text, size, flags),
-    gfxBackend: () => '',
-    gfxUnsupported: () => 'Web 宿主暂不支持运行时着色器（004 第 20.2 节 web-3）',
+    gfxBackend: () => (gfx ? 'webgl2' : ''),
+    gfxUnsupported: () => (gfx ? '' : '没有 WebGL2 渲染器，运行时着色器不可用'),
+    ...(gfx ? {
+      gfxProgram: (name: string, vs: string, fs: string) => gfx.program(name, vs, fs),
+      gfxDestroyProgram: (name: string) => gfx.destroyProgram(name),
+      gfxBind: (id: number, program: string, flags: number, queue: number, shadows: number) => gfx.bind(id, program, flags, queue, shadows),
+      gfxUniform: (id: number, name: string, n: number, x: number, y: number, z: number, w: number) => gfx.uniform(id, name, n, x, y, z, w),
+      gfxUniformArray: (id: number, name: string, data: ArrayBuffer) => gfx.uniformArray(id, name, data),
+      gfxTexture: (id: number, name: string, tex: number) => gfx.texture(id, name, tex),
+      gfxInstances: (id: number, count: number, layout: string, data: ArrayBuffer) => gfx.instances(id, count, layout, data),
+    } : {}),
     mesh: (name, positions, normals, uvs, colors, indices, key) => scene.meshes.register(name, positions, normals, uvs, colors, indices, key),
     meshCached: (name, key) => scene.meshes.cached(name, key),
     meshTangents: (name, tangents) => scene.meshes.tangents(name, tangents),

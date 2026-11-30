@@ -15,6 +15,7 @@ import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
 import { WebRain } from './rain'
 import { computeShadows, shadowFade, ShadowSetup } from './shadow'
+import { GfxPass, WebGfx } from './gfx'
 
 const MAX_LIGHTS = 8
 /** 材质贴图单元：0 _MainTex、1 _BumpMap、2 _MaskMap */
@@ -757,6 +758,16 @@ export class WebRenderer {
   lastViewProj: M4 = new Float32Array(16)
   lastWidth = 1
   lastHeight = 1
+  /** 运行时着色器（engine.gfx*，宿主经 WebHostOptions.gfx 接入） */
+  readonly gfx: WebGfx
+  private black: WebGLTexture
+  /** 正在画平面反射（gfx 的 pot_Planar 与 pot_PlanarMap 据此关闭） */
+  private reflecting = false
+  /** 倒影相机的视投影（斜裁剪后），pot_PlanarVP */
+  private planarVP: M4 = new Float32Array(16)
+  /** 当前 pass 的相机像素尺寸（pot_ScreenSize） */
+  private screenW = 1
+  private screenH = 1
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
@@ -801,6 +812,15 @@ export class WebRenderer {
     gl.uniform1i(this.loc.uPlanarTex, UNIT_PLANAR)
     gl.uniform1i(this.loc.uShadowMap, UNIT_SHADOW)
     this.white = this.solid(255, 255, 255, 255)
+    this.black = this.solid(0, 0, 0, 255)
+    this.gfx = new WebGfx(gl, {
+      texture: (scene, id) => {
+        const t = scene.textures.get(id)
+        return t ? this.gpuTexture(t) : null
+      },
+      white: this.white,
+      black: this.black,
+    })
     this.flatBump = this.solid(128, 128, 255, 255)
     this.anisoExt = gl.getExtension('EXT_texture_filter_anisotropic')
     if (this.anisoExt) this.maxAniso = gl.getParameter(this.anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1
@@ -1052,6 +1072,7 @@ export class WebRenderer {
     width = Math.max(1, width | 0)
     height = Math.max(1, height | 0)
     this.updateFrame(scene, time)
+    this.gfx.beginFrame(time)
     this.captureEnvironment(scene)
     const camWorld = scene.worldMatrix(scene.camera)
     const aspect = width / height
@@ -1068,10 +1089,15 @@ export class WebRenderer {
       perspective(env.fov, aspect, env.near, env.far, this.proj)
       obliqueProjection(this.proj, viewPlaneY(this.view, planar.height + 0.02), this.proj)
       multiply(this.proj, this.view, this.viewProj)
+      this.planarVP.set(this.viewProj)
       const gl = this.gl
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.planarFbo)
       gl.viewport(0, 0, pw, ph)
+      this.reflecting = true
+      this.screenW = pw
+      this.screenH = ph
       this.drawWorld(scene, mw, aspect, particles, planar.exclude, false, pw, ph, planar.shadows)
+      this.reflecting = false
       gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
       gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
       gl.generateMipmap(gl.TEXTURE_2D)
@@ -1085,6 +1111,8 @@ export class WebRenderer {
     this.lastViewProj.set(this.viewProj)
     this.lastWidth = width
     this.lastHeight = height
+    this.screenW = width
+    this.screenH = height
     this.drawWorld(scene, camWorld, aspect, particles, 0, !!this.planarTex, w, h, true)
     this.post.end(scene.render.post, width, height, this.frame.time)
     // 后处理占用了单元 0、1、2
@@ -1146,6 +1174,7 @@ export class WebRenderer {
     const opaque: WebObject[] = []
     const transparent: { o: WebObject; d: number }[] = []
     for (const o of scene.renderables()) {
+      if (this.gfx.bound(o.id)) continue
       if (exclude && (exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) !== 0) continue
       const mi = modeInfo(o.mat.mode)
       if (mi.blend === 'none') opaque.push(o)
@@ -1160,9 +1189,24 @@ export class WebRenderer {
     gl.disable(gl.BLEND)
     gl.depthMask(true)
     for (const o of opaque) this.draw(scene, o)
+    // gfx 不透明队列（PotGfx：普通不透明之后）
+    const pass: GfxPass = {
+      view: this.view, proj: this.proj, viewProj: this.viewProj, camPos,
+      screenW: this.screenW, screenH: this.screenH, resW: w, resH: h,
+      fov: env.fov, aspect, near: env.near, far: env.far, exclude,
+      reflecting: this.reflecting, planarTex: this.planarTex, planarVP: this.planarVP, planarHeight: scene.render.planar.height,
+      shadow: sh, shadowTex: this.shadowTex, envCube: this.envCube, sh: this.sh, globals: this.frame, sceneDepth: null,
+    }
+    if (this.gfx.draw(scene, 0, pass)) gl.useProgram(this.program)
     gl.enable(gl.BLEND)
     gl.depthMask(false)
     for (const t of transparent) this.draw(scene, t.o)
+    // gfx 透明队列（普通透明之后、雨丝与粒子之前）
+    if (this.gfx.draw(scene, 1, pass)) {
+      gl.useProgram(this.program)
+      gl.enable(gl.BLEND)
+      gl.depthMask(false)
+    }
     // PotRain（队列 3050，层 0）：透明之后、粒子（3100）之前
     const rr = scene.render
     if (rr.rainActive && (exclude & 1) === 0) {
@@ -1256,7 +1300,11 @@ export class WebRenderer {
     const L = this.shadowLoc
     gl.uniform3f(L.uShadowLight, -fwd[0], -fwd[1], -fwd[2])
     const casters: WebObject[] = []
-    for (const o of scene.renderables()) if (o.mat.castShadows) casters.push(o)
+    // 有 gfx 绑定的对象：shadows 为真且没有实例时用原网格投射（不看 castShadows，同 PotGfx）
+    for (const o of scene.renderables()) {
+      const cast = this.gfx.bound(o.id) ? this.gfx.casts(o.id) && !o.shape.startsWith('skin:') : o.mat.castShadows
+      if (cast) casters.push(o)
+    }
     gl.enable(gl.SCISSOR_TEST)
     for (let c = 0; c < setup.count; c++) {
       const v = setup.viewports
@@ -1656,7 +1704,9 @@ export class WebRenderer {
     gl.deleteTexture(this.boneTex)
     for (const e of this.texs.values()) gl.deleteTexture(e.tex)
     this.texs.clear()
+    this.gfx.dispose()
     gl.deleteTexture(this.white)
+    gl.deleteTexture(this.black)
     gl.deleteTexture(this.flatBump)
     gl.deleteTexture(this.dotTex)
     gl.deleteVertexArray(this.pVao)
