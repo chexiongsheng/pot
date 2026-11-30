@@ -69,9 +69,11 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   if (getComputedStyle(container).position === 'static') container.style.position = 'relative'
   if (container.tabIndex < 0) container.tabIndex = 0
   container.style.outline = 'none'
+  container.style.touchAction = 'none'
 
   const glCanvas = makeCanvas(container, 0)
   const uiCanvas = makeCanvas(container, 1)
+  glCanvas.style.touchAction = 'none'
   uiCanvas.style.pointerEvents = 'none'
   // 场景画在离屏目标（MSAA 由 quality.msaa 决定，URP 资产缺省 1），画布本身不需要多重采样
   const gl = glCanvas.getContext('webgl2', { antialias: false, alpha: false })
@@ -110,9 +112,15 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   // ---- 指针锁 ----
   let wantLock = false
   let retryLock = false
+  /** 最近的输入来自触屏：不请求指针锁（手机浏览器不支持或会报错） */
+  let touchMode = false
   const isLocked = () => document.pointerLockElement === glCanvas
   const requestLock = () => {
     retryLock = false
+    if (touchMode) {
+      retryLock = true
+      return
+    }
     try {
       const r: any = (glCanvas as any).requestPointerLock()
       if (r && typeof r.catch === 'function') r.catch(() => (retryLock = wantLock))
@@ -125,8 +133,10 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     screen: () => [container.clientWidth, container.clientHeight],
     focused: () => document.hasFocus() && document.visibilityState === 'visible',
     cursor: (locked) => {
+      // 游戏可能每帧都调 cursor(true)：只在由否变是时请求一次，失败的在下一次点击画布时重试
+      const was = wantLock
       wantLock = !!locked
-      if (wantLock && !isLocked()) requestLock()
+      if (wantLock && !was && !isLocked()) requestLock()
       else if (!wantLock && isLocked()) document.exitPointerLock()
     },
     cursorLocked: () => isLocked(),
@@ -187,6 +197,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     return [e.clientX - r.left, e.clientY - r.top]
   }
   on(glCanvas, 'mousedown', (e: MouseEvent) => {
+    touchMode = false
     container.focus()
     audio.unlock()
     if (retryLock && wantLock) requestLock()
@@ -198,6 +209,30 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     const [x, y] = position(e)
     input.moveEvent(x, y, e.movementX || 0, e.movementY || 0)
   })
+  // 触屏（004 第 20.4 节）：自己处理并 preventDefault，浏览器就不再滚动、缩放，也不补发 mousedown/mouseup
+  // （补发的两个事件在手指抬起后一起到达，落在同一帧里）
+  const touches = (e: TouchEvent, fn: (id: number, x: number, y: number) => void) => {
+    e.preventDefault()
+    const r = glCanvas.getBoundingClientRect()
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i]
+      fn(t.identifier, t.clientX - r.left, t.clientY - r.top)
+    }
+  }
+  on(glCanvas, 'touchstart', (e: TouchEvent) => {
+    touchMode = true
+    container.focus()
+    audio.unlock()
+    touches(e, (id, x, y) => input.touchStart(id, x, y, container.clientWidth))
+  }, { passive: false })
+  on(glCanvas, 'touchmove', (e: TouchEvent) => touches(e, (id, x, y) => input.touchMove(id, x, y)), { passive: false })
+  const touchEnd = (e: TouchEvent) => {
+    // iOS 只认 touchend 为解锁音频的手势
+    audio.unlock()
+    touches(e, (id) => input.touchEnd(id))
+  }
+  on(glCanvas, 'touchend', touchEnd, { passive: false })
+  on(glCanvas, 'touchcancel', touchEnd, { passive: false })
   on(glCanvas, 'wheel', (e: WheelEvent) => {
     input.wheelEvent(e.deltaY, e.deltaMode)
     e.preventDefault()

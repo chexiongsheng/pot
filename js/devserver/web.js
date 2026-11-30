@@ -33,8 +33,9 @@ function indexHtml(title) {
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>${escapeHtml(title)}</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1a1f; }
-  #pot { position: fixed; inset: 0; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1a1f; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #pot { position: fixed; inset: 0; touch-action: none; }
   #pot-loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 10;
     color: #c8c8d0; font: 15px "Microsoft YaHei", "PingFang SC", sans-serif; white-space: pre-wrap; pointer-events: none; }
   #pot-loading.pot-error { color: #ff8080; left: 16px; top: 16px; transform: none; max-width: calc(100% - 32px);
