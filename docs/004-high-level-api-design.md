@@ -2586,3 +2586,91 @@ gfx：
 - 按钮按住的手指抬起那一帧仍算按住，下一帧才报抬起（与 Web 宿主的推迟抬起一致）。
 - fps 套件的缺省布局照 V1（show 为 lock，只在游戏锁定鼠标时显示）：摇杆区左侧 45%、底座半径 58、推到底向前即疾跑；右下一个大的开火 `fire`（86，带 look），周围三个小圆：跳 `jump`（上）、换弹 `reload`（左上）、瞄准 `aim`（左下，切换式）。蹲没有屏幕按钮（V1 也没有）。游戏按名字增删，例如 saltline 加靠近中继才出现的交互 `interact` 与右上角方形的暂停（`key: 'escape'`）。
 
+## 21. 内置效果下沉到 gfx
+
+### 21.1 原因
+
+Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（web/particles.ts）、URP 风格后处理（web/post.ts 的 bloom、Uber、LUT、FXAA）各写了一遍。它们走的是 `engine.render('weather' | 'post')`、`engine.burst()` 这类效果级接口，后果是每加一个平台或引擎（Unreal、Godot），这些效果都要再实现一遍；以后加大雾、闪电等效果，也要每个平台再写一遍。
+
+这些效果只用到 gfx 已有的能力：运行时着色器、实例绘制、全屏后处理链、烘焙。所以应该放在运行时里，用 gfx 实现一次，所有平台共用。宿主只提供基础能力。
+
+### 21.2 分层
+
+- 基础能力（宿主必须实现）：实体与网格、材质、灯光与阴影、相机、射线与碰撞、音频、界面、文字贴图，以及 render 中与渲染管线绑定的部分（fog、sky、ambient、reflection、quality、湿润与积水的全局量、SSAO），还有 gfx 的程序、绑定、实例、烘焙、后处理链。
+- 内置效果（运行时用 gfx 实现）：雨丝、粒子迸发、内置后处理（bloom、调色、暗角、色差、颗粒、FXAA）。
+- 回退：gfx 不可用（`gfx.supported` 为假或宿主没有 `gfxInstances`）时，运行时仍调用宿主旧的 `render('weather')`、`burst()`、`render('post')`，Unity 现有实现保留作回退。新平台只要实现了 gfx，就不需要实现这些效果。
+
+判断标准：只依赖“画一批三角形、读写屏幕贴图”的效果下沉；需要改动渲染管线本身（额外相机、深度法线预渲染、所有内置材质共享的全局量）的留在宿主。
+
+保留在宿主的项与理由：
+
+- fog：雾是所有内置材质与 gfx 程序共享的全局量（`pot_Fog`、`pot_FogParams`），由管线统一施加。宿主只提供参数，大雾天只是调参，不需要平台新写代码；体积光、雾墙这类额外效果以后用 gfx 实现。
+- sky、ambient、reflection：天空同时决定环境光球谐和反射探针，与管线的光照绑定。
+- 平面反射、阴影、quality（离屏、MSAA、renderScale）：需要额外相机或改动管线。
+- SSAO：需要深度法线预渲染，Unity 由 URP 渲染特性提供。
+- 湿润、积水、雨滴波纹：是内置材质读取的全局量。
+- 文字贴图：依赖平台字体栅格化。
+- Web 最后转 sRGB 写入画布：属于宿主的输出职责。
+
+### 21.3 EffectsService
+
+- 运行时内部服务 `effects`（`runtime/src/effects/`），安装在 Gfx 之后，注入 scene、gfx、clock、data。不对插件公开，也不加入 CORE_SERVICES。
+- 资源（程序、实体、帧监听）建在 effects 自己的 ctx 里，属于运行时，不随调用方插件卸载。这与原来宿主状态的语义一致：插件调了 `scene.weather({ rain: 1 })` 后卸载，雨仍然在下。
+- effects 构造时登记到 `scene.effects`，dispose 时清除。`scene.weather / burst / post` 在 `effects` 存在且 gfx 可用时委托给它，否则回退到宿主。
+- 内置效果的实体名以 `pot:` 开头，`collider: false`，不进阴影，关闭视锥剔除。`scene.find` 等查询可以看到它们，游戏不应改动。
+
+### 21.4 雨丝
+
+- 一个 quad 实体（`pot:rain`），每滴是一个实例，实例属性 `aRnd`（vec4），用 mulberry32(1234) 依次取 4 个数。着色器原样移植 web/rain.ts 的顶点与片元逻辑：雨滴在以相机为中心的盒子里循环，按风和速度下落，朝向相机展开成细条，近处与盒子边缘淡出，逆光方向加太阳高光，颜色受雾色影响。
+- uniform：`uRainColor`（rgb 转线性，a 不变）、`uBox`、`uSpeed`、`uWind`、`uLen`、`uWidth`、`uIntensity`。相机、时间、雾色、太阳都取内置 uniform。
+- 绑定：blend premultiplied，transparent 队列，cull none，不写深度，不做视锥剔除，不投影。
+- 状态语义同 Web 的 setWeather：rain、wetness、puddles 夹到 0..1。需要雨丝的条件是：给了 rain 时看 rain>0，没给时看是否已经建过。drops 大于 0 时夹到 100..60000，否则为 8000，只在首次创建或 drops 变化时重建实例。intensity 等于 rain。rainColor、wind、box、speed、length、width 局部覆盖。缺省值：color [0.7,0.75,0.8,0.35]，box [28,18,28]，speed 11，wind [1.2,0.4]，length 0.9，width 0.012。rain 为 0 时实体隐藏。
+- 发给宿主的只有 `render('weather', { wetness, puddles, rain, strands: 0 })`。`strands: 0` 让宿主不画自己的雨丝（Unity 不建或销毁 rainGo），缺省 -1 保持旧行为；Web 宿主不再有雨丝，忽略该字段。
+
+### 21.5 粒子迸发
+
+- 模拟移到运行时（`effects/particles.ts`），照原 web/particles.ts：spark、glow、smoke 三个池，各 4000 上限，参数缺省、曲线、重力、smoke 阻尼 `pow(1 - 0.08, dt*30)`、spark 用 `engine.raycast` 做的碰撞反弹都不变。在 effects 的 `update` 里推进，所以受时钟暂停影响。随机数用 Math.random。
+- 绘制：每种一个 quad 实体（`pot:particles:smoke` 等），按 smoke、spark、glow 的顺序建，每帧把活着的粒子写成实例数据（位置、两个半轴、颜色，共 4 个 vec4），没有粒子时实例数为 0。半轴的算法同 gl.ts：spark 沿速度拉长，其余对着相机。圆点在片元里用 `smoothstep` 现算，不用贴图。雾：spark、glow 乘雾透过率，smoke 用 `pot_ApplyFog`。spark、glow 用 add 混合，smoke 用 alpha 混合，都不写深度。
+- 颜色照 HDR 规则转线性后除以最大分量（至少 1），alpha 保留。
+- 回退：gfx 不可用时仍调用 `engine.burst`。`Host.burst` 改为可选，新宿主可以不实现。
+
+### 21.6 内置后处理
+
+- `scene.post` 的状态语义同 Web 的 setPost：第一次调用时 tonemap 设为 aces，enabled 缺省为真，JSON 局部覆盖，缺省值同 20.12。
+- 用 gfx 后处理链实现，pass 照 URP 14：prefilter（13 抽头加软膝阈值，半分辨率）、6 级金字塔 blurH/blurV（目标 scale 为 1/2^(i+1)）、upsample（B 样条双三次，按 scatter 混合）、uber（色差、bloom、暗角、曝光、LUT、颗粒）、final（FXAA 或直接拷贝）。内部目标名以 `__pot_` 开头。
+- 调色 LUT：用 `gfx.bake` 把调色（白平衡、色调、通道、阴影中间调高光、对比度、饱和度、tonemap）烘焙成 1024×32 的 2D 条带（32 级立方展开，rgba16f），在 LogC 空间采样。调色参数变化时重烘，CPU 的 `gradeParams` 负责把配置换算成 uniform。
+- bloom 为 0 时关闭 bloom 组的 pass。enabled 为假时不发送内置链。antialias 为 2（SMAA）时按 FXAA 处理。
+- 发给宿主的只有 `render('post', { enabled: 0, ao, aoRadius, aoDirect })`：关闭宿主内置调色，SSAO 仍由宿主负责。
+- 与游戏的 `gfx.post` 组合（GfxService 统一发送）：
+  - 游戏链 stage 0（缺省 `after: 'scene'`）时只发游戏链，内置链不生效，与原来“stage 0 关闭内置后处理”一致。
+  - 游戏链为 `after: 'urp'` 时，把内置链和游戏链拼成一条 stage 0 链：内置的最后一个 pass 输出到 `__pot_ldr`（rgba16f），游戏链里的 `scene` 输入改读它。
+  - 只有内置链时，按 stage 0 发送，最后一个 pass 输出 `screen`。
+  - 游戏链的 pass 下标对外不变，发给宿主时加上内置链的 pass 数。每次重发之后补发被关闭的 pass。
+- Unity 在 gfx 可用时同样使用运行时链，URP Volume 不再参与（stage 0 本来就会关闭它）。SMAA 按 FXAA 处理。
+
+### 21.7 各平台改动
+
+- Web：删除 web/rain.ts、web/particles.ts 及其在 gl.ts、render.ts 中的引用；web/post.ts 只保留离屏、MSAA 解析、深度拷贝、gfx 链的执行与最后转 sRGB，调色与 bloom 的 CPU 函数移到 `runtime/src/effects/`；`burst` 不再实现，`render('weather')` 只处理湿润与积水，`render('post')` 只处理 SSAO 参数。
+- Unity：PotRender.Weather 支持 `strands`；其余保留作回退，不删除。
+- 新平台：只需实现 21.2 的基础能力。
+
+### 21.8 测试
+
+- mock 宿主：效果走 gfx 时断言程序、绑定 flags、实例数与 uniform，宿主收到 `strands: 0` 与 `enabled: 0`；去掉 `gfxInstances` 时断言回退到 `render('weather')` 与 `burst`。
+- 粒子模拟：数量上限、寿命回收、重力、阻尼、碰撞反弹（mock raycast）、暂停时不推进。
+- 后处理：pass 列表、bloom 开关、LUT 重烘条件、与 `after: 'urp'` 游戏链组合后的下标偏移与 `scene` 改写、stage 0 游戏链独占。
+- Web 宿主相关测试随删改同步。
+
+### 21.9 实施顺序
+
+每步一次提交：
+
+1. 本节规格。
+2. 雨丝：effects 服务、`scene.weather` 委托、Unity `strands`、测试。
+3. 删除 Web 雨丝。
+4. 粒子：运行时模拟与绘制、回退、`Host.burst` 可选、测试。
+5. 删除 Web 粒子。
+6. 内置后处理：运行时链、LUT 烘焙、与游戏链组合、测试。
+7. 精简 Web 后处理。
+8. Skill 文档同步。
+
