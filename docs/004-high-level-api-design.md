@@ -2733,9 +2733,20 @@ Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27
 其他实验，作为后续参考：
 
 - 平面反射：分辨率降到 0.1 时只有 27.7 帧，说明瓶颈不在像素。隔 2 帧渲染一次是 31.9 帧，隔 3 帧是 33.7 帧，完全不渲染是 38.6 帧（以上都是加缓存前的数据）。PotRender 的 UpdatePlanar 每帧会在 LateUpdate 里重设反射相机的 far 与 cullingMask，所以在外部改这两项不会生效。
-- JS 侧：PotRuntime.Update 每帧约 10.7ms，其中界面树重建约 8ms（暂停菜单时测得），是下一个大头，尚未处理。
+- JS 侧：PotRuntime.Update 每帧约 10.7ms，其中界面树重建约 8ms（暂停菜单时测得）。原因与修复见 22.5。
 
 ### 22.4 realistic 的色差与摩尔纹
 
 - 镜头色差（`uCA`）原来直接按通道错位全分辨率画面。屏幕边缘的偏移约半像素，瓦楞板这类 2~3 像素周期的细纹，R、B 通道恰好反相，就成了红蓝摩尔纹。现在改为只错位 1/4 分辨率模糊图（bloom 降采样 `d1`）的低频部分（提交 15ec51a）。
-- 受伤时的整幅通道错位（`uDamage`）仍作用在全分辨率画面上。玩家带伤时（实测 `uDamage` 为 0.11，暂停菜单下不会消退），瓦楞墙同样会出现红蓝条纹，跳变均值为 20.9；`uDamage` 置 0 后降到 7.07。尚未处理。
+- 受伤时的整幅通道错位（`uDamage`）原来也作用在全分辨率画面上。玩家带伤时（受伤余量在暂停菜单下不会消退），偏移不到一个像素，瓦楞墙同样出现红蓝条纹。现在改为 `uDamage` 从 0.25 到 0.6 逐步恢复全分辨率撕裂，其余部分并入镜头色差，只错位低频（提交 54ad162）。右墙相邻像素 R-B 跳变均值：`uDamage` 为 0.11 时从 20.9 降到 6.8，为 0.3 时从 25.3 降到 8.0（无伤为 7.0）；0.5 以上保留撕裂（22.9 / 19.1），红边与降饱和不变。
+- 只改 `.frag` 时 Dev Server 的热重载停在 preload，不会重建后处理链，要 `pot reload game` 才会用上新着色器。
+
+### 22.5 cordis 追踪代理的开销
+
+插件拿到的 `ctx.world` 是 cordis 4 的追踪代理（createTraceable）。每次经代理访问方法或 getter 都会 createShadow（`ctx.extend` 再套一层 Proxy），方法内的 `this` 也是代理，实测每次约 10~15µs。`World.query` 对每个实体调用 `this.matches`、`this.chain`、`this._pendingSet`，saltline 有 582 个实体，一次 query 要 6.6ms；HUD 罗盘每帧调用 `w.query('enemy')`，所以 UI 每帧约 8.7ms。
+
+做法：World 中不看调用方 ctx 的纯读成员（`data`、`dt`、`tick`、`time`、`vars`、`flow`、`overlayActive`，以及 `get`、`chain`、`matches`、`query`、`count`），内部用 `Symbol.for('cordis.original')` 取原对象再访问。`state`、`clock` 在 runtime.init 时于根上只安装一次，构造时缓存原对象；`data` 仍然每次重新 `get`，因为 `state.restore`、`importJSON` 会整个替换数据。`on`、`mount` 等依赖 `this.ctx` 是调用方 ctx（随调用单元回收）的方法仍走代理。另外，把 Service 存进字段后再经代理读取，会被再包一层追踪代理，存字段时要先取原对象。
+
+实测（Runner，22.3 的同一机位，暂停菜单）：query 从 6.6ms 降到 0.067ms，UI 从 8.7ms 降到 2.05ms，JS tick 从 11.4ms 降到 3.9ms，帧率从 39.7 升到 60（`targetFrameRate` 上限）。战斗中 tick 5.4ms、54 帧。提交 5dbf874。
+
+定位方法：Runner 加 `-potJsDebug=9229`（或环境变量 `POT_JS_DEBUG=9229`）启动，Puerts 的 ScriptEnv 会在该端口打开 V8 inspector（提交 5208bdb）。用 Chrome DevTools 连接，或用 `ws` 写一个 CDP 客户端，依次发送 `Profiler.enable`、`Profiler.setSamplingInterval`、`Profiler.start`、`Profiler.stop`，得到 `.cpuprofile`，按自身时间和调用者汇总。Runner 里 `realtimeSinceStartupAsDouble` 读不到，JS 插桩计时用 `CS.System.Diagnostics.Stopwatch.GetTimestamp()`。
