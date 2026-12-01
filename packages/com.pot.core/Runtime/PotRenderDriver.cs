@@ -23,6 +23,8 @@ namespace Pot
             if (instance != null && instance != this) { Destroy(this); return; }
             instance = this;
             PotRender.ResetGlobals();
+            RenderPipelineManager.beginContextRendering += PotGfx.BeginContext;
+            RenderPipelineManager.endContextRendering += PotGfx.EndContext;
             RenderPipelineManager.beginCameraRendering += PotRender.BeginCamera;
             RenderPipelineManager.beginCameraRendering += PotGfx.BeginCamera;
         }
@@ -30,6 +32,8 @@ namespace Pot
         void OnDestroy()
         {
             if (instance != this) return;
+            RenderPipelineManager.beginContextRendering -= PotGfx.BeginContext;
+            RenderPipelineManager.endContextRendering -= PotGfx.EndContext;
             RenderPipelineManager.beginCameraRendering -= PotRender.BeginCamera;
             RenderPipelineManager.beginCameraRendering -= PotGfx.BeginCamera;
             instance = null;

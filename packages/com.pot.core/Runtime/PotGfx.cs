@@ -546,6 +546,10 @@ namespace Pot
                 this.queue = queue;
                 this.planar = planar;
                 renderPassEvent = evt;
+#if !UNITY_6000_0_OR_NEWER
+                // 不设置时 Profiler 里显示为 Unnamed_ScriptableRenderPass（Unity 6 用 AddUnsafePass 的名字）
+                profilingSampler = new ProfilingSampler((planar ? "PotGfx.Planar." : "PotGfx.") + (queue == 0 ? "Opaque" : "Transparent"));
+#endif
                 // 透明队列可读场景深度（pot_SceneDepth）：让 URP 生成 _CameraDepthTexture（不透明拷贝完成后才可用）
                 if (queue == 1 && !planar) ConfigureInput(ScriptableRenderPassInput.Depth);
             }
@@ -670,6 +674,84 @@ namespace Pot
             }
             data.scriptableRenderer.EnqueuePass(opaquePass);
             data.scriptableRenderer.EnqueuePass(transparentPass);
+        }
+
+        // ---------------- 原生指针缓存 ----------------
+        // 多线程渲染下 GetNativeTexturePtr、GetNativeVertexBufferPtr 等每次调用都要与渲染线程同步（空闲时约 10µs，渲染线程忙时更久）。
+        // 逐 draw 取一遍时，每个相机的打包要花好几毫秒，所以一次渲染（beginContextRendering 到 endContextRendering）内按资源缓存：
+        // 其间不运行游戏脚本，网格和贴图不会被改。RenderTexture 可能在两个相机之间被 URP 重新分配（如阴影图），只在一次打包内缓存。
+        // 烘焙在渲染之外调用，不走缓存。
+
+        static bool ptrCacheOn;
+        static readonly Dictionary<Texture, IntPtr> texPtrs = new Dictionary<Texture, IntPtr>();
+        static readonly Dictionary<Texture, IntPtr> rtPtrs = new Dictionary<Texture, IntPtr>();
+        static readonly Dictionary<Mesh, KeyValuePair<IntPtr, IntPtr>> meshPtrs = new Dictionary<Mesh, KeyValuePair<IntPtr, IntPtr>>();
+        static readonly Dictionary<GraphicsBuffer, IntPtr> bufPtrs = new Dictionary<GraphicsBuffer, IntPtr>();
+        static int statDraws, statFetches, statHits;
+        static string lastStats = "";
+
+        static void ClearPtrCache()
+        {
+            texPtrs.Clear();
+            rtPtrs.Clear();
+            meshPtrs.Clear();
+            bufPtrs.Clear();
+        }
+
+        internal static void BeginContext(ScriptableRenderContext ctx, List<Camera> cams)
+        {
+            ClearPtrCache();
+            ptrCacheOn = true;
+            statDraws = statFetches = statHits = 0;
+        }
+
+        internal static void EndContext(ScriptableRenderContext ctx, List<Camera> cams)
+        {
+            ptrCacheOn = false;
+            ClearPtrCache();
+            if (statDraws > 0) lastStats = statDraws + "," + statFetches + "," + statHits;
+        }
+
+        /// <summary>最近一次渲染的 gfx 统计："draw 数,实际取原生指针次数,缓存命中次数"（调试用）</summary>
+        [Preserve]
+        public static string FrameStats()
+        {
+            return lastStats;
+        }
+
+        static IntPtr TexPtr(Texture t)
+        {
+            if (!ptrCacheOn) return t.GetNativeTexturePtr();
+            var map = t is RenderTexture ? rtPtrs : texPtrs;
+            IntPtr p;
+            if (map.TryGetValue(t, out p)) { statHits++; return p; }
+            p = t.GetNativeTexturePtr();
+            statFetches++;
+            // 还没创建的贴图（指针为 0）不缓存，之后创建了能取到
+            if (p != IntPtr.Zero) map[t] = p;
+            return p;
+        }
+
+        static void MeshPtrs(Mesh mesh, out IntPtr vb, out IntPtr ib)
+        {
+            KeyValuePair<IntPtr, IntPtr> e;
+            if (ptrCacheOn && meshPtrs.TryGetValue(mesh, out e)) { statHits += 2; vb = e.Key; ib = e.Value; return; }
+            vb = mesh.GetNativeVertexBufferPtr(0);
+            ib = mesh.GetNativeIndexBufferPtr();
+            if (!ptrCacheOn) return;
+            statFetches += 2;
+            if (vb != IntPtr.Zero && ib != IntPtr.Zero) meshPtrs[mesh] = new KeyValuePair<IntPtr, IntPtr>(vb, ib);
+        }
+
+        static IntPtr BufPtr(GraphicsBuffer b)
+        {
+            if (!ptrCacheOn) return b.GetNativeBufferPtr();
+            IntPtr p;
+            if (bufPtrs.TryGetValue(b, out p)) { statHits++; return p; }
+            p = b.GetNativeBufferPtr();
+            statFetches++;
+            if (p != IntPtr.Zero) bufPtrs[b] = p;
+            return p;
         }
 
         // ---------------- 每帧打包 ----------------
@@ -971,7 +1053,7 @@ namespace Pot
 
         static void WriteInstances(Binding b)
         {
-            var ptr = b.instBuf != null && b.instCount > 0 ? b.instBuf.GetNativeBufferPtr() : IntPtr.Zero;
+            var ptr = b.instBuf != null && b.instCount > 0 ? BufPtr(b.instBuf) : IntPtr.Zero;
             writer.Write(ptr.ToInt64());
             writer.Write(ptr == IntPtr.Zero ? 0 : b.instStride);
             writer.Write(ptr == IntPtr.Zero ? 0 : b.instCount);
@@ -1043,6 +1125,7 @@ namespace Pot
             var cam = f.camera;
             drawList.Clear();
             drawDist.Clear();
+            rtPtrs.Clear();
             GeometryUtility.CalculateFrustumPlanes(cam, planes);
             var camPos = cam.transform.position;
             var mask = cam.cullingMask;
@@ -1119,9 +1202,10 @@ namespace Pot
         static bool WriteDraw(Binding b, GpuProgram p, Mesh mesh, int flags, Texture env, Texture shadowMap = null, Binding shared = null, Dictionary<string, Texture> inputs = null)
         {
             if (mesh.GetVertexAttributeStream(VertexAttribute.Position) != 0) return false;
-            var vb = mesh.GetNativeVertexBufferPtr(0);
-            var ib = mesh.GetNativeIndexBufferPtr();
+            IntPtr vb, ib;
+            MeshPtrs(mesh, out vb, out ib);
             if (vb == IntPtr.Zero || ib == IntPtr.Zero) return false;
+            statDraws++;
             var sub = mesh.GetSubMesh(0);
 
             writer.Write(p.id);
@@ -1157,7 +1241,7 @@ namespace Pot
                 else if (inputs != null && inputs.TryGetValue(t.Key, out tex)) { }
                 else if (b.textures.TryGetValue(t.Key, out texId) || (shared != null && shared.textures.TryGetValue(t.Key, out texId))) tex = PotScene.GetTexture(texId);
                 if (tex == null) continue;
-                var ptr = tex.GetNativeTexturePtr();
+                var ptr = TexPtr(tex);
                 if (ptr == IntPtr.Zero) continue;
                 writer.Write(t.Value);
                 writer.Write(t.Key == "pot_EnvMap" || t.Key == "pot_PlanarMap" ? (1 | (2 << 1)) : t.Key == "pot_ShadowMap" || t.Key == "pot_SceneDepth" ? 1 : SamplerBits(tex));
@@ -1448,6 +1532,9 @@ namespace Pot
             {
                 renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing;
                 ConfigureInput(ScriptableRenderPassInput.Depth);
+#if !UNITY_6000_0_OR_NEWER
+                profilingSampler = new ProfilingSampler("PotGfx.Post");
+#endif
             }
 
 #if UNITY_6000_0_OR_NEWER
@@ -1504,6 +1591,7 @@ namespace Pot
             var desc = f.desc;
             int W = Mathf.Max(1, desc.width), H = Mathf.Max(1, desc.height);
             bool created;
+            rtPtrs.Clear();
             postScene = PostAlloc(postScene, W, H, GraphicsFormat.R16G16B16A16_SFloat, FilterMode.Bilinear, "pot_post_scene", out created);
             cmd.Blit(color, postScene);
 
