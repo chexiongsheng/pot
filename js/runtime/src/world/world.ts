@@ -37,6 +37,17 @@ declare module 'cordis' {
   }
 }
 
+/** cordis 4 追踪代理上取原对象的键（symbols.original） */
+const ORIGINAL = Symbol.for('cordis.original')
+
+/**
+ * 纯读的热点方法（query、matches 等）内部改用原对象。经 ctx.world 拿到的是追踪代理，方法里的 this 也是代理：
+ * 每访问一次方法或 getter 都要 ctx.extend 一个 shadow 再包一层 Proxy（约 10µs）。query 对每个实体调 matches、chain，
+ * saltline 的 582 个实体一次就要 6.6ms，改用原对象后 0.06ms（004 第 22.5 节）。
+ * 只用于不看调用方 ctx 的方法；on、mount 等要随调用单元回收的方法仍走代理。
+ */
+const raw = <T>(o: T): T => (o as any)[ORIGINAL] ?? o
+
 export interface EntityData {
   id: number
   prefab: string
@@ -297,6 +308,9 @@ export class WorldService extends Service implements World {
   constructor(ctx: Context, private _host?: Host) {
     super(ctx, 'world')
     this._root = ctx
+    // state、clock 是 init 时在根上装一次的核心服务，本运行时内不会换（冷重启整个重建）；存原对象，步外的 w.data、w.dt 不再每次经上下文代理解析服务
+    this._state = raw(ctx.state)
+    this._clock = raw(ctx.clock)
     // 构造函数里的 this 是原始实例（cordis 的 Service 构造返回它自己）
     const self = this
     this.stepNow = () => self._step()
@@ -330,11 +344,14 @@ export class WorldService extends Service implements World {
    */
   private _stepData: WorldData | null = null
   private _stepDt = 0
+  private _state: Context['state']
+  private _clock: Context['clock']
 
-  /** 当前的 World 数据（步外每次重新取，不缓存） */
+  /** 当前的 World 数据（步外每次重新 get，不缓存数据本身：state.restore、importJSON 会整个替换） */
   get data(): WorldData {
-    if (this._stepData) return this._stepData
-    const state = this._root.state
+    const self = raw(this)
+    if (self._stepData) return self._stepData
+    const state = self._state
     let data = state.get<WorldData>('world')
     if (!data) {
       state.set('world', initData())
@@ -344,19 +361,21 @@ export class WorldService extends Service implements World {
   }
 
   get dt() {
-    return this._stepData ? this._stepDt : this._root.clock.fixedStep
+    const self = raw(this)
+    return self._stepData ? self._stepDt : self._clock.fixedStep
   }
 
   get tick() {
-    return this.data.tick
+    return raw(this).data.tick
   }
 
   get time() {
-    return this.data.tick * this.dt
+    const self = raw(this)
+    return self.data.tick * self.dt
   }
 
   get vars(): VarsOf {
-    return this.data.vars as any
+    return raw(this).data.vars as any
   }
 
   /** 挂载 id 对应的单元（展示用）；w.spawn 生成的实体没有挂载，记为 (world) */
@@ -398,7 +417,7 @@ export class WorldService extends Service implements World {
 
   /** 当前流程状态（只读快照）；没有 flow 时为 play */
   get flow(): { state: string; params: Record<string, any>; base: string } {
-    const f = this.data.flow ?? initialFlow()
+    const f = raw(this).data.flow ?? initialFlow()
     return { state: f.state, params: f.params, base: f.base }
   }
 
@@ -654,7 +673,7 @@ export class WorldService extends Service implements World {
 
   /** 是否处于叠加状态（模拟不走） */
   get overlayActive(): boolean {
-    return !!this._overlay()
+    return !!raw(this)._overlay()
   }
 
   /** 两种实现跑同一段输入并比较（18.8）；只恢复 World 数据，别的 state 不管。同 stepNow，绑定原始实例 */
@@ -875,39 +894,43 @@ export class WorldService extends Service implements World {
   }
 
   get(id: number): EntityData | undefined {
-    const e = this.data.entities[id]
-    return e && !this._pendingSet.has(id) ? e : undefined
+    const self = raw(this)
+    const e = self.data.entities[id]
+    return e && !self._pendingSet.has(id) ? e : undefined
   }
 
   /** 预制件链上的名字（按登记表版本缓存） */
   chain(prefab: string) {
-    if (this._chainVersion !== this.registry.version) {
-      this._chains.clear()
-      this._chainVersion = this.registry.version
+    const self = raw(this)
+    if (self._chainVersion !== self.registry.version) {
+      self._chains.clear()
+      self._chainVersion = self.registry.version
     }
-    let chain = this._chains.get(prefab)
-    if (!chain) this._chains.set(prefab, chain = this.registry.chain(prefab))
+    let chain = self._chains.get(prefab)
+    if (!chain) self._chains.set(prefab, chain = self.registry.chain(prefab))
     return chain
   }
 
   /** filter 匹配实体的标签，或它预制件链上的任一名字；省略时匹配全部 */
   matches(e: EntityData, filter?: string) {
     if (filter === undefined) return true
-    return e.tags.includes(filter) || this.chain(e.prefab).includes(filter)
+    return e.tags.includes(filter) || raw(this).chain(e.prefab).includes(filter)
   }
 
   query(filter?: string): EntityData[] {
+    const self = raw(this)
     const out: EntityData[] = []
-    const entities = this.data.entities
+    const entities = self.data.entities
+    const pending = self._pendingSet
     for (const key in entities) {
       const e = entities[key]
-      if (!this._pendingSet.has(e.id) && this.matches(e, filter)) out.push(e)
+      if (!pending.has(e.id) && self.matches(e, filter)) out.push(e)
     }
     return out
   }
 
   count(filter?: string) {
-    return this.query(filter).length
+    return raw(this).query(filter).length
   }
 
   // ---------------------------------------------------------------- 事件

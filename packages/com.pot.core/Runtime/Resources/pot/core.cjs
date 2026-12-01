@@ -4073,8 +4073,8 @@ var pot = (() => {
   };
   function fontFamilies(css) {
     const out = [];
-    for (const raw of css.split(",")) {
-      const name = raw.trim().replace(/^["']|["']$/g, "");
+    for (const raw2 of css.split(",")) {
+      const name = raw2.trim().replace(/^["']|["']$/g, "");
       if (!name) continue;
       const g = GENERIC[name.toLowerCase()];
       for (const n2 of g ?? [name]) if (!out.includes(n2)) out.push(n2);
@@ -5019,9 +5019,9 @@ var pot = (() => {
      */
     gradient(x, y2, w, h, stops, options = {}) {
       if (!Array.isArray(stops) || stops.length === 0) throw new Error("ui.gradient：stops 至少要有一个色标");
-      const raw = options.angle ?? 180;
-      if (!Number.isFinite(raw) || raw % 90 !== 0) throw new Error("ui.gradient：angle 只支持 0/90/180/270");
-      const angle = (raw % 360 + 360) % 360;
+      const raw2 = options.angle ?? 180;
+      if (!Number.isFinite(raw2) || raw2 % 90 !== 0) throw new Error("ui.gradient：angle 只支持 0/90/180/270");
+      const angle = (raw2 % 360 + 360) % 360;
       const list = stops.map((s) => {
         const pair = Array.isArray(s) && s.length === 2 && typeof s[1] === "number" && (typeof s[0] === "string" || Array.isArray(s[0]));
         const color = pair ? s[0] : s;
@@ -7431,17 +7431,17 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
       return [r * Math.cos(a), r * Math.sin(a), z];
     }
     /** 发射；没有 pos 时忽略。返回所用的 kind（忽略时为 null） */
-    burst(raw) {
-      const pos = raw.pos;
+    burst(raw2) {
+      const pos = raw2.pos;
       if (!pos || pos.length < 3) return null;
-      const kind = raw.kind === "glow" || raw.kind === "smoke" ? raw.kind : "spark";
+      const kind = raw2.kind === "glow" || raw2.kind === "smoke" ? raw2.kind : "spark";
       const pool = this.pool(kind);
-      const speed0 = num(raw.speed, 4), speedJitter = num(raw.speedJitter, 0.5);
-      const size0 = num(raw.size, 0.05), sizeJitter = num(raw.sizeJitter, 0.5);
-      const life0 = num(raw.life, 0.4), lifeJitter = num(raw.lifeJitter, 0.3);
-      const spreadRaw = num(raw.spread, 0.5);
+      const speed0 = num(raw2.speed, 4), speedJitter = num(raw2.speedJitter, 0.5);
+      const size0 = num(raw2.size, 0.05), sizeJitter = num(raw2.sizeJitter, 0.5);
+      const life0 = num(raw2.life, 0.4), lifeJitter = num(raw2.lifeJitter, 0.3);
+      const spreadRaw = num(raw2.spread, 0.5);
       let dx = 0, dy = 1, dz = 0;
-      const dir = raw.dir;
+      const dir = raw2.dir;
       if (dir && dir.length >= 3) {
         dx = +dir[0] || 0;
         dy = +dir[1] || 0;
@@ -7458,11 +7458,11 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
           dz /= l;
         }
       }
-      const col2 = raw.color;
+      const col2 = raw2.color;
       const c = col2 && col2.length >= 3 ? [+col2[0] || 0, +col2[1] || 0, +col2[2] || 0, col2.length > 3 ? +col2[3] : 1] : [1, 1, 1, 1];
       const [lr, lg, lb] = hdrColorToLinear(c[0], c[1], c[2]);
       const m = Math.max(1, lr, lg, lb);
-      const count = Math.max(1, Math.min(500, Math.trunc(num(raw.count, 8))));
+      const count = Math.max(1, Math.min(500, Math.trunc(num(raw2.count, 8))));
       const spread = Math.max(0, Math.min(1, spreadRaw));
       const px = +pos[0] || 0, py = +pos[1] || 0, pz = +pos[2] || 0;
       for (let n2 = 0; n2 < count; n2++) {
@@ -10981,6 +10981,8 @@ TS：${r.layout.text}
   }
 
   // runtime/src/world/world.ts
+  var ORIGINAL = /* @__PURE__ */ Symbol.for("cordis.original");
+  var raw = (o) => o[ORIGINAL] ?? o;
   var DEFAULT_CONTROLS = {
     axes: { move: "move", look: "look" },
     actions: { jump: ["space"], fire: ["mouse0"] },
@@ -11073,6 +11075,8 @@ TS：${r.layout.text}
        */
       __publicField(this, "_stepData", null);
       __publicField(this, "_stepDt", 0);
+      __publicField(this, "_state");
+      __publicField(this, "_clock");
       /**
        * 立即执行一个模拟步（verify 用；平时由 fixed-update 驱动）。
        * 在构造时绑定原始实例：经 ctx.world（cordis 的代理）调用方法时 this 是代理，World 内部的每次属性访问都要过代理，慢一个数量级
@@ -11082,6 +11086,8 @@ TS：${r.layout.text}
       __publicField(this, "verifyNative");
       __publicField(this, "_nativeBodies", { table: -1, pending: "" });
       this._root = ctx;
+      this._state = raw(ctx.state);
+      this._clock = raw(ctx.clock);
       const self = this;
       this.stepNow = () => self._step();
       this.verifyNative = (block, options = {}) => verifyNative(self, self._root.state, block, options);
@@ -11105,10 +11111,11 @@ TS：${r.layout.text}
         this.view.frame();
       });
     }
-    /** 当前的 World 数据（步外每次重新取，不缓存） */
+    /** 当前的 World 数据（步外每次重新 get，不缓存数据本身：state.restore、importJSON 会整个替换） */
     get data() {
-      if (this._stepData) return this._stepData;
-      const state = this._root.state;
+      const self = raw(this);
+      if (self._stepData) return self._stepData;
+      const state = self._state;
       let data = state.get("world");
       if (!data) {
         state.set("world", initData());
@@ -11117,16 +11124,18 @@ TS：${r.layout.text}
       return data;
     }
     get dt() {
-      return this._stepData ? this._stepDt : this._root.clock.fixedStep;
+      const self = raw(this);
+      return self._stepData ? self._stepDt : self._clock.fixedStep;
     }
     get tick() {
-      return this.data.tick;
+      return raw(this).data.tick;
     }
     get time() {
-      return this.data.tick * this.dt;
+      const self = raw(this);
+      return self.data.tick * self.dt;
     }
     get vars() {
-      return this.data.vars;
+      return raw(this).data.vars;
     }
     /** 挂载 id 对应的单元（展示用）；w.spawn 生成的实体没有挂载，记为 (world) */
     unitOfMount(mount) {
@@ -11161,7 +11170,7 @@ TS：${r.layout.text}
     // ---------------------------------------------------------------- 流程（16.2）
     /** 当前流程状态（只读快照）；没有 flow 时为 play */
     get flow() {
-      const f = this.data.flow ?? initialFlow();
+      const f = raw(this).data.flow ?? initialFlow();
       return { state: f.state, params: f.params, base: f.base };
     }
     /** scene 求值用的状态名与参数 */
@@ -11385,7 +11394,7 @@ TS：${r.layout.text}
     }
     /** 是否处于叠加状态（模拟不走） */
     get overlayActive() {
-      return !!this._overlay();
+      return !!raw(this)._overlay();
     }
     /** 碰撞表或等待销毁的集合变了就发给原生侧（18.6）；与 TS 的 w.move 用同一时刻的碰撞表 */
     _syncNativeBodies() {
@@ -11591,35 +11600,39 @@ TS：${r.layout.text}
       this._pending.push(id);
     }
     get(id) {
-      const e = this.data.entities[id];
-      return e && !this._pendingSet.has(id) ? e : void 0;
+      const self = raw(this);
+      const e = self.data.entities[id];
+      return e && !self._pendingSet.has(id) ? e : void 0;
     }
     /** 预制件链上的名字（按登记表版本缓存） */
     chain(prefab) {
-      if (this._chainVersion !== this.registry.version) {
-        this._chains.clear();
-        this._chainVersion = this.registry.version;
+      const self = raw(this);
+      if (self._chainVersion !== self.registry.version) {
+        self._chains.clear();
+        self._chainVersion = self.registry.version;
       }
-      let chain = this._chains.get(prefab);
-      if (!chain) this._chains.set(prefab, chain = this.registry.chain(prefab));
+      let chain = self._chains.get(prefab);
+      if (!chain) self._chains.set(prefab, chain = self.registry.chain(prefab));
       return chain;
     }
     /** filter 匹配实体的标签，或它预制件链上的任一名字；省略时匹配全部 */
     matches(e, filter) {
       if (filter === void 0) return true;
-      return e.tags.includes(filter) || this.chain(e.prefab).includes(filter);
+      return e.tags.includes(filter) || raw(this).chain(e.prefab).includes(filter);
     }
     query(filter) {
+      const self = raw(this);
       const out = [];
-      const entities = this.data.entities;
+      const entities = self.data.entities;
+      const pending = self._pendingSet;
       for (const key in entities) {
         const e = entities[key];
-        if (!this._pendingSet.has(e.id) && this.matches(e, filter)) out.push(e);
+        if (!pending.has(e.id) && self.matches(e, filter)) out.push(e);
       }
       return out;
     }
     count(filter) {
-      return this.query(filter).length;
+      return raw(this).query(filter).length;
     }
     // ---------------------------------------------------------------- 事件
     // ---------------------------------------------------------------- 碰撞（17.4）
@@ -12815,10 +12828,10 @@ TS：${r.layout.text}
           report(`${sourcePrefix(el.source)}<button> 的回调出错：${error?.message ?? error}`);
         }
       };
-      const sliderValue = (el, raw) => {
+      const sliderValue = (el, raw2) => {
         const p = el.props;
         const min = Number(p.min ?? 0), max = Number(p.max ?? 1);
-        let v = Math.max(Math.min(min, max), Math.min(Math.max(min, max), raw));
+        let v = Math.max(Math.min(min, max), Math.min(Math.max(min, max), raw2));
         if (Number(p.step) > 0) v = min + Math.round((v - min) / Number(p.step)) * Number(p.step);
         return v;
       };
