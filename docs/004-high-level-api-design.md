@@ -2085,7 +2085,7 @@ games/saltline/
 | 关卡（level） | 一关：地图 + 时段 + 天气 + 布置。同一张地图换时段、天气、布置就是另一关 | 游戏：saltline 的 `<Level>`（`parts/level.tsx`）与 `data/level.json` |
 | 布置 | 一关在地图上的点位：出生点、目标（中继）、敌人出生点、撤离点、标题镜头路线 | 游戏：`level.json` |
 | 流程状态（flow state） | 标题、一局、暂停这类大的切换，切换时场景按 key 重建 | `defineGame.flow` |
-| 阶段（phase） | 一局里的小阶段（开场、交战、阵亡、撤离），由导演切换，不重建场景 | saltline 的 `vars.sl.phase` |
+| 阶段（phase） | 一局里的小阶段（开场、交战、阵亡、撤离），由导演切换，不重建场景 | saltline 的 `play` 子状态（`play.intro` 等，23.12；原为 `vars.sl.phase`） |
 | 导演（director） | 按关卡的布置推进一局：开场、刷敌、目标、撤离、结算 | saltline 的 `slDirector` |
 | 外观积木 | 只有表现（`view`）的积木，例如 harbor 的 `harborLook` | 套件 |
 
@@ -2184,7 +2184,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
 
 第 6 步（导演逻辑）：
 
-- 阶段。`game.tsx` 的 `flow` 只有三个状态：`title`、`play`、`paused`（`pause: true` 的叠加状态）。intro、playing、dead、complete 是 `play` 里的子阶段，放在 `w.vars.sl.phase`。dead、complete 不做成叠加状态：原版阵亡后敌人照常移动、已发出的弹道飞完，敌人回归测试也依赖这一点。`phaseOf(w)` 合成旧的六个阶段名（flow 为 `play` 时取 `sl.phase`，否则取 flow 状态名），hud、menu、world 和积木都用它。
+- 阶段。`game.tsx` 的 `flow` 只有三个状态：`title`、`play`、`paused`（`pause: true` 的叠加状态）。intro、playing、dead、complete 是 `play` 里的子阶段，放在 `w.vars.sl.phase`。dead、complete 不做成叠加状态：原版阵亡后敌人照常移动、已发出的弹道飞完，敌人回归测试也依赖这一点。`phaseOf(w)` 合成旧的六个阶段名（flow 为 `play` 时取 `sl.phase`，否则取 flow 状态名），hud、menu、world 和积木都用它。（第 23 章有了子状态后，这四个子阶段迁成了 `play` 的子状态，`sl.phase` 删除，见 23.12。）
 
   ```ts
   flow: { start: 'title', states: {
@@ -2784,7 +2784,7 @@ Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27
 
 - 一个游戏只有一个 scene 和一个 ui，不同关卡、大厅、对局的内容全写在同一个函数里，靠 `if (s.state === ...)`、`w.flow.state` 分支（hello-tsx 的 ui 就是一串 if）。
 - controls 全局一份。第三关换成坦克式操控、大厅里不响应移动，只能在积木里判断状态。
-- 流程只有一层。saltline 的 intro、playing、dead、complete 放不进 flow，只好写进 `vars.sl.phase` 自己管（19 章）；“每关都有开场、进行、结算”这种重复结构没法复用。
+- 流程只有一层。saltline 的 intro、playing、dead、complete 放不进 flow，只好写进 `vars.sl.phase` 自己管（19 章，现已迁成 play 的子状态，见 23.12）；“每关都有开场、进行、结算”这种重复结构没法复用。
 - 没有按状态作用域的变量。本关计时、本关失误数要在 enter 里手动清零，忘了就带到下一关。
 - `w.spawn` 的实体只在进入新状态时全部清掉，没法表达“对局里生成的东西在对局内的阶段切换时保留”。
 
@@ -2926,9 +2926,24 @@ defineGame({
 
 - `games/levels-tsx`（闯关）：标题，三关，结束。每关用同一个关卡模板生成子状态 intro（横幅，屏蔽移动）、play、clear（叠加结算）、paused（叠加暂停，`resume: '^'`）。草地关用 topdown 移动；迷宫关有危险地砖，踩到回起点、失误加一；第三关换成坦克式操控（左右转向、前后移动，带自己的触屏按钮）。关卡变量（本关用时、失误）进入时重置，游戏级变量（总用时、总失误）跨关累计，结束界面显示汇总。过关条件都是走到终点。
 - `games/lobby-tsx`（房间对战）：标题，大厅（父状态带顶栏；子状态 maps 选地图、room 调 bot 数后开始），对局 `match` 以参数接收地图名和 bot 数，地图来自 `data/maps.json`；对局内 warmup（倒计时，不能动）、live（先到旗子的赢）、over（叠加记分板，回房间或再来一局）。暂停 paused 放在顶层：`match.live` 的 `pause: 'paused'` 往外解析到它，`resume: '^'` 回到 live，`leave: 'lobby.room'` 回房间。选过的地图、bot 数存在游戏级 vars（GameInstance）里，回到房间时还在。
+- saltline 的阶段迁成 `play` 的子状态（原为 `vars.sl.phase`，19 章第 6 步）：
+
+  ```ts
+  flow: { start: 'title', states: {
+    title: { on: { slStart: 'play' } },
+    play: { start: 'intro', on: { slPause: 'paused', slRetry: 'play', slRestart: 'play', slTitle: 'title' },
+            states: { intro: {}, playing: {}, dead: {}, complete: {} } },
+    paused: { pause: true, on: { slResume: '^', slRestart: 'play', slTitle: 'title' } },
+  } }
+  ```
+
+  - 子状态都不带 scene：游戏级 scene 在子状态之间切换时只按参数对比，玩家、敌人、弹道都不动，导演的 `init` 也不重跑，与原来改 `sl.phase` 的效果相同。dead、complete 仍然不是叠加状态（敌人照常移动、弹道飞完）。
+  - 导演切阶段改为 `w.goto('play.playing')` 等，同时把 `sl.t` 清零。`goto` 在步末应用，原来改完 `sl.phase` 也是本步直接 return，所以下一步看到的阶段与原来一致。导演的 `init` 只在进入 `play`（自动下降到 `play.intro`）或 `title` 时跑，判断用 `w.flow.path[0]`，重试读 `w.flow.params.mode`（链上合并的参数）。
+  - `phaseOf(w)`：flow 状态为 title、paused 时就是它；否则取 base 的第二段（`play.dead` → dead），没有 flow 时为 playing。hud、menu、audio、玩家积木照旧用它，不用改。
+  - 继续游戏必须用 `'^'`：base 是 `play.playing` 这类叶子，写 `slResume: 'play'` 会被当成重新进入 play。`slRestart` 从暂停发出时目标是 `play`，与 base 不同，所以带不带载荷都是重新进入（原来必须带载荷）。
+  - 存档、热重载里旧的 flow 状态 `play` 不再是叶子，按冷启动校正回到标题并打一条警告；`sl` 里多出的 `phase` 字段无害。pot test 的 `expect.flow` 与 hash 随之变化，vars 不变。
 
 ### 23.13 暂不做
 
 - 按状态的加载与过场（UE 的过渡地图、加载画面场景）：现在切换是同步的，大场景的预热只在启动加载期做（17.13）。以后可以给状态加 `load`，切换时先进入过渡状态。
 - 挂起父场景（JRPG 从大地图进战斗，回来时大地图原样）：现在离开即删除。暂时的做法是在 `exit` 里把需要的位置、状态存进游戏级 vars，回来时在 scene 或 `enter` 里恢复。
-- saltline 的 `vars.sl.phase` 可以迁成 play 的子状态，这次不改。
