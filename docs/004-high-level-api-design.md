@@ -2707,3 +2707,35 @@ Web 宿主为了与 Unity 一致，把雨丝（web/rain.ts）、粒子迸发（w
 
 gfx 不可用时游戏仍能运行，只是没有雨丝和粒子；`gfx.supported` 为假时 Runner 已有告警（加载 pot_gfx 失败的日志），不另加提示。
 
+## 22. Unity gfx 宿主的性能
+
+### 22.1 问题
+
+Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27~28 帧（960×540，q2）。Profiler 中 PotGfx 的每个 pass 约 8ms，主相机和平面反射相机各有一套 Opaque、Transparent pass。
+
+原因是 GfxPass 每画一个 draw，都要取网格的顶点、索引缓冲指针和每张贴图的指针，实例绘制还要取实例缓冲的指针（`GetNativeVertexBufferPtr`、`GetNativeIndexBufferPtr`、`GetNativeTexturePtr`、`GetNativeBufferPtr`）。多线程渲染下，这几个调用每次都要等渲染线程同步：实测约 9µs，渲染线程忙时更久，而读普通 Mesh 属性只要约 0.3µs。两台相机每帧合计要调用上千次。
+
+### 22.2 做法
+
+- 在一次渲染内缓存原生指针。PotRenderDriver 订阅 `RenderPipelineManager.beginContextRendering` / `endContextRendering`，在开始时打开缓存、清空，结束时关闭缓存、清空。这段时间包住一次渲染的所有相机，中间不运行游戏脚本，资源不会被替换。
+- 普通贴图、网格、GraphicsBuffer 在一次渲染内复用指针。RenderTexture 可能在打包或后处理里重建，所以只在一次 `Pack` / `RunPost` 内缓存。取到的指针为 0 时不缓存。烘焙等渲染之外的路径不开缓存，每次照旧去取。
+- GfxPass、PostPass 设置 `profilingSampler`，在 Profiler 里分别显示为 `PotGfx.Opaque`、`PotGfx.Transparent`、`PotGfx.Planar.Opaque`、`PotGfx.Planar.Transparent`、`PotGfx.Post`，不再显示为 `Unnamed_ScriptableRenderPass`。这一项只在 Unity 6 以前生效，Unity 6 用 AddUnsafePass 时给的名字。
+- `PotGfx.FrameStats()` 返回上一次渲染的统计“draw 数,实际取指针次数,缓存命中次数”，测量时可以通过 Dev Server 的 eval 读取。
+
+### 22.3 实测
+
+条件：Runner，saltline 仓库内机位 [-2,0,19.5]、yaw 90，960×540，q2，暂停菜单，窗口激活（失焦时 Runner 会被限速到约 4 帧，不能用来测量）。
+
+- 帧率：27~28 升到 42.7（三次测量分别为 42.6、42.7、42.7）。
+- FrameStats：113 个 draw，实际取指针 294 次，缓存命中 842 次。
+- 画面：反射、阴影、后处理、实例化物体与优化前一致。右墙红蓝跳变均值为 7.07，与修复摩尔纹后的 7.40 持平。日志无异常。
+
+其他实验，作为后续参考：
+
+- 平面反射：分辨率降到 0.1 时只有 27.7 帧，说明瓶颈不在像素。隔 2 帧渲染一次是 31.9 帧，隔 3 帧是 33.7 帧，完全不渲染是 38.6 帧（以上都是加缓存前的数据）。PotRender 的 UpdatePlanar 每帧会在 LateUpdate 里重设反射相机的 far 与 cullingMask，所以在外部改这两项不会生效。
+- JS 侧：PotRuntime.Update 每帧约 10.7ms，其中界面树重建约 8ms（暂停菜单时测得），是下一个大头，尚未处理。
+
+### 22.4 realistic 的色差与摩尔纹
+
+- 镜头色差（`uCA`）原来直接按通道错位全分辨率画面。屏幕边缘的偏移约半像素，瓦楞板这类 2~3 像素周期的细纹，R、B 通道恰好反相，就成了红蓝摩尔纹。现在改为只错位 1/4 分辨率模糊图（bloom 降采样 `d1`）的低频部分（提交 15ec51a）。
+- 受伤时的整幅通道错位（`uDamage`）仍作用在全分辨率画面上。玩家带伤时（实测 `uDamage` 为 0.11，暂停菜单下不会消退），瓦楞墙同样会出现红蓝条纹，跳变均值为 20.9；`uDamage` 置 0 后降到 7.07。尚未处理。
