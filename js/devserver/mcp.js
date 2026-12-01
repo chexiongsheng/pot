@@ -29,6 +29,8 @@ const tools = [
   { name: 'pot_time', description: '控制游戏时间。action: get | pause | resume | step（frames）| scale（value）', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['get', 'pause', 'resume', 'step', 'scale'] }, frames: { type: 'number' }, value: { type: 'number' } } } },
   { name: 'pot_input', description: '注入虚拟输入。action: axis（name,x,y,frames 可选）| key（name, mode: down/up/tap）| text（text：键入的文字，\\b 退格、\\n 回车）| clear', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['axis', 'key', 'text', 'clear'] }, name: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, frames: { type: 'number' }, mode: { type: 'string', enum: ['down', 'up', 'tap'] }, text: { type: 'string' } }, required: ['action'] } },
   { name: 'pot_screenshot', description: '截取 Runner 当前画面（PNG）', inputSchema: { type: 'object', properties: { width: { type: 'number', description: '缩放到的宽度，默认 640' } } } },
+  { name: 'pot_perf', description: '性能概况：采样 seconds 秒（默认 3）的帧率、帧间隔、JS tick 与其中 UI 提交耗时、tick 之外的时间，附宿主快照（窗口是否激活、帧率上限、vSync、分辨率、画质、gfx 统计、V8 inspector 端口）和判读提示。先用它分清是 JS 还是渲染的问题；窗口未激活时 Runner 会被限速，数据不可比', inputSchema: { type: 'object', properties: { seconds: { type: 'number' } } } },
+  { name: 'pot_profile', description: 'JS CPU profile：连 Runner 的 V8 inspector（Runner 需以 -potJsDebug=9229 启动）采样 seconds 秒（默认 3），存 .cpuprofile，返回自身耗时、包含耗时、库内耗时（cordis 代理、vendor、Puerts 胶水）按最近的项目调用方归并，以及同期 pot perf 的每帧毫秒。focus 为函数名或“文件:行”片段时再给出它的调用方与三层调用链', inputSchema: { type: 'object', properties: { seconds: { type: 'number' }, focus: { type: 'string' }, top: { type: 'number' }, out: { type: 'string', description: '.cpuprofile 输出路径，默认当前目录 profile.cpuprofile' }, inspect: { type: 'number', description: 'inspector 端口，默认取 Runner 上报的' }, host: { type: 'string' } } } },
 ]
 
 async function callTool(api, name, args = {}) {
@@ -74,6 +76,12 @@ async function callTool(api, name, args = {}) {
     case 'pot_time': return api.call({ type: 'time', ...args })
     case 'pot_input': return api.call({ type: 'input', ...args })
     case 'pot_screenshot': return api.call({ type: 'screenshot', width: args.width ?? 640 })
+    case 'pot_perf': {
+      const ms = Math.round(Number(args.seconds ?? 3) * 1000)
+      const res = await api.call({ type: 'perf', ms, timeout: ms + 20000 })
+      return res.ok ? { ...res, text: require('./profile').formatPerf(res.data) } : res
+    }
+    case 'pot_profile': return require('./profile').runProfile(api, { ms: Math.round(Number(args.seconds ?? 3) * 1000), focus: args.focus, top: args.top, out: args.out, inspect: args.inspect, host: args.host })
     default: throw new Error(`未知工具：${name}`)
   }
 }
@@ -82,6 +90,7 @@ function toContent(name, result) {
   if (name === 'pot_screenshot' && result?.ok && result.data?.png) {
     return [{ type: 'image', data: result.data.png, mimeType: 'image/png' }, { type: 'text', text: `${result.data.width}x${result.data.height}` }]
   }
+  if ((name === 'pot_perf' || name === 'pot_profile') && result?.ok && result.text) return [{ type: 'text', text: result.text }]
   return [{ type: 'text', text: JSON.stringify(result, null, 2) }]
 }
 

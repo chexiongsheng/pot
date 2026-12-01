@@ -54,6 +54,7 @@ export function createUnityHost(): Host {
     nativeStep: (name, buf) => Pot.PotNative.Step(name, buf),
     nativeBodies: (buf) => Pot.PotNative.Bodies(buf),
     now: () => Pot.PotNative.Now(),
+    perfStats: () => H.PerfStats(),
     engine: {
       spawn: (shape, name, parent) => S.Spawn(shape, name, parent),
       destroy: (id) => S.Destroy(id),

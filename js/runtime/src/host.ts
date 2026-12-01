@@ -203,5 +203,10 @@ export interface Host {
   nativeBodies?(buf: Float64Array): void
   /** 高精度时间（毫秒，起点任意），用于 verify 的计时；不实现时用 performance.now 或 Date.now */
   now?(): number
+  /**
+   * 宿主侧性能快照（pot perf，004 第 22.6 节），JSON 对象字符串：窗口是否激活、帧率上限、垂直同步、分辨率、画质、
+   * 显卡与图形 API、是否多线程渲染、gfx 统计、V8 inspector 端口等，字段由宿主决定。不实现时 pot perf 只报 JS 侧
+   */
+  perfStats?(): string
   engine: Engine
 }

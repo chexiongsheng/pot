@@ -57,6 +57,13 @@ export function currentRuntime() {
   return current
 }
 
+/** 宿主的高精度时间（毫秒）：host.now，没有时 performance.now，再没有用 Date.now */
+export function hostNow(host: Host): () => number {
+  if (host.now) return () => host.now!()
+  const p = (globalThis as any).performance
+  return p && typeof p.now === 'function' ? () => p.now() : () => Date.now()
+}
+
 /** 用闭包把宿主等参数传给服务构造函数（cordis 的第二个参数留给 config） */
 function bind<T extends new (...args: any[]) => any>(Base: T, ...args: any[]): T {
   const Bound: any = class extends (Base as any) {
@@ -74,6 +81,11 @@ export class Runtime {
   status: 'idle' | 'starting' | 'running' | 'failed' | 'stopped' = 'idle'
   /** 启动阶段失败的单元 */
   readonly failures: { name: string; error: string }[] = []
+  /**
+   * 性能探针（pot perf，004 第 22.6 节）：设置后每次 tick 结束回报本次 tick 与其中 UI 提交的耗时（毫秒），
+   * 计时用 host.now（没有时 performance.now / Date.now）。不设置时 tick 不计时
+   */
+  probe?: (tickMs: number, uiMs: number) => void
 
   constructor(readonly host: Host, readonly options: RuntimeOptions = {}) {
     this.root = new Context()
@@ -171,6 +183,10 @@ export class Runtime {
   }
 
   tick(dt: number) {
+    const probe = this.probe
+    const now = probe ? hostNow(this.host) : undefined
+    const t0 = now ? now() : 0
+    let uiMs = 0
     const clock = this.root.clock
     const frame = clock.frame
     // 先放行等帧的加载（热重载中 async 单元的 loading.step）
@@ -180,9 +196,12 @@ export class Runtime {
     clock.tick(dt)
     // 只有游戏帧推进（update 执行过）才提交 UI；暂停/冻结时保留上一帧画面
     if (clock.frame !== frame) {
+      const u0 = now ? now() : 0
       this.root.input.drawTouch(this.root.ui)
       this.root.ui.flush()
+      if (now) uiMs = now() - u0
     }
+    if (probe && now) probe(now() - t0, uiMs)
   }
 
   /** 卸载所有单元（服务保留，state 保留） */

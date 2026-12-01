@@ -33,6 +33,10 @@
  *   pot input axis <name> <x> <y> [frames] | input key <name> [down|up|tap] | input text <文字> | input clear
  *                                           input text 里 \n 为回车、\b 为退格
  *   pot screenshot [输出文件.png] [宽度]
+ *   pot perf [秒=3] [--json]               帧率、帧间隔、JS tick 与 UI 提交耗时、宿主快照（窗口激活、帧率上限、gfx 统计）与判读提示
+ *   pot profile [秒=3] [--focus 函数名或 文件:行] [--top 25] [--out profile.cpuprofile] [--inspect 9229] [--host IP] [--json]
+ *                                           连 Runner 的 V8 inspector 采 JS CPU profile（Runner 需以 -potJsDebug=9229 启动），
+ *                                           汇总自身/包含耗时、库内耗时按项目调用方归并，同时跑 pot perf 给出每帧毫秒
  *
  * Runner 不依赖 Dev Server：直接运行 PotRunner.exe <游戏目录> 即可试玩，改源码自动热重载。
  */
@@ -272,6 +276,22 @@ async function main() {
     case 'plugins':
     case 'leaks':
       return exitBy(await api.call({ type: command }))
+    case 'perf': {
+      const ms = Math.round(Number(args[0] ?? 3) * 1000)
+      const res = await api.call({ type: 'perf', ms, timeout: ms + 20000 })
+      if (!res.ok || flags.json) return exitBy(res)
+      return print(require('./profile').formatPerf(res.data))
+    }
+    case 'profile': {
+      const res = await require('./profile').runProfile(api, {
+        ms: Math.round(Number(args[0] ?? 3) * 1000),
+        out: flags.out, top: flags.top, focus: flags.focus, interval: flags.interval,
+        host: flags.host, inspect: flags.inspect, perf: !flags['no-perf'],
+      })
+      if (!res.ok) return exitBy(res)
+      if (flags.json) return exitBy({ ok: true, data: res.data })
+      return print(res.text)
+    }
     case 'time': {
       const [action = 'get', n] = args
       return exitBy(await api.call({ type: 'time', action, frames: n && +n, value: n && +n }))

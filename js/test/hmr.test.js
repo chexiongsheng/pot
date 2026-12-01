@@ -194,6 +194,28 @@ test('agent：eval / state / plugins / query / time / reload', async () => {
   assert.equal(ctx.host.sent[0].type, 'result')
 })
 
+test('agent：perf 按宿主帧采样帧间隔与 tick 耗时，同一时间只允许一次，采完卸下探针', async () => {
+  const ctx = await startHello()
+  const first = ctx.pot.devtools.handle({ id: 1, type: 'perf', ms: 200 })
+  const second = await run(ctx.runtime, ctx.pot.devtools.handle({ id: 2, type: 'perf', ms: 200 }))
+  assert.equal(second.ok, false)
+  assert.match(second.error, /正在采样/)
+  let done = false
+  first.then(() => { done = true })
+  for (let i = 0; i < 400 && !done; i++) {
+    await new Promise((r) => setTimeout(r, 2))
+    ctx.runtime.tick(1 / 60)
+  }
+  const r = await first
+  assert.equal(r.ok, true, r.error)
+  assert.ok(r.data.ms >= 200 && r.data.frames > 0)
+  assert.ok(r.data.tickMs.avg >= 0 && r.data.tickMs.p95 >= r.data.tickMs.p50)
+  assert.ok(r.data.frameMs.avg > 0 && r.data.fps > 0)
+  assert.equal(r.data.host, null, '测试宿主没有 perfStats')
+  assert.ok(Array.isArray(r.data.hints))
+  assert.equal(ctx.runtime.probe, undefined)
+})
+
 test('changed()：Runner 文件监听入口，结果写日志并发 reload 事件', async () => {
   const ctx = await startHello()
   edit(ctx, PLAYER, (c) => c.replace('#4fc3f7', '#123456'))

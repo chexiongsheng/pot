@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using UnityEngine;
 using UnityEngine.Scripting;
 
@@ -68,6 +69,31 @@ namespace Pot
         {
             PotRuntime.LoadProgress = (float)progress;
             PotRuntime.LoadText = text ?? "";
+        }
+
+        /// <summary>
+        /// 性能快照（pot perf，JS 侧见 host.perfStats）：窗口是否激活、后台是否继续跑、帧率上限、垂直同步、分辨率、画质、
+        /// 显卡与图形 API、是否多线程渲染、上一次渲染的 gfx 统计（draw 数,实际取原生指针次数,缓存命中次数）、V8 inspector 端口
+        /// </summary>
+        [Preserve]
+        public static string PerfStats()
+        {
+            var level = QualitySettings.GetQualityLevel();
+            var names = QualitySettings.names;
+            var sb = new StringBuilder(256);
+            sb.Append("{\"focused\":").Append(Application.isFocused ? "true" : "false");
+            sb.Append(",\"runInBackground\":").Append(Application.runInBackground ? "true" : "false");
+            sb.Append(",\"targetFrameRate\":").Append(Application.targetFrameRate);
+            sb.Append(",\"vSync\":").Append(QualitySettings.vSyncCount);
+            sb.Append(",\"width\":").Append(Screen.width).Append(",\"height\":").Append(Screen.height);
+            sb.Append(",\"quality\":").Append(Json.Quote(level >= 0 && level < names.Length ? names[level] : level.ToString()));
+            sb.Append(",\"gpu\":").Append(Json.Quote(SystemInfo.graphicsDeviceName));
+            sb.Append(",\"api\":").Append(Json.Quote(SystemInfo.graphicsDeviceType.ToString()));
+            sb.Append(",\"multithreaded\":").Append(SystemInfo.graphicsMultiThreaded ? "true" : "false");
+            sb.Append(",\"gfx\":").Append(Json.Quote(PotGfx.FrameStats() ?? ""));
+            sb.Append(",\"jsDebugPort\":").Append(PotRuntime.JsDebugPort);
+            sb.Append('}');
+            return sb.ToString();
         }
     }
 }

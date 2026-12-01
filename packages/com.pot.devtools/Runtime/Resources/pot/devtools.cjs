@@ -1344,6 +1344,48 @@ ${code}
     }
     return fn(...values);
   }
+  function spread(values) {
+    if (!values.length) return { avg: 0, p50: 0, p95: 0, max: 0 };
+    const sorted = [...values].sort((a, b) => a - b);
+    const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+    const r = (v) => Math.round(v * 100) / 100;
+    return { avg: r(values.reduce((s, v) => s + v, 0) / values.length), p50: r(at(0.5)), p95: r(at(0.95)), max: r(sorted[sorted.length - 1]) };
+  }
+  function perfReport(rt, wallMs, frames, ticks, uis) {
+    let host = null;
+    try {
+      const text = rt.host.perfStats?.();
+      host = text ? JSON.parse(text) : null;
+    } catch (error) {
+      host = { error: String(error?.message ?? error) };
+    }
+    const frame = spread(frames);
+    const tick = spread(ticks);
+    const ui = spread(uis);
+    const fps = frames.length ? Math.round(frames.length / frames.reduce((s, v) => s + v, 0) * 1e4) / 10 : 0;
+    const other = Math.round(Math.max(0, frame.avg - tick.avg) * 100) / 100;
+    const share = frame.avg > 0 ? Math.round(tick.avg / frame.avg * 100) : 0;
+    const hints = [];
+    const cap = Number(host?.targetFrameRate ?? 0);
+    if (host?.focused === false && fps < (cap > 0 ? cap * 0.5 : 30)) hints.push(`Runner 窗口没有激活，帧率只有 ${fps}，可能被系统限速（后台窗口常降到约 4 帧），这次数据不能拿来比较；激活窗口后重测`);
+    if (host?.vSync > 0) hints.push(`开了垂直同步（vSyncCount=${host.vSync}），帧率受屏幕刷新率限制`);
+    if (cap > 0 && fps >= cap * 0.95) hints.push(`帧率已到上限 ${cap}，tick 之外的时间里有等待；比较优化效果看 tickMs，或用 pot profile`);
+    if (share >= 50) hints.push(`JS tick 占帧时间 ${share}%（其中 UI 提交 ${ui.avg}ms），用 pot profile 找 JS 热点`);
+    else if (!(cap > 0 && fps >= cap * 0.95)) hints.push(`JS tick 只占帧时间 ${share}%，主要开销在 tick 之外（C#、渲染提交、等渲染线程），用 Unity Profiler 看 PotGfx.* 等采样`);
+    if (frame.p95 > frame.avg * 2 && frame.p95 > 20) hints.push(`帧时间抖动大（p95 ${frame.p95}ms，均值 ${frame.avg}ms），可能有 GC 或加载卡顿`);
+    return {
+      ms: Math.round(wallMs),
+      frames: frames.length,
+      fps,
+      frameMs: frame,
+      tickMs: tick,
+      uiMs: ui,
+      otherMs: other,
+      jsShare: share,
+      host,
+      hints
+    };
+  }
   async function applyChanges(rt, paths, checkLeaks2 = true) {
     const names = /* @__PURE__ */ new Set();
     const force = /* @__PURE__ */ new Set();
@@ -1446,6 +1488,32 @@ ${code}
     },
     plugins(_msg, rt) {
       return toPlain(rt.plugins.list(), 5);
+    },
+    /** pot perf（004 第 22.6 节）：采样 ms 毫秒（缺省 3000）的帧间隔与 JS tick 耗时。按宿主帧计，与游戏时钟暂停无关 */
+    perf(msg, rt) {
+      const ms = Math.max(200, Math.min(6e4, Number(msg.ms ?? 3e3) || 3e3));
+      if (rt.probe) throw new Error("已有一次 pot perf 正在采样");
+      const now2 = (0, import_core2.hostNow)(rt.host);
+      const frames = [], ticks = [], uis = [];
+      let first;
+      let last = 0;
+      return new Promise((resolve2, reject) => {
+        rt.probe = (tickMs, uiMs) => {
+          const t2 = now2();
+          if (first === void 0) first = t2;
+          else frames.push(t2 - last);
+          last = t2;
+          ticks.push(tickMs);
+          uis.push(uiMs);
+          if (t2 - first < ms) return;
+          rt.probe = void 0;
+          try {
+            resolve2(perfReport(rt, t2 - first, frames, ticks, uis));
+          } catch (error) {
+            reject(error);
+          }
+        };
+      });
     },
     query(msg, rt) {
       switch (msg.what ?? "info") {

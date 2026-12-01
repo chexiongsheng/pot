@@ -72,9 +72,21 @@ namespace Pot
 
         /// <summary>
         /// V8 inspector 端口：命令行 -potJsDebug=9229 或环境变量 POT_JS_DEBUG；没给时为 -1（不开）。
-        /// 开了以后可用 Chrome DevTools（chrome://inspect）或 CDP 客户端连上做断点与 CPU profile；不等待调试器连上。
+        /// 开了以后可用 Chrome DevTools（chrome://inspect）或 CDP 客户端连上做断点与 CPU profile（pot profile）；不等待调试器连上。
+        /// 端口只在创建 ScriptEnv 时生效，运行中不能再打开。
         /// </summary>
-        static int JsDebugPort()
+        public static int JsDebugPort
+        {
+            get
+            {
+                if (jsDebugPort == 0) jsDebugPort = ReadJsDebugPort();
+                return jsDebugPort;
+            }
+        }
+
+        static int jsDebugPort;
+
+        static int ReadJsDebugPort()
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
             return -1;
@@ -211,7 +223,7 @@ namespace Pot
             try
             {
                 backend = CreateBackend();
-                var debugPort = JsDebugPort();
+                var debugPort = JsDebugPort;
                 env = new ScriptEnv(backend, debugPort);
                 if (debugPort > 0) Debug.Log("[pot] V8 inspector 已在端口 " + debugPort + " 打开");
                 entries.Clear();

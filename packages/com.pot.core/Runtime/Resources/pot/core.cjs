@@ -134,6 +134,7 @@ var pot = (() => {
     getPropertyDescriptor: () => getPropertyDescriptor,
     getTraceable: () => getTraceable,
     hash: () => hash,
+    hostNow: () => hostNow,
     instanceLayout: () => instanceLayout,
     isBailed: () => isBailed,
     isConstructor: () => isConstructor,
@@ -12014,6 +12015,11 @@ TS：${r.layout.text}
   function currentRuntime() {
     return current;
   }
+  function hostNow(host) {
+    if (host.now) return () => host.now();
+    const p = globalThis.performance;
+    return p && typeof p.now === "function" ? () => p.now() : () => Date.now();
+  }
   function bind(Base, ...args) {
     const Bound = class extends Base {
       constructor(ctx) {
@@ -12032,6 +12038,11 @@ TS：${r.layout.text}
       __publicField(this, "status", "idle");
       /** 启动阶段失败的单元 */
       __publicField(this, "failures", []);
+      /**
+       * 性能探针（pot perf，004 第 22.6 节）：设置后每次 tick 结束回报本次 tick 与其中 UI 提交的耗时（毫秒），
+       * 计时用 host.now（没有时 performance.now / Date.now）。不设置时 tick 不计时
+       */
+      __publicField(this, "probe");
       this.root = new Context();
       current = this;
       const exporter = {
@@ -12136,15 +12147,22 @@ TS：${r.layout.text}
       return this;
     }
     tick(dt) {
+      const probe = this.probe;
+      const now = probe ? hostNow(this.host) : void 0;
+      const t0 = now ? now() : 0;
+      let uiMs = 0;
       const clock = this.root.clock;
       const frame = clock.frame;
       this.root.loading.pump();
       this.root.input.beginFrame();
       clock.tick(dt);
       if (clock.frame !== frame) {
+        const u0 = now ? now() : 0;
         this.root.input.drawTouch(this.root.ui);
         this.root.ui.flush();
+        if (now) uiMs = now() - u0;
       }
+      if (probe && now) probe(now() - t0, uiMs);
     }
     /** 卸载所有单元（服务保留，state 保留） */
     async stop() {
@@ -12232,6 +12250,7 @@ TS：${r.layout.text}
       nativeStep: (name, buf) => Pot.PotNative.Step(name, buf),
       nativeBodies: (buf) => Pot.PotNative.Bodies(buf),
       now: () => Pot.PotNative.Now(),
+      perfStats: () => H.PerfStats(),
       engine: {
         spawn: (shape2, name, parent) => S.Spawn(shape2, name, parent),
         destroy: (id) => S.Destroy(id),

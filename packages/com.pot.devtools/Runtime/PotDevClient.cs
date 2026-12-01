@@ -182,6 +182,7 @@ namespace Pot.Dev
             var hello = "{\"type\":\"hello\",\"platform\":" + Json.Quote(Application.platform.ToString())
                 + ",\"unity\":" + Json.Quote(Application.unityVersion)
                 + ",\"device\":" + Json.Quote(SystemInfo.deviceModel)
+                + ",\"jsDebugPort\":" + PotRuntime.JsDebugPort
                 + ",\"game\":" + CurrentGame() + "}";
             var url = Url;
             if (takeoverNext)

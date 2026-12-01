@@ -10,7 +10,7 @@ const path = require('path')
 const { WebSocketServer } = require('ws')
 
 /** 由 Runner 的 JS 运行时处理 */
-const JS_SIDE = new Set(['reload', 'changed', 'eval', 'state', 'leaks', 'plugins', 'query', 'time', 'world', 'record', 'verify'])
+const JS_SIDE = new Set(['reload', 'changed', 'eval', 'state', 'leaks', 'plugins', 'query', 'time', 'world', 'record', 'verify', 'perf'])
 /** 由 Runner 的 C# 侧处理 */
 const RUNNER_SIDE = new Set(['open', 'restart', 'home', 'screenshot', 'input'])
 
@@ -95,6 +95,7 @@ class DevServer {
     this.maxLogs = 1000
     this.runner = null
     this.runnerInfo = null
+    this.runnerAddress = null
     this.game = null
     this.pending = new Map()
     this.callId = 0
@@ -229,6 +230,8 @@ class DevServer {
       try { takeover ? prev.close(BUSY_CODE, 'runner-replaced') : prev.terminate() } catch {}
     }
     this.runner = socket
+    // Runner 的 IP（pot profile 据此连它的 V8 inspector）；本机为 127.0.0.1
+    this.runnerAddress = String(req?.socket?.remoteAddress ?? '').replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1') || null
     socket.off('message', early)
     socket.on('message', (raw) => this._onRunnerMessage(raw))
     for (const raw of queued) this._onRunnerMessage(raw)
@@ -243,6 +246,7 @@ class DevServer {
     if (this.runner !== socket) return
     this.runner = null
     this.runnerInfo = null
+    this.runnerAddress = null
     this.game = null
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer)
@@ -292,7 +296,7 @@ class DevServer {
     return {
       root: this.root,
       port: this.port,
-      runner: this.runner ? { connected: true, ...info } : { connected: false },
+      runner: this.runner ? { connected: true, address: this.runnerAddress ?? null, ...info } : { connected: false },
       rejected: this.rejected ?? null,
       game: this.game,
       lastReload: this.lastReload,
