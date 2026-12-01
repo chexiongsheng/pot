@@ -1197,7 +1197,9 @@ namespace Pot
         {
             var go = Get(id);
             if (go == null) return;
-            var light = go.GetComponent<Light>() ?? go.AddComponent<Light>();
+            // 不能用 ??：Unity 编辑器下 GetComponent 缺组件时返回“假 null”占位对象，?? 不走 Unity 重载的 ==，会跳过 AddComponent
+            var light = go.GetComponent<Light>();
+            if (light == null) light = go.AddComponent<Light>();
             switch (type)
             {
                 case "point": light.type = LightType.Point; break;
