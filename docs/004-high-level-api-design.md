@@ -2773,3 +2773,160 @@ Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27
 - Runner 没开 inspector 时报错，并提示加 `-potJsDebug=9229` 重启（端口只在创建 ScriptEnv 时生效）；连不上时提示检查是否有别的调试器占着连接。
 
 实测（Win64 Runner，saltline 暂停在 22.3 的机位）：`pot perf 3` 约 60 帧，JS tick 均值约 3.8ms（占帧时间约 22%），UI 提交约 0.06ms，gfx 113 个 draw；`pot profile 3` 中 JS 执行约占采样时间的 25%，cordis 代理的匿名函数自身约 1.4ms/帧，分散在多个调用方。不带 `-potJsDebug` 启动时 profile 给出上述报错，perf 的宿主行显示 inspector 未开。测试见 `js/test/hmr.test.js`（agent perf）和 `js/test/profile.test.js`（汇总）。
+
+## 23. 多场景、关卡与房间：状态自带内容与子状态
+
+### 23.1 现状与问题
+
+16.2 的流程是扁平状态机 `{ start, states: { 名字: { on, pause, enter } } }`，整个游戏只有一个 `scene` 和一个 `ui`。能做到的：用 `w.goto(状态, 参数)` 带参数进入状态，scene 按 `s.state`、`s.params` 求值（参数化关卡）；叠加状态做暂停、结算。
+
+做不到或很别扭的：
+
+- 一个游戏只有一个 scene 和一个 ui，不同关卡、大厅、对局的内容全写在同一个函数里，靠 `if (s.state === ...)`、`w.flow.state` 分支（hello-tsx 的 ui 就是一串 if）。
+- controls 全局一份。第三关换成坦克式操控、大厅里不响应移动，只能在积木里判断状态。
+- 流程只有一层。saltline 的 intro、playing、dead、complete 放不进 flow，只好写进 `vars.sl.phase` 自己管（19 章）；“每关都有开场、进行、结算”这种重复结构没法复用。
+- 没有按状态作用域的变量。本关计时、本关失误数要在 enter 里手动清零，忘了就带到下一关。
+- `w.spawn` 的实体只在进入新状态时全部清掉，没法表达“对局里生成的东西在对局内的阶段切换时保留”。
+
+常见的游戏组织形式：
+
+- 闯关：标题、第 1 关、第 2 关……每关场景不同，界面、操控也可能不同；每关内部又有开场、进行、结算。
+- 房间对战（CS 式）：标题、大厅（选地图、房间设置），开始后带着地图名和设置进入对局；对局内有热身、进行、记分板，结束回到房间。
+- 大地图加子场景（JRPG 的大地图与战斗、城镇）：进入子场景再回来，大地图要恢复原样。
+- 纯界面游戏（问答、卡牌）：多个界面页面，没有或只有很少的世界内容。
+
+### 23.2 成熟引擎的做法
+
+| 概念 | UE | Unity | Godot | 其他 | pot 对应 |
+|---|---|---|---|---|---|
+| 关卡、地图 | Level/Map，`OpenLevel` | Scene，`SceneManager.LoadScene` | `change_scene_to_packed` | Phaser 的 Scene | 带 `scene` 的流程状态 |
+| 每张图的规则、操控、HUD | 每张图配 GameMode（Pawn、PlayerController、HUD）；Enhanced Input 的 Mapping Context | 场景里的管理对象；Input System 的 Action Map 切换 | 场景根节点脚本、CanvasLayer | | 状态上的 `controls`、`ui`、`enter`、`exit` |
+| 跨关保留的数据 | GameInstance | `DontDestroyOnLoad`、常驻 Bootstrap 场景 | Autoload 单例 | | 游戏级 `vars`、游戏级 scene（常驻层） |
+| 关卡内的阶段 | GameMode 的 MatchState（WaitingToStart、InProgress、WaitingPostMatch）、StateTree | 自写状态机 | 自写状态机 | Bevy 的 SubStates、XState 的层级状态 | 子状态 `states` |
+| 叠加加载 | Level Streaming（常驻关卡加子关卡） | Additive 加载 | 实例化 PackedScene 加为子节点 | Phaser 多场景并行 | 游戏级 scene 加各层状态的 scene 同时挂着 |
+| 随状态清理的实体 | 换图时 Actor 随关卡销毁 | 换场景时对象销毁 | 换场景时节点释放 | Bevy 的 StateScoped 实体 | 状态挂载随状态删除；`w.spawn` 的实体归属最近的场景（23.6） |
+| 进入、离开回调 | BeginPlay、EndPlay | `sceneLoaded`、OnDestroy | `_ready`、`_exit_tree` | Bevy 的 OnEnter、OnExit | `enter`、`exit` |
+| 过渡 | Seamless Travel 的过渡地图 | 加载画面场景 | | | 暂不做（23.13） |
+
+取舍：
+
+- 不引入“场景资源”这一层。pot 的 scene 本来就是函数加数据，“一张地图”就是一个带 scene 的状态加参数，地图数据放在 data 里。
+- 用层级状态机（statechart）同时表达“关卡”和“关卡内阶段”，不另造 GameMode、MatchState 两套概念。状态上挂 scene、ui、controls、vars，相当于 UE 每张图配一个 GameMode。
+- 游戏级的 scene、ui、vars 是常驻层（GameInstance、Autoload、Bootstrap 场景），状态的内容叠在上面（Additive、Level Streaming）。
+
+### 23.3 写法
+
+状态可以自带内容，也可以嵌套子状态：
+
+```tsx
+defineGame({
+  vars: { total: 0 },                 // 游戏级：跨关保留
+  scene: () => <stage background="#202530" />,   // 常驻层，可以不写
+  ui: (w) => <text at="top-right">总分 {w.vars.total}</text>,
+  flow: {
+    start: 'title',
+    states: {
+      title: { ui: (w) => <Title />, on: { start: 'level1' } },
+      level1: {
+        scene: (s) => <Meadow />,     // 本关场景
+        ui: (w) => <Hud />,           // 本关界面
+        controls: { actions: { dash: 'leftshift' } },
+        vars: { lvlTime: 0 },         // 进入 level1 时重置
+        on: { retry: 'level1' },
+        start: 'intro',               // 缺省为第一个非叠加子状态
+        states: {
+          intro: { controls: { axes: { move: '' } }, ui: (w) => <Banner />, on: { go: 'play' } },
+          play: { on: { goal: 'clear' } },
+          clear: { pause: true, ui: (w) => <Clear />, on: { next: 'level2' } },
+        },
+      },
+      level2: { /* ... */ },
+    },
+  },
+})
+```
+
+状态定义的字段：
+
+- `on`、`pause`、`enter`：同 16.2。
+- `scene(s)`：本状态的场景，与游戏级 scene 同时挂着。挂载 id 为 `单元名/状态路径`（如 `game/level1`），覆盖层（16.7）也按这个 id 写。
+- `ui(w, ui)`：本状态的界面，与游戏级 ui 同时画。
+- `controls`：本状态的键位，叠在游戏的 controls 之上。
+- `vars`：本状态的变量及初值。进入本状态时重置为初值。
+- `exit(w)`：离开前调用（实体还在）。
+- `states`、`start`：子状态与初始子状态。
+
+叠加状态（`pause: true`）可以有 `on`、`ui`、`controls`，不能有 `states`、`scene`、`vars`；它的 `enter`、`exit` 不调用（同 16.2）。叠加状态可以写在别的状态的 `states` 里。
+
+### 23.4 状态路径与名字解析
+
+- 状态的身份是从顶层开始的点号路径：顶层的 `title`，子状态 `level1.play`。`w.flow.state`、`base`、pot test 的 `expect.flow`、`pot check` 逐个访问的都是路径。
+- 名字按作用域解析：不带点的名字，先找出发状态的子状态，再找它父状态的子状态（兄弟），依次往上直到顶层。带点的名字是从顶层开始的完整路径。
+- `on` 里的目标从声明它的状态出发解析；`w.goto` 从当前状态（含叠加状态）出发解析。所以每关都可以有同名的 `intro`、`play`、`clear`，`on: { goal: 'clear' }` 找到的是本关的 clear；用函数生成每关的子状态（关卡模板）即可复用。
+- 进入一个有子状态的状态时，按 `start` 一路下降到叶子状态。当前非叠加状态（base）总是叶子。
+- 事件冒泡：非叠加状态时从叶子往上找第一个声明了这个事件的状态；叠加状态时只看叠加状态自己的 `on`（暂停菜单不会触发底下状态的事件，同 16.2）。
+- `checkFlow` 递归校验：状态名是标识符；`on` 的目标能解析到；`start` 是自己的非叠加子状态；顶层 `start` 不能是叠加状态；叠加状态没有 `states`、`scene`、`vars`；`scene`、`ui`、`enter`、`exit` 是函数。
+
+### 23.5 切换
+
+请求切到状态 T（`w.goto` 或事件）时：
+
+1. T 是叠加状态：只改 `state` 与 `params`，不重建，同 16.2。当前在叠加状态、T 正是 base 且不带参数：恢复，同 16.2。
+2. 否则按 `start` 从 T 下降到叶子 L，得到新链（从顶层到 L 的路径）。旧链是旧 base 的链（叠加状态不算）。
+3. 保留层数 k = min(新旧链的公共前缀长度, T 在新链里的下标)。也就是说 T 本身与它下面的状态一定重新进入（`goto('level1')` 是重开本关，play 里 `retry: 'play'` 是重开 play），T 的祖先如果本来就在链上则保留。冷启动校正（状态已不在 flow 里时的强制切换）k 为 0。
+4. 离开的状态是旧链第 k 层起的部分，进入的状态是新链第 k 层起的部分。按顺序：
+   - 离开的状态自下而上调 `exit`。
+   - 清理（23.6）。
+   - 写入 `data.flow`：`state`、`base` 为 L，`params`、`baseParams` 为 L 自己的参数；有祖先时另写 `up: { 祖先路径: 参数 }`。T 的参数是请求带的参数，保留的祖先沿用原来的参数，其余进入的状态为 `{}`。扁平流程不写 `up`，数据与 hash 不变。
+   - 重新合成 controls（23.7）。
+   - 进入的状态自上而下把 `vars` 重置为初值。
+   - 重建场景：游戏级 scene 与新链上所有带 scene 的状态重新求值并对比（保留的状态只是对比，通常没有改动）。
+   - 进入的状态自上而下调 `enter`。
+5. 启动时进入初始状态（下降到叶子）不调 `enter`、不重置 vars（初值本来就是），同 16.2。
+
+### 23.6 清理与 spawn 的归属
+
+- k 为 0（换了顶层状态，含所有扁平流程的切换）：同 16.2，游戏级挂载只保留标了 keep 的记录，`w.spawn` 的实体全部删除，接触表清空。
+- k 大于 0（只换了子状态）：游戏级挂载不清理，只按新的参数重新对比；接触表只去掉涉及已删除实体的条目。
+- 状态挂载：离开且不再进入的状态，整个挂载删除（实体、记录、规则、stage）；重新进入的状态只保留 keep 记录，随后重新求值对比。
+- `w.spawn` 的实体记下归属 `scope`：生成时状态链上最深的、带 scene 的状态。切换时归属不在保留链（新链前 k 层）上的删除；没有归属的（当时链上没有带 scene 的状态）只在 k 为 0 时删除。效果是“生成的东西属于最近的场景”：对局（带 scene）里生成的 bot 在热身切到进行时保留，离开对局时删除。扁平流程或没有状态 scene 时不写 `scope`，数据不变。
+- stage：优先取当前链上最深的、给了 stage 的状态挂载，没有时同原来，取最后一个给了 stage 的挂载。
+
+### 23.7 controls 分层
+
+- 生效的键位 = 缺省映射、kits、游戏的 controls（这三层同 17.2，合成后由 `setControls` 交给 World），再依次叠上当前链上各状态的 controls，叠加状态激活时最后叠上它的。轴、动作按名字覆盖，触屏布局用 `mergeTouch`（按钮按名字覆盖，写 null 删掉）。
+- 轴映射为空串表示屏蔽：`controls: { axes: { move: '' } }` 时本步 move 轴恒为零；动作映射为空数组表示屏蔽。屏蔽对 pot test、录像注入的指令同样生效（录下的指令本来就是零），这样“开场横幅期间不能动”可以测。
+- World 在设置 controls、设置 flow、状态变化后重新合成，只在动作或触屏布局变化时调 `ctx.input.touchControls`。`w.controls` 是合成结果，`controlsBase` 是游戏设的那层（defineGame 撤销时按它判断是不是自己设的）。
+
+### 23.8 ui 叠加
+
+每帧依次画：游戏级 ui、当前链上各状态的 ui（自上而下）、叠加状态的 ui。各层包在以状态路径为 key 的片段里，焦点、滚动位置按层分开记，某层出错只跳过这一层。没有任何状态写 ui 时直接画游戏级 ui，key 路径与原来相同。
+
+### 23.9 vars 作用域
+
+- 状态的 vars 在 defineGame 时并入初值（`mergeVars`），所以 `pot types` 生成的 `GameVars` 里有它们，积木里照常 `w.vars.lvlTime` 读写。
+- 进入该状态时重置为初值，离开时不删（结算界面、下一关开场还能读到上一关的数）。
+- 与游戏级、套件的变量同名报错（重置的归属不清）；不同状态声明同名变量允许（每关模板都有 `lvlTime`），各自进入时按自己的初值重置，defineGame 时并入的初值取先声明的。
+- 状态回调里的 `w.vars` 类型是 `V & Record<string, any>`：游戏级变量有类型，状态变量放行。
+
+### 23.10 w.flow 与 scene 的参数
+
+- `w.flow` 增加 `path`：当前链（从顶层到 base），叠加状态激活时末尾再加上它，例如 `['level1', 'level1.play', 'level1.clear']`。判断“是否在第 1 关”写 `w.flow.path.includes('level1')`。
+- `w.flow.params`：非叠加状态时为链上各层参数从上到下合并的结果（`goto('match', { map })` 之后在 `match.live` 里也读得到 `map`）；叠加状态时为它自己的参数，同 16.2。
+- 游戏级 scene 的 `s.params` 为整条链合并的参数；状态的 scene 的 `s.params` 为从顶层合并到该状态的参数。`s.state` 都是叶子路径。
+- `flowStates` 返回所有状态的路径（含子状态与叠加状态），`pot check` 逐个求值；不带参数也要能求值（参数给缺省值）。
+
+### 23.11 兼容性
+
+扁平流程的行为、数据、hash 不变：每次切换的 k 都是 0，不写 `up`、`scope`。`w.flow` 多了 `path` 字段，按 deepEqual 比较 `w.flow` 的测试要补上。
+
+### 23.12 示例游戏
+
+- `games/levels-tsx`（闯关）：标题，三关，结束。每关用同一个关卡模板生成子状态 intro（横幅，屏蔽移动）、play、clear（叠加结算）。草地关用 topdown 移动；迷宫关有危险地砖，踩到回起点、失误加一；第三关换成坦克式操控（左右转向、前后移动，带自己的触屏按钮）。关卡变量（本关用时、失误）进入时重置，游戏级变量（总用时、总失误）跨关累计，结束界面显示汇总。过关条件都是走到终点。
+- `games/lobby-tsx`（房间对战）：标题，大厅（父状态带顶栏；子状态 maps 选地图、room 调 bot 数后开始），对局 `match` 以参数接收地图名和 bot 数，地图来自 `data/maps.json`；对局内 warmup（倒计时，不能动）、live（先到旗子的赢）、over（叠加记分板，回房间或再来一局）。顶层有暂停叠加状态。选过的地图、bot 数存在游戏级 vars（GameInstance）里，回到房间时还在。
+
+### 23.13 暂不做
+
+- 按状态的加载与过场（UE 的过渡地图、加载画面场景）：现在切换是同步的，大场景的预热只在启动加载期做（17.13）。以后可以给状态加 `load`，切换时先进入过渡状态。
+- 挂起父场景（JRPG 从大地图进战斗，回来时大地图原样）：现在离开即删除。暂时的做法是在 `exit` 里把需要的位置、状态存进游戏级 vars，回来时在 scene 或 `enter` 里恢复。
+- saltline 的 `vars.sl.phase` 可以迁成 play 的子状态，这次不改。
