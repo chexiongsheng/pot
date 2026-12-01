@@ -99,6 +99,9 @@ export function indexFlow(def: FlowDef<any>): FlowIndex {
   return { states, top, start: def.start }
 }
 
+/** 保留目标：叠加状态回到底下的状态（base），属于恢复（23.4） */
+export const BACK = '^'
+
 /** 解析状态名：from 为出发状态路径（null 为顶层）；找不到返回 null */
 export function resolveState(index: FlowIndex, from: string | null, name: string): string | null {
   if (name.includes('.')) return index.states.has(name) ? name : null
@@ -160,6 +163,10 @@ export function checkFlow<V>(flow: unknown): FlowDef<V> {
     } else if (s.start !== undefined) fail(`的状态 ${p} 没有 states，不能写 start`)
     for (const [event, target] of Object.entries(s.on ?? {})) {
       if (!NAME.test(event)) fail(`的状态 ${p} 的事件名 ${JSON.stringify(event)} 必须是标识符`)
+      if (target === BACK) {
+        if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有叠加状态（pause）才能回到底下的状态`)
+        continue
+      }
       if (typeof target !== 'string' || !resolveState(index, p, target)) fail(`的状态 ${p} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`)
     }
   }

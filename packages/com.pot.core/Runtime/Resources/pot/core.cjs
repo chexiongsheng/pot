@@ -10981,6 +10981,7 @@ TS：${r.layout.text}
     const top = add(def.states, null);
     return { states, top, start: def.start };
   }
+  var BACK = "^";
   function resolveState(index, from, name) {
     if (name.includes(".")) return index.states.has(name) ? name : null;
     let scope = from;
@@ -11038,6 +11039,10 @@ TS：${r.layout.text}
       } else if (s.start !== void 0) fail(`的状态 ${p} 没有 states，不能写 start`);
       for (const [event, target] of Object.entries(s.on ?? {})) {
         if (!NAME.test(event)) fail(`的状态 ${p} 的事件名 ${JSON.stringify(event)} 必须是标识符`);
+        if (target === BACK) {
+          if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有叠加状态（pause）才能回到底下的状态`);
+          continue;
+        }
         if (typeof target !== "string" || !resolveState(index, p, target)) fail(`的状态 ${p} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`);
       }
     }
@@ -11363,10 +11368,16 @@ ${f.base}` : "";
         this._refreshControls(false);
       };
     }
-    /** 请求切换流程状态（名字从当前状态出发解析，23.4）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+    /** 请求切换流程状态（名字从当前状态出发解析，23.4；叠加状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
     goto(name, params) {
       const owner = this._flowOwner;
       if (!owner) throw new Error("w.goto：游戏没有定义 flow");
+      if (name === BACK) {
+        if (!this._overlay()) throw new Error("w.goto('^')：只有叠加状态激活时才能回到底下的状态");
+        if (params !== void 0) throw new Error("w.goto('^') 是恢复，不能带参数");
+        this._goto = { name: this.data.flow.base, params: void 0 };
+        return;
+      }
       const from = this.data.flow?.state;
       const path = typeof name === "string" ? resolveState(owner.index, from && owner.index.states.has(from) ? from : null, name) : null;
       if (!path) throw new Error(`w.goto：没有状态 "${name}"，可用 ${[...owner.index.states.keys()].join("、")}`);
@@ -11399,6 +11410,10 @@ ${f.base}` : "";
       for (const p of list) {
         const target = index.states.get(p)?.def.on?.[name];
         if (target === void 0) continue;
+        if (target === BACK) {
+          this._goto = { name: f.base, params: void 0 };
+          return;
+        }
         const path = resolveState(index, p, target);
         if (path) this._goto = { name: path, params: isPlainObject2(payload) ? clone(payload) : void 0 };
         return;

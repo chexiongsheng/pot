@@ -29,7 +29,7 @@ import type { VerifyOptions, VerifyResult } from './verify'
 import type { Host, Vec3 } from '../host'
 import type { TouchControls } from '../touch'
 import { mergeTouch } from '../touch'
-import { chainOf, descend, indexFlow, initialFlow, resolveState } from './flow'
+import { BACK, chainOf, descend, indexFlow, initialFlow, resolveState } from './flow'
 import type { FlowData, FlowDef, FlowIndex } from './flow'
 
 declare module 'cordis' {
@@ -553,10 +553,16 @@ export class WorldService extends Service implements World {
     }
   }
 
-  /** 请求切换流程状态（名字从当前状态出发解析，23.4）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+  /** 请求切换流程状态（名字从当前状态出发解析，23.4；叠加状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
   goto(name: string, params?: Record<string, any>) {
     const owner = this._flowOwner
     if (!owner) throw new Error('w.goto：游戏没有定义 flow')
+    if (name === BACK) {
+      if (!this._overlay()) throw new Error("w.goto('^')：只有叠加状态激活时才能回到底下的状态")
+      if (params !== undefined) throw new Error("w.goto('^') 是恢复，不能带参数")
+      this._goto = { name: this.data.flow!.base, params: undefined }
+      return
+    }
     const from = this.data.flow?.state
     const path = typeof name === 'string' ? resolveState(owner.index, from && owner.index.states.has(from) ? from : null, name) : null
     if (!path) throw new Error(`w.goto：没有状态 "${name}"，可用 ${[...owner.index.states.keys()].join('、')}`)
@@ -592,6 +598,10 @@ export class WorldService extends Service implements World {
     for (const p of list) {
       const target = index.states.get(p)?.def.on?.[name]
       if (target === undefined) continue
+      if (target === BACK) {
+        this._goto = { name: f.base, params: undefined }
+        return
+      }
       const path = resolveState(index, p, target)
       if (path) this._goto = { name: path, params: isPlainObject(payload) ? clone(payload) : undefined }
       return
