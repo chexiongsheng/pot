@@ -1,6 +1,6 @@
 /**
  * 导演（004 第 19.5 节第 6 步）：单例实体上的 slDirector 积木。
- * init 是开局布置（每次进入 flow 状态场景重建，导演实体随之新建），step 是子阶段、中继交互、波次、追击增援、撤离，
+ * init 是开局布置（进入 title、play 时场景重建，导演实体随之新建），step 是子阶段（play 的子状态，w.goto 切换）、中继交互、波次、追击增援、撤离，
  * view 是标题镜头、切断音效与渐黑。另有一组规则（Director 组件里）：发现敌情、战绩、HUD 提示、改设置。
  *
  * 导演就是这一关的“剧本”，一局任务按下面的顺序展开（数字来自 flow.json）：
@@ -41,9 +41,9 @@ const cutCount = (sl: Sl) => sl.relays.filter((r) => r === 'cut').length
 /** 场上还活着的敌人数（正在坠落、倒地的不算），用来限制同屏敌人数 */
 const aliveFoes = (w: World) => w.query('enemy').filter((e: EntityData) => e.b.mechFoe && e.b.mechFoe.mode !== 'dying').length
 
-/** 切换子阶段并从 0 计时（开场渐亮、阵亡渐暗、结算浮现都按 sl.t 算） */
-function setPhase(sl: Sl, phase: SubPhase) {
-  sl.phase = phase
+/** 切换子阶段（play 的子状态，步末生效）并从 0 计时（开场渐亮、阵亡渐暗、结算浮现都按 sl.t 算） */
+function setPhase(w: World, sl: Sl, phase: SubPhase) {
+  w.goto(`play.${phase}`)
   sl.t = 0
 }
 
@@ -131,11 +131,12 @@ export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }
   props: PROPS,
   state: { pid: -1, bid: -1 },
 
-  // 开局布置：每次“进入”流程状态（开始行动、重试、重新开始、回标题）场景都会重建，导演实体随之新建，init 跑一次
+  // 开局布置：每次“进入”title 或 play（开始行动、重试、重新开始、回标题）场景都会重建，导演实体随之新建，init 跑一次；
+  // play 的子状态之间切换不重建，init 不跑
   init(me, _e, w) {
     const sl: Sl = w.vars.sl, f = w.flow
     // 阵亡后重试：重新部署次数加一，已切断的中继保留，切到一半的那处恢复原状；其余情况都是全新一局
-    if (f.state === 'play' && f.params.mode === 'retry') {
+    if (f.path[0] === 'play' && f.params.mode === 'retry') {
       sl.retries++
       sl.relays = sl.relays.map((r) => (r === 'cutting' ? 'live' : r))
     } else {
@@ -149,9 +150,8 @@ export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }
     }
     // 标题画面只要镜头巡游，不刷敌人
     if (f.state === 'title') return
-    // 清掉上一条命留下的出场队列、交互进度和追兵计时，从开场字幕开始
-    Object.assign(sl, { pending: [], interact: -1, progress: 0, hint: -1, pursuitT: 0, lowWarned: false, warnT: 0 })
-    setPhase(sl, 'intro')
+    // 清掉上一条命留下的出场队列、交互进度和追兵计时，从开场字幕开始（进入 play 自动下降到 play.intro）
+    Object.assign(sl, { t: 0, pending: [], interact: -1, progress: 0, hint: -1, pursuitT: 0, lowWarned: false, warnT: 0 })
     // 攻击令牌的间隔清零：敌人发现玩家后不用额外等待就能开火
     w.vars.mechTokenGap = 0
     // 巡逻队：2 只飞鸥、6 只猎犬，在港区各处巡逻，还没发现玩家
@@ -173,26 +173,27 @@ export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }
     const beacon = findBeacon(w, me)
     if (beacon) beacon.on = w.flow.state !== 'title' && sl.relays.length > 0 && sl.relays.every((r) => r === 'cut')
     // 下面只在任务中推进（标题画面不走；暂停时整个模拟停住，step 根本不调）
-    if (w.flow.state !== 'play') return
+    const ph = phaseOf(w)
+    if (ph === 'title') return
     const n = me.relays.length
     // 开场：第一次出击等 3.5 秒，结束时指挥中心下达任务；重试或已断过中继时只等 1.3 秒，不再重复任务简报
-    if (sl.phase === 'intro') {
+    if (ph === 'intro') {
       const first = sl.retries === 0 && cutCount(sl) === 0
       if (sl.t >= (first ? F.introSeconds : F.retryIntroSeconds)) {
-        setPhase(sl, 'playing')
+        setPhase(w, sl, 'playing')
         if (first) slEmit(w, 'slRadio', F.radio.intro)
       }
       return
     }
     // 阵亡和撤离后不再推进；任务计时只在战斗中走（结算里的“用时”）
     const p = findPlayer(w, me)
-    if (sl.phase !== 'playing' || !p) return
+    if (ph !== 'playing' || !p) return
     sl.time += dt
 
     // 阵亡、低血量：血量归零进入阵亡；低于 35 时指挥中心提醒“伤势严重！找掩体躲避”，回血到 70 以上才会再提醒
     const hp = p.b.health.hp
     if (hp <= 0) {
-      setPhase(sl, 'dead')
+      setPhase(w, sl, 'dead')
       sl.interact = -1
       return
     }
@@ -254,7 +255,7 @@ export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }
     // 还没断完就在顶部警告“中继尚未断开，撤离艇无法在火力下接应”，4 秒内不重复
     if (dist2d(p.pos, me.extraction.pos) < me.extraction.radius) {
       if (cut >= n) {
-        setPhase(sl, 'complete')
+        setPhase(w, sl, 'complete')
         slEmit(w, 'slRadio', F.radio.done)
         mechClear(w)
       } else if (sl.warnT <= 0) {

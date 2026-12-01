@@ -1,12 +1,12 @@
 /**
  * saltline 的持久状态（w.vars）与事件（004 第 19.5 节第 6 步）。
- * 阶段：flow 只有 title、play、paused；intro、playing、dead、complete 是 play 里的子阶段（vars.sl.phase）。
+ * 阶段：flow 的 title、play、paused（叠加）；intro、playing、dead、complete 是 play 的子状态（play.intro 等），phaseOf 合成。
  * 这里的东西都进存档、热重载保留：玩到一半改代码，切断了几处中继、打掉了几只敌人都还在。
  */
 import type { EntityData, World } from '@pot/core'
 
 /**
- * play 里的子阶段（导演切换）：
+ * play 的子状态（导演用 w.goto 切换）：
  * - intro：开场，画面从黑渐亮，正中显示“行动代号 · 港区突击”；能走动、转视角，但不能开枪，敌人还不敌对
  * - playing：战斗中，任务计时在走
  * - dead：突击队员倒下，画面渐暗，随后出现“信号中断”和“重试”
@@ -36,8 +36,6 @@ export interface Settings {
 
 /** 一局的进度（导演写，HUD、菜单、声音读） */
 export interface Sl {
-  /** 当前子阶段 */
-  phase: SubPhase
   /** 当前子阶段已过的模拟秒数（标题时为标题已过的秒数） */
   t: number
   /** 任务计时（只在 playing 走） */
@@ -73,7 +71,7 @@ export interface Sl {
 /** 全新的一局：中继全部在工作，计时、战绩、队列清零（开始行动、重新开始任务、再次出击、回标题时用） */
 export function freshSl(relayCount: number): Sl {
   return {
-    phase: 'intro', t: 0, time: 0, retries: 0,
+    t: 0, time: 0, retries: 0,
     relays: Array.from({ length: relayCount }, () => 'live' as RelayStatus), interact: -1, progress: 0, hint: -1, alerted: false,
     stats: { shots: 0, hits: 0, kills: 0, weak: 0 },
     pending: [], pursuitT: 0, pursuitSpawned: 0, lowWarned: false, warnT: 0,
@@ -120,12 +118,14 @@ export const slVars = {
 }
 
 /**
- * 合成的阶段：flow 为 play 时取子阶段，否则取 flow 状态名（title、paused）。
+ * 合成的阶段：flow 状态为 title、paused 时就是它，否则取 play 的子状态（base 的第二段，play.dead → dead）；
+ * 没有 flow 时（回归测试）为 playing。
  * HUD 画不画、菜单显示哪一页、玩家能不能动、敌人敌不敌对、配乐怎么混，都按它决定
  */
 export function phaseOf(w: World): Phase {
-  const s = w.flow.state
-  return s === 'play' ? ((w.vars.sl as Sl).phase ?? 'playing') : s as Phase
+  const f = w.flow
+  if (f.state === 'title' || f.state === 'paused') return f.state
+  return (f.base.split('.')[1] ?? 'playing') as SubPhase
 }
 
 /** 游戏事件（w.emit / w.on / rule）的名字与载荷 */
@@ -150,8 +150,8 @@ export function slEmit<K extends keyof SlEvents>(w: World, name: K, payload: SlE
 }
 
 /**
- * 菜单发的流程事件（emitUI）：slRestart、slRetry 必须带载荷，否则暂停中会被当成恢复。
- * slStart 开始行动，slResume 继续游戏，slPause 暂停（Esc、窗口失焦），slTitle 返回标题，
+ * 菜单发的流程事件（emitUI）：slRestart、slRetry 带载荷 { mode }（导演按它区分全新一局与重试）。
+ * slStart 开始行动，slResume 继续游戏（paused 里写 '^'，回到原来的子状态），slPause 暂停（Esc、窗口失焦），slTitle 返回标题，
  * slRestart 重新开始任务、再次出击（{ mode: 'fresh' }），slRetry 阵亡后重试（{ mode: 'retry' }）
  */
 export type FlowEvent = 'slStart' | 'slResume' | 'slPause' | 'slTitle' | 'slRestart' | 'slRetry'

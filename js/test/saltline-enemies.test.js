@@ -10,7 +10,7 @@ const { startGame, readGameFiles } = require('./helpers')
 
 const GAME_DIR = path.resolve(__dirname, '../../games/saltline')
 
-/** 测试入口：flow 只有 play 与叠加的 paused，vars.sl 子阶段为 playing；引入 fps、mech 套件，用 harbor 的港口碰撞（HarborColliders）与 src/parts 的玩家组装，导出几个探针 */
+/** 测试入口：flow 为 play（子状态 playing、dead）与叠加的 paused；引入 fps、mech 套件，用 harbor 的港口碰撞（HarborColliders）与 src/parts 的玩家组装，导出几个探针 */
 function files() {
   const f = readGameFiles(GAME_DIR)
   f.set('manifest.json', JSON.stringify({ id: 'saltline.enemies', plugins: ['probe'] }))
@@ -24,8 +24,8 @@ import { foeSpawns, spawnFoe } from '../parts/enemies'
 export default defineGame({
   kits: [fps, mech],
   blocks: playerBlocks,
-  vars: { sl: { phase: 'playing' }, slSettings: { sensitivity: 1, invertY: false, volume: 0, fov: 74, quality: 0 } },
-  flow: { start: 'play', states: { play: {}, paused: { pause: true } } },
+  vars: { sl: {}, slSettings: { sensitivity: 1, invertY: false, volume: 0, fov: 74, quality: 0 } },
+  flow: { start: 'play', states: { play: { states: { playing: {}, dead: {} } }, paused: { pause: true, on: { resume: '^' } } } },
   load: (ctx) => {
     const w = ctx.world as any
     const spawns = foeSpawns(ctx.data.load('tuning.json'))
@@ -95,7 +95,7 @@ test('saltline 敌人：暂停时冻结，恢复后继续', async () => {
   const { rows } = await run(400, (i, P) => {
     twoFoes(i, P)
     if (i === 200) P.w().goto('paused')
-    if (i === 300) P.w().goto('play')
+    if (i === 300) P.w().goto('^')
   })
   for (let i = 202; i < 300; i++) assert.equal(rows[i].pos, rows[201].pos, `第 ${i} 步暂停中敌人不应移动`)
   assert.notEqual(rows[399].pos, rows[300].pos, '恢复后应继续移动')
@@ -106,7 +106,7 @@ test('saltline 敌人：玩家死后不再开火，弹道不再伤人', async ()
   const { rows, P } = await run(900, (i, P) => {
     twoFoes(i, P)
     // 第一次出现弹道后让玩家死亡（dead 阶段）
-    if (deadAt < 0 && i > 0 && P.w().query().some((e) => e.b.mechBolt)) { deadAt = i; P.w().vars.sl.phase = 'dead' }
+    if (deadAt < 0 && i > 0 && P.w().query().some((e) => e.b.mechBolt)) { deadAt = i; P.w().goto('play.dead') }
   })
   assert.ok(deadAt > 0, '应在测试时间内开火')
   const hp = rows[deadAt].hp

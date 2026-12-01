@@ -20,8 +20,8 @@ test('saltline 导演：站在中继旁按住交互键，进度推进并切断�
   for (let i = 0; i < 600 && w.flow?.state !== 'title'; i++) tick()
   assert.equal(w.flow.state, 'title')
   w.emitUI('slStart')
-  for (let i = 0; i < 600 && w.vars.sl.phase !== 'playing'; i++) tick()
-  assert.equal(w.vars.sl.phase, 'playing')
+  for (let i = 0; i < 600 && w.flow.state !== 'play.playing'; i++) tick()
+  assert.equal(w.flow.state, 'play.playing')
 
   const director = w.query().find((e) => e.b.slDirector)
   const relay = director.b.slDirector.relays[0].pos
@@ -46,4 +46,39 @@ test('saltline 导演：站在中继旁按住交互键，进度推进并切断�
   assert.ok(Math.max(...progress) > 0, '按住时进度应推进')
   assert.equal(w.vars.sl.relays[0], 'cut', `按住约 2.4 秒后应切断（共 ${progress.length} 步）`)
   assert.deepEqual(w.vars.sl.relays.slice(1), ['live', 'live'])
+})
+
+test('saltline 导演：阶段是 play 的子状态；暂停用 ^ 回到原处，阵亡后重试从 intro 重来', async () => {
+  const game = await startGame(readGameFiles(GAME_DIR))
+  assert.deepEqual(game.runtime.failures, [])
+  game.engine.locked = true
+  const w = game.runtime.root.world
+  const tick = () => game.runtime.tick(1 / 60)
+  for (let i = 0; i < 600 && w.flow?.state !== 'title'; i++) tick()
+  w.emitUI('slStart')
+  tick(); tick()
+  assert.deepEqual(w.flow.path, ['play', 'play.intro'], '进入 play 自动下降到 intro')
+  for (let i = 0; i < 600 && w.flow.state !== 'play.playing'; i++) tick()
+  const director = w.query().find((e) => e.b.slDirector).id
+  const player = w.query('player')[0].id
+  for (let i = 0; i < 30; i++) tick()
+  w.emitUI('slPause')
+  tick(); tick()
+  assert.equal(w.flow.state, 'paused')
+  assert.equal(w.flow.base, 'play.playing')
+  const t = w.vars.sl.t
+  w.emitUI('slResume')
+  tick(); tick()
+  assert.equal(w.flow.state, 'play.playing', "'^' 回到暂停前的子状态")
+  assert.ok(w.vars.sl.t > t, '恢复后计时接着走')
+  assert.equal(w.query().find((e) => e.b.slDirector).id, director, '子状态之间切换不重建导演')
+  w.get(player).b.health.hp = 0
+  for (let i = 0; i < 5 && w.flow.state !== 'play.dead'; i++) tick()
+  assert.equal(w.flow.state, 'play.dead')
+  assert.equal(w.get(player)?.id, player, '阵亡不重建场景')
+  w.emitUI('slRetry', { mode: 'retry' })
+  tick(); tick()
+  assert.equal(w.flow.state, 'play.intro')
+  assert.equal(w.vars.sl.retries, 1)
+  assert.deepEqual(game.host.logs.filter((l) => l.level === 'error').map((l) => l.text), [])
 })

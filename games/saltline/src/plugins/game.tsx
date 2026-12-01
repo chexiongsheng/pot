@@ -2,7 +2,7 @@
  * saltline 入口：唯一的 defineGame，也是唯一的单元。关卡（港口地图 + 黄昏 + 暴雨 + 布置）在 src/parts/level.tsx，
  * 地图来自 harbor 套件的 <Harbor>，时段与天气是 realistic 的 atmosphere、weather；
  * 敌人的积木、预制件与表现来自 mech 套件；玩家、导演（含撤离点）、配乐与提示音、界面（HUD、菜单）的定义来自 src/parts；
- * 阶段走 flow（title、play、paused 叠加），一局的进度在 w.vars（parts/state.ts）。
+ * 阶段走 flow（title、play 及其子状态 intro/playing/dead/complete、paused 叠加），一局的进度在 w.vars（parts/state.ts）。
  *
  * 游戏内容：黄昏暴雨中的 Saltline 港区，玩家扮演突击队员，要切断三处中继（甲号·堆场、乙号·仓库、丙号·码头），
  * 一路上有机械飞鸥（空中盘旋、打三连发光弹，被击落后坠地爆炸）和机械猎犬（地面四足的“机器狗”，打四连发，
@@ -57,16 +57,21 @@ export default defineGame({
   },
   // 流程：
   // title：标题画面，镜头沿港区巡游；点“开始行动”发 slStart 进入 play
-  // play：一局任务。开场字幕、战斗、阵亡、撤离成功是 play 里的子阶段（vars.sl.phase，导演切换）。
+  // play：一局任务，子状态 intro（开场字幕）、playing（战斗）、dead（阵亡）、complete（撤离成功），由导演 w.goto 切换；
+  //   子状态之间切换不重建场景（敌人照常移动、弹道飞完）。
   //   slRetry 是阵亡后的“重试”（已切断的中继保留），slRestart 是“重新开始任务”“再次出击”（全新一局）；
-  //   从 play 到 play 也算一次“进入”：场景重建，导演的 init 重新布置
-  // paused：Esc 或窗口失焦时叠加在 play 上，整个世界冻结、场景不动；“继续游戏”回到原来的战斗
+  //   从 play 到 play 也算一次“进入”：场景重建，导演的 init 重新布置，自动从 intro 开始
+  // paused：Esc 或窗口失焦时叠加在 play 的子状态上，整个世界冻结、场景不动；“继续游戏”用 '^' 回到原来的子状态
   flow: {
     start: 'title',
     states: {
       title: { on: { slStart: 'play' } },
-      play: { on: { slPause: 'paused', slRetry: 'play', slRestart: 'play', slTitle: 'title' } },
-      paused: { pause: true, on: { slResume: 'play', slRestart: 'play', slTitle: 'title' } },
+      play: {
+        start: 'intro',
+        on: { slPause: 'paused', slRetry: 'play', slRestart: 'play', slTitle: 'title' },
+        states: { intro: {}, playing: {}, dead: {}, complete: {} },
+      },
+      paused: { pause: true, on: { slResume: '^', slRestart: 'play', slTitle: 'title' } },
     },
   },
   // 游戏自己写的积木：玩家的阶段控制与受伤反馈、任务导演、配乐与提示音
