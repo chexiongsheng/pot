@@ -184,6 +184,21 @@ test('嵌套流程：状态 controls 叠在游戏之上，轴映射为空串时�
   assert.equal(w(runtime).controls.actions.dash, undefined, '离开后撤掉')
 })
 
+test('嵌套流程：动作映射为空数组时屏蔽，对应的触屏按钮也不显示', async () => {
+  const src = source()
+    .replace("controls: { actions: { dash: 'leftshift' } },", "controls: { actions: { dash: 'leftshift' }, touch: { buttons: { dash: { action: 'dash', at: [-60, -60] } } } },")
+    .replace("controls: { axes: { move: '' } },", "controls: { axes: { move: '' }, actions: { dash: [] } },")
+  const { runtime } = await start(src)
+  w(runtime).goto('level1')
+  step(runtime)
+  assert.deepEqual(w(runtime).controls.actions.dash, [])
+  assert.deepEqual(Object.keys(w(runtime).controls.touch.buttons), [], 'intro 里 dash 按钮隐藏')
+  w(runtime).emit('go')
+  step(runtime)
+  assert.equal(w(runtime).controls.actions.dash, 'leftshift')
+  assert.deepEqual(Object.keys(w(runtime).controls.touch.buttons), ['dash'], 'play 里恢复')
+})
+
 test('嵌套流程：ui 按层叠加（游戏级、链上各状态、叠加状态）', async () => {
   const { runtime, engine } = await start()
   step(runtime)

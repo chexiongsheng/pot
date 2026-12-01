@@ -477,7 +477,14 @@ export class WorldService extends Service implements World {
       Object.assign(axes, c.axes)
       Object.assign(actions, c.actions)
     }
-    const touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null
+    let touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null
+    // 屏蔽的动作（映射为空数组）对应的触屏按钮不显示
+    if (touch?.buttons) {
+      const masked = (a?: string) => a !== undefined && Array.isArray(actions[a]) && !actions[a].length
+      if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
+        touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) }
+      }
+    }
     this._controls = { axes, actions, touch }
     const sig = JSON.stringify([touch, actions])
     if (!force && sig === this._touchSig) return

@@ -1,0 +1,47 @@
+{
+  "name": "第 2 关：按 R 重开本关，失误清零、回到开场横幅",
+  "steps": 200,
+  "input": [
+    {
+      "at": 0,
+      "emit": "l2"
+    },
+    {
+      "at": 1,
+      "axis": {
+        "move": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "at": 150,
+      "axis": {
+        "move": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "at": 160,
+      "down": [
+        "retry"
+      ]
+    },
+    {
+      "at": 161,
+      "up": [
+        "retry"
+      ]
+    }
+  ],
+  "expect": {
+    "vars": {
+      "lvlMiss": 0
+    },
+    "flow": "level2.intro",
+    "hash": "dac4a0c4"
+  }
+}

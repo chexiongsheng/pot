@@ -1,0 +1,7 @@
+{
+  "id": "pot.levels-tsx",
+  "name": "Levels (TSX)",
+  "version": "0.1.0",
+  "apiVersion": "0.1",
+  "plugins": ["game"]
+}

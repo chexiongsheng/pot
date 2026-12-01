@@ -11295,7 +11295,13 @@ ${f.base}` : "";
         Object.assign(axes, c.axes);
         Object.assign(actions, c.actions);
       }
-      const touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null;
+      let touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null;
+      if (touch?.buttons) {
+        const masked = (a) => a !== void 0 && Array.isArray(actions[a]) && !actions[a].length;
+        if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
+          touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) };
+        }
+      }
       this._controls = { axes, actions, touch };
       const sig = JSON.stringify([touch, actions]);
       if (!force && sig === this._touchSig) return;

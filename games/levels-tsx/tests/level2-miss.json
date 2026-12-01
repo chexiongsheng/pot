@@ -1,0 +1,29 @@
+{
+  "name": "第 2 关：直走踩到红砖回起点、失误加一",
+  "steps": 150,
+  "input": [
+    {
+      "at": 0,
+      "emit": "l2"
+    },
+    {
+      "at": 1,
+      "axis": {
+        "move": [
+          0,
+          1
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "vars": {
+      "lvlMiss": 3
+    },
+    "count": {
+      "hazard": 18
+    },
+    "flow": "level2.play",
+    "hash": "98bb5c39"
+  }
+}
