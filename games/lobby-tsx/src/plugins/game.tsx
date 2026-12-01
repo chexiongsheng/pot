@@ -4,7 +4,8 @@
  * - 对应 CS 这类“先选图开房间，开始后进入那张图”的组织方式：
  *   lobby 是父状态（顶栏常驻），子状态 maps、room 只换界面；
  *   match 以参数接收地图名与 bot 数（goto('match', { map, bots })），场景按参数从 data/maps.json 搭；
- *   对局内 warmup（倒计时、屏蔽移动）→ live（先摸到旗子的赢）→ over（叠加记分板）；paused 为叠加暂停。
+ *   对局内 warmup（倒计时、屏蔽移动）→ live（先摸到旗子的赢）→ over（叠加记分板）；
+ *   paused 是顶层的叠加暂停，resume 用 '^' 回到底下的状态。
  * - 选过的地图、bot 数和战绩存在游戏级 vars 里（相当于 UE 的 GameInstance），切状态不丢；
  *   状态 vars（warmup 的倒计时）进入时重置。
  * - 本示例不追求可玩性：bot 只会直线走向旗子，墙只是布景。
@@ -178,16 +179,17 @@ export default defineGame({
             // 叠加状态的 w.flow.params 是它自己的，所以“再来一局”的参数从游戏级 vars 取
             on: { rematch: 'match', room: 'lobby.room' },
           },
-          paused: {
-            pause: true,
-            ui: () => <Menu title="暂停">
-              <button emit="resume">继续</button>
-              <button emit="leave" bg={GREY}>退出到房间</button>
-            </Menu>,
-            // resume 解析到 match.live（当前 base），是恢复而不是重新进入
-            on: { resume: 'live', leave: 'lobby.room' },
-          },
         },
+      },
+
+      // 暂停放在顶层：match.live 的 pause 往外解析到这里；'^' 回到底下的状态（match.live），是恢复而不是重新进入
+      paused: {
+        pause: true,
+        ui: () => <Menu title="暂停">
+          <button emit="resume">继续</button>
+          <button emit="leave" bg={GREY}>退出到房间</button>
+        </Menu>,
+        on: { resume: '^', leave: 'lobby.room' },
       },
     },
   },

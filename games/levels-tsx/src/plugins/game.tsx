@@ -117,8 +117,8 @@ function level(L: LevelSpec): FlowStateDef {
           <button emit="retry" bg="#555a66">重开本关</button>
           <button emit="quit" bg="#555a66">回标题</button>
         </Menu>,
-        // resume 解析到本关的 play（当前 base）：恢复而不是重新进入
-        on: { resume: 'play', retry: `level${L.n}`, quit: 'title' },
+        // '^' 回到底下的状态（本关的 play）：恢复而不是重新进入
+        on: { resume: '^', retry: `level${L.n}`, quit: 'title' },
       },
     },
   }

@@ -158,7 +158,7 @@ const level = (n: number, next: string): FlowStateDef => ({
     intro: { controls: { axes: { move: '' } }, on: { go: 'play' } }, // 空串/空数组 = 屏蔽
     play:  { on: { goal: 'clear', pause: 'paused' } },
     clear: { pause: true, on: { next } },                  // 叠加结算
-    paused: { pause: true, on: { resume: 'play' } },
+    paused: { pause: true, on: { resume: '^' } },          // '^'：回到底下的状态（恢复）
   },
 })
 flow: { start: 'title', states: { title: {...}, level1: level(1, 'level2'), level2: level(2, 'end'), end: {...} } }
@@ -171,8 +171,9 @@ flow: { start: 'title', states: { title: {...}, level1: level(1, 'level2'), leve
 - `w.spawn` 的实体归属到链上最深的、带 `scene` 的状态，离开它时删除。
 - `w.flow.path` 是当前链（如 `['level1', 'level1.play']`）；`w.flow.params` 是链上各层参数合并的结果（`goto('match', { map })` 后在 `match.live` 也读得到），叠加状态时只有它自己的。
 - 状态 scene 不带参数也要能求值（`pot check` 逐个状态求值），参数给缺省值。
-- 跨状态保留的选择（选的地图、bot 数、累计成绩）放游戏级 `vars`。叠加状态的 `on` 目标是具体路径，暂停菜单放在要暂停的父状态下（模板里一起生成），不要放顶层。
-- 示例：`games/levels-tsx`（关卡模板、坦克式操控换键位）、`games/lobby-tsx`（大厅父状态 + 选图/房间子状态，对局 warmup/live/over/paused）。
+- 跨状态保留的选择（选的地图、bot 数、累计成绩）放游戏级 `vars`。
+- 叠加状态的 `on` 里写 `'^'`（或叠加状态激活时 `w.goto('^')`）表示回到底下的状态（base），是恢复，载荷忽略。所以暂停菜单可以放在顶层，任意关卡、子状态里 `pause: 'paused'` 都往外解析到它。`'^'` 只能写在叠加状态里；非叠加状态时 `w.goto('^')` 或带参数都报错。子状态多的游戏（base 是 `play.intro` 这类叶子）恢复必须用 `'^'`：写 `resume: 'play'` 会被当成重新进入 play。
+- 示例：`games/levels-tsx`（关卡模板、坦克式操控换键位）、`games/lobby-tsx`（大厅父状态 + 选图/房间子状态，对局 warmup/live/over，顶层 paused 用 `'^'`）。
 
 ## 界面
 
