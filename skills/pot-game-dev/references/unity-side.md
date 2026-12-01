@@ -59,3 +59,21 @@ Unity -batchmode -quit -projectPath <Unity 工程> -executeMethod Pot.Build.PotB
 - SSAO 等 URP 内部类型（`ScreenSpaceAmbientOcclusion` 的设置类）是 internal，只能反射设置；升级 URP 版本后要先验证。
 - 天空的环境反射探针按脚本刷新（`cullingMask = 0` 只拍天空），改天空参数后自动重拍。
 - 新增后处理参数：在 `js/runtime/src/effects/post.ts` 的 `PostConfig`、`applyPost`、对应 uniform 与着色器里加 → JS `PostOptions` 加类型，颜色字段在 `post()` 里经 `rgb()` 转换；只有要回退到 URP 时才同步 `PostCfg`。
+
+## 性能排查
+
+先量再改，改完在同一状态下复测。CLI 与 MCP 同名：`pot perf` / `pot_perf`、`pot profile` / `pot_profile`。
+
+1. 固定测量状态：同一场景、同一位置和朝向（用 `pot eval` 设玩家的 pos、yaw 后暂停游戏），激活 Runner 窗口。暂停只停游戏时钟，宿主帧照常跑，两个命令都按宿主帧统计。
+2. `pot perf 3`：帧间隔、JS tick（其中 UI 提交单列）、tick 之外的时间，各给均值、p50、p95、最大值；附宿主快照（分辨率、画质、帧率上限、vSync、GPU 与图形 API、窗口焦点、PotGfx 帧统计、inspector 端口）和判读提示。
+3. 按提示分流：
+   - 帧率已到上限（targetFrameRate 60 或 vSync）：fps 不再能反映优化，比较 `tickMs`。
+   - JS tick 占帧时间一半以上：用 `pot profile` 找 JS 热点。
+   - JS 占比低：开销在 C# 和渲染，用 Unity Editor 的 Profiler 看 `PotGfx.*` 等采样；gfx 行的 draw 数和取原生指针次数是线索。
+4. `pot profile 3 [--focus <函数名或源文件>] [--top 25] [--out x.cpuprofile]`：
+   - 需要 Runner 以 `-potJsDebug=9229`（或环境变量 `POT_JS_DEBUG=9229`）启动，端口只在启动时生效。`pot status` 的 `runner.jsDebugPort` 和 `runner.address` 是缺省连接目标，连不上时用 `--inspect <端口>`、`--host <IP>` 指定。同一时间只能有一个调试器连 inspector，先关掉 Chrome DevTools。
+   - `(program)` 是 JS 之外的时间（C#、渲染、等待），不算 JS 热点。`ms/帧` 按同期 perf 的帧数折算。
+   - “自身耗时”找最贵的叶子；“包含耗时”看哪条调用路径贵；“库内耗时”把 cordis、vendor、Puerts 胶水的耗时归到最近的项目函数，用来找是谁触发了库开销；`--focus` 给出匹配函数的直接调用方和三层调用链。
+   - `core.cjs:行` 后面括号里是 esbuild 分段对应的源文件；游戏代码直接显示 `xxx.ts:行`。
+   - 生成的 `.cpuprofile` 可拖进 Chrome DevTools 的 Performance 面板看火焰图。
+5. 改运行时代码后：`js` 下 `npm test`（会重新打包 core.cjs）→ 关掉 PotRunner 重建 Runner → 回到同一状态复测，对比 `tickMs` 和目标函数的 `ms/帧`。只改游戏代码时热重载即可，不用重建。

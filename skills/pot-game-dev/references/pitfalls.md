@@ -168,6 +168,14 @@
 - 现状：新版 Dev Server 会拒绝第二个 Runner（日志“已拒绝第二个 Runner 连接”，`pot status` 的 `rejected`），后开的 Runner 状态栏显示“Dev 被另一个 Runner 占用”，不再互相顶替；要让新 Runner 接手，在它的 F1 面板点“连接”。
 - 做法：仍建议启动前先 `Stop-Process -Name PotRunner`，确认 `Get-Process PotRunner` 只有一个，否则 CLI 命令发给的是先开的那个。
 
+### 测帧率时数字忽高忽低，窗口在后台
+- 原因：Runner 开了 runInBackground，失焦本身不降速，但 Windows 有时把后台窗口降到约 4 帧。
+- 做法：测量前激活 Runner 窗口；`pot perf` 的宿主行会显示“窗口未激活”，失焦且帧率低于上限一半时提示数据作废。
+
+### 帧率低，profile 里 cordis 的匿名函数和 createShadow 自身耗时很高
+- 原因：单元、积木钩子、规则、界面拿到的 `ctx.world` 等服务是 cordis 的追踪代理，每次访问方法或 getter 都要包一层（约 10~15µs），方法里的 `this` 也是代理。每帧对几百个实体逐个调服务方法，开销就到毫秒级。World 的纯读方法（query、get、chain、matches、count）和 data、dt、vars 等 getter 已在内部绕过代理。
+- 做法：`pot profile 3` 看“库内耗时按最近的项目调用方归并”表，找到是哪个项目函数触发的；把循环内的服务调用提到循环外（先取一次 `w.data` 或一次 `query` 的结果再遍历），或换成一次调用的批量写法。
+
 ### PowerShell 改含中文的文件后乱码
 - 原因：Windows PowerShell 5 的 `Set-Content`/`Get-Content` 默认不是 UTF-8。
 - 做法：用编辑器或文件工具修改源码；`.ps1` 脚本保持纯 ASCII（PS5 按 ANSI 读取无 BOM 文件）。C++ 源码被这样改坏后，中文注释会吞掉换行，表现为大量莫名其妙的编译错误。

@@ -62,10 +62,11 @@ node <pot>/js/devserver/cli.js open games/<game>   # 让 Runner 打开游戏（�
 3. `pot logs --since <sn>`：增量读日志，报错栈第一行是 `src/...ts:行:列`。
 4. 需要时验证行为：`pot input axis move 1 0 30`、`pot time step 10`（暂停并推进 10 个固定步，每步 `fixedStep` 秒、与 Runner 帧率无关，推进完才返回，结果可复现）、`pot state get player`、`pot query objects player`、`pot eval "<js>"`、`pot screenshot out.png`。
 5. 需要“新开一局”时 `pot restart --reset`；只想冷重启保留 state 用 `pot restart`。切换游戏用 `pot open <目录>`。
+6. 卡顿、帧率低：先 `pot perf 3` 看 JS tick 占比，JS 占比高再 `pot profile 3 --focus <函数或文件>`（Runner 需以 `-potJsDebug=9229` 启动），流程见 `references/unity-side.md` 的“性能排查”。
 
 启动时就失败的单元（如语法错误）修好后保存即可自动挂载，不需要重启。
 
-MCP 方式：`pot mcp --port 7788` 提供同名工具（`pot_status`、`pot_open`、`pot_check`、`pot_logs`、`pot_state`、`pot_input`、`pot_screenshot` 等）。
+MCP 方式：`pot mcp --port 7788` 提供同名工具（`pot_status`、`pot_open`、`pot_check`、`pot_logs`、`pot_state`、`pot_input`、`pot_screenshot`、`pot_perf`、`pot_profile` 等）。
 
 ## 网页发布（不经 Unity）
 
@@ -82,6 +83,6 @@ MCP 方式：`pot mcp --port 7788` 提供同名工具（`pot_status`、`pot_open
 - `references/api.md`：低层 Game API（scene、state、data、cache、input、timer、clock）的语义。
 - `references/hot-reload.md`：热重载流程、失败结果怎么读、冷重启与泄漏检查。
 - `references/pitfalls.md`：坑点库。遇到新坑按“现象、原因、做法、来源”追加。
-- `references/unity-side.md`：Runner、Unity 包、发布构建与 C# 侧注意事项。
+- `references/unity-side.md`：Runner、Unity 包、发布构建、C# 侧注意事项与性能排查（pot perf、pot profile）。
 - `templates/game/`：新游戏模板（高层写法，含 `tests/smoke.json` 和 `AGENTS.md`）。
 - `templates/game-lowlevel/`、`templates/plugin.ts`：低层写法的游戏包与单元模板。
