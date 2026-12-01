@@ -2749,4 +2749,25 @@ Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27
 
 实测（Runner，22.3 的同一机位，暂停菜单）：query 从 6.6ms 降到 0.067ms，UI 从 8.7ms 降到 2.05ms，JS tick 从 11.4ms 降到 3.9ms，帧率从 39.7 升到 60（`targetFrameRate` 上限）。战斗中 tick 5.4ms、54 帧。提交 5dbf874。
 
-定位方法：Runner 加 `-potJsDebug=9229`（或环境变量 `POT_JS_DEBUG=9229`）启动，Puerts 的 ScriptEnv 会在该端口打开 V8 inspector（提交 5208bdb）。用 Chrome DevTools 连接，或用 `ws` 写一个 CDP 客户端，依次发送 `Profiler.enable`、`Profiler.setSamplingInterval`、`Profiler.start`、`Profiler.stop`，得到 `.cpuprofile`，按自身时间和调用者汇总。Runner 里 `realtimeSinceStartupAsDouble` 读不到，JS 插桩计时用 `CS.System.Diagnostics.Stopwatch.GetTimestamp()`。
+定位方法：Runner 加 `-potJsDebug=9229`（或环境变量 `POT_JS_DEBUG=9229`）启动，Puerts 的 ScriptEnv 会在该端口打开 V8 inspector（提交 5208bdb）。用 Chrome DevTools 连接，或用 `ws` 写一个 CDP 客户端，依次发送 `Profiler.enable`、`Profiler.setSamplingInterval`、`Profiler.start`、`Profiler.stop`，得到 `.cpuprofile`，按自身时间和调用者汇总。Runner 里 `realtimeSinceStartupAsDouble` 读不到，JS 插桩计时用 `CS.System.Diagnostics.Stopwatch.GetTimestamp()`。（现在直接用 `host.now()`，即 `PotNative.Now()`，见 22.6。）
+
+### 22.6 性能排查工具：pot perf 与 pot profile
+
+22.3 和 22.5 的测量都靠临时脚本，现在固化为 Dev Server 的两条命令，CLI 与 MCP 同名（`pot_perf`、`pot_profile`），用法写进 Skill 的 `unity-side.md`“性能排查”。
+
+`pot perf [秒=3]`（JS 侧命令，由 devtools agent 处理）：
+
+- 运行时的 `Runtime.probe?: (tickMs, uiMs) => void` 是测量探针。设置后 `tick` 用 `hostNow(host)` 计时（优先 `host.now`，其次 `performance.now`，最后 `Date.now`），UI 提交（`drawTouch` 和 `flush`）单独计时，每帧结束时回调。不设置时没有额外开销。
+- agent 设置探针，按宿主帧采样到墙钟时间满（200ms~60s），再卸下探针。同一时间只允许一次，第二次直接报错。暂停只停游戏时钟，宿主帧照常跑，所以暂停菜单下也能测。
+- 结果：`frameMs`、`tickMs`、`uiMs` 各给 avg、p50、p95、max；另有 `fps`、`otherMs`（帧间隔均值减 tick 均值，即 C#、渲染提交和等待）、`jsShare`。
+- 宿主快照来自新增的 `Host.perfStats?(): string`，Unity 侧是 `PotHost.PerfStats()`，字段有 focused、runInBackground、targetFrameRate、vSync、width、height、quality、gpu、api、multithreaded、gfx（`PotGfx.FrameStats()`：draw 数、取原生指针次数、缓存命中次数）、jsDebugPort。
+- 提示规则：窗口未激活且帧率低于上限一半时，数据作废；开了 vSync 时说明受刷新率限制；帧率到上限的 95% 时提醒比较 `tickMs`；JS 占比 50% 以上建议 `pot profile`，否则指向 Unity Profiler；p95 超过均值两倍且大于 20ms 时提示抖动。Runner 开了 runInBackground，失焦本身不一定降速，只看焦点会误报，所以要结合帧率判断。
+
+`pot profile [秒=3] [--focus 子串] [--top 25] [--out 文件] [--inspect 端口] [--host IP] [--json]`（`js/devserver/profile.js`，在 CLI 或 MCP 进程内直接连 inspector，不经过 Runner 的命令通道）：
+
+- 连接目标：Runner 在 hello 中上报 `jsDebugPort`（`PotRuntime.JsDebugPort`，没开时为 -1），Dev Server 记录 Runner 连接的对端地址，`pot status` 的 `runner` 里有 `jsDebugPort` 和 `address`。缺省连 `ws://<address>:<jsDebugPort>`，可用 `--inspect`、`--host` 覆盖。inspector 端口不用 `--port`，因为全局 `--port` 是 Dev Server 端口。
+- 采样：CDP 的 `Profiler.enable`、`setSamplingInterval`（100µs）、`start`，开始后并行发一次 `perf`（时长少 100ms），到时 `stop`、`disable`，`.cpuprofile` 存到 `--out`（缺省 `profile.cpuprofile`），可拖进 Chrome DevTools 看火焰图。
+- 汇总：每个节点记为 `函数名 文件:行`，`core.cjs` 的行号按 esbuild 的分段注释（`// runtime/src/xxx.ts`）二分查找，标出源文件。表有自身耗时、包含耗时（同一函数递归只计一次）、库内耗时（cordis、vendor、Puerts 胶水和无 url 的原生帧，归到最近的非库调用方）；`--focus` 再给出匹配函数的直接调用方和三层调用链。同期 perf 成功时每行加按帧数折算的 `ms/帧`。`(program)` 和 `(idle)` 记为 JS 之外的时间。
+- Runner 没开 inspector 时报错，并提示加 `-potJsDebug=9229` 重启（端口只在创建 ScriptEnv 时生效）；连不上时提示检查是否有别的调试器占着连接。
+
+实测（Win64 Runner，saltline 暂停在 22.3 的机位）：`pot perf 3` 约 60 帧，JS tick 均值约 3.8ms（占帧时间约 22%），UI 提交约 0.06ms，gfx 113 个 draw；`pot profile 3` 中 JS 执行约占采样时间的 25%，cordis 代理的匿名函数自身约 1.4ms/帧，分散在多个调用方。不带 `-potJsDebug` 启动时 profile 给出上述报错，perf 的宿主行显示 inspector 未开。测试见 `js/test/hmr.test.js`（agent perf）和 `js/test/profile.test.js`（汇总）。
