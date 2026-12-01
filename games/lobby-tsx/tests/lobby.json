@@ -1,0 +1,55 @@
+{
+  "name": "大厅：选港口、加一个 bot，开始后带参数进入对局的热身",
+  "steps": 12,
+  "input": [
+    {
+      "at": 0,
+      "emit": "start"
+    },
+    {
+      "at": 2,
+      "emit": {
+        "name": "pick",
+        "payload": {
+          "map": "harbor"
+        }
+      }
+    },
+    {
+      "at": 4,
+      "emit": "next"
+    },
+    {
+      "at": 6,
+      "emit": {
+        "name": "addBot",
+        "payload": {
+          "d": 1
+        }
+      }
+    },
+    {
+      "at": 8,
+      "emit": {
+        "name": "start",
+        "payload": {
+          "map": "harbor",
+          "bots": 3
+        }
+      }
+    }
+  ],
+  "expect": {
+    "vars": {
+      "map": "harbor",
+      "bots": 3,
+      "count": 3
+    },
+    "count": {
+      "bot": 3,
+      "flag": 1
+    },
+    "flow": "match.warmup",
+    "hash": "c6179d91"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "dust": { "name": "沙城", "background": "#e8d6a8", "ground": "#b59a63", "wall": "#8d7448", "spawn": [0, 0.5, -6], "flag": [0, 0.5, 6], "walls": [[-3, 0, 1, 5], [3, 0, 1, 5]] },
+  "harbor": { "name": "港口", "background": "#7fa6c9", "ground": "#4b5560", "wall": "#c0703a", "spawn": [-6, 0.5, -6], "flag": [6, 0.5, 6], "walls": [[-4, 3, 2, 2], [4, -3, 2, 2]] },
+  "snow": { "name": "雪原", "background": "#dfe8f0", "ground": "#f4f7fa", "wall": "#9fb4c8", "spawn": [6, 0.5, -6], "flag": [-6, 0.5, 4], "walls": [[0, 6, 6, 1]] }
+}

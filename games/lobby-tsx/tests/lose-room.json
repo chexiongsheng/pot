@@ -1,0 +1,35 @@
+{
+  "name": "对局：站着不动 bot 先到，回房间后地图和 bot 数还在",
+  "steps": 920,
+  "input": [
+    {
+      "at": 0,
+      "emit": {
+        "name": "quick",
+        "payload": {
+          "map": "snow",
+          "bots": 1
+        }
+      }
+    },
+    {
+      "at": 900,
+      "emit": "room"
+    }
+  ],
+  "expect": {
+    "vars": {
+      "winner": "bot",
+      "wins": 0,
+      "played": 1,
+      "map": "snow",
+      "bots": 1
+    },
+    "count": {
+      "bot": 0,
+      "flag": 0
+    },
+    "flow": "lobby.room",
+    "hash": "72388e7c"
+  }
+}

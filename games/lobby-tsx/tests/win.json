@@ -1,0 +1,34 @@
+{
+  "name": "对局：热身倒计时期间不能动，开打后直走先摸到旗子，记分板记一胜",
+  "steps": 400,
+  "input": [
+    {
+      "at": 0,
+      "emit": {
+        "name": "quick",
+        "payload": {
+          "map": "dust",
+          "bots": 2
+        }
+      }
+    },
+    {
+      "at": 1,
+      "axis": {
+        "move": [
+          0,
+          1
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "vars": {
+      "winner": "you",
+      "wins": 1,
+      "played": 1
+    },
+    "flow": "match.over",
+    "hash": "2651ae4d"
+  }
+}

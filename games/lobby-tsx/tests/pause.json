@@ -1,0 +1,41 @@
+{
+  "name": "对局：Esc 暂停（叠加状态，模拟停住），继续后回到 live 而不是重新热身",
+  "steps": 270,
+  "input": [
+    {
+      "at": 0,
+      "emit": {
+        "name": "quick",
+        "payload": {
+          "map": "dust",
+          "bots": 2
+        }
+      }
+    },
+    {
+      "at": 200,
+      "down": [
+        "pause"
+      ]
+    },
+    {
+      "at": 201,
+      "up": [
+        "pause"
+      ]
+    },
+    {
+      "at": 260,
+      "emit": "resume"
+    }
+  ],
+  "expect": {
+    "vars": {
+      "winner": "",
+      "played": 0,
+      "count": 0
+    },
+    "flow": "match.live",
+    "hash": "f599fc5d"
+  }
+}
