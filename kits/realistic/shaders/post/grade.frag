@@ -64,12 +64,14 @@ void main() {
   vec2 c = vUv - 0.5;
   float r2 = dot(c * vec2(uAspect, 1.0), c * vec2(uAspect, 1.0)) / (0.25 * (uAspect * uAspect + 1.0));
   vec4 ad = texture(tAdapt, vec2(0.5));
-  // 受伤：整幅画面按通道错位（偏移达数像素，本来就要显得撕裂）
-  vec2 hit = c * r2 * (uDamage * 0.006);
+  // 受伤：按通道错位。重伤（uDamage 0.25 起到 0.6）才逐步错位全分辨率画面，显得撕裂；其余部分与镜头色差一样
+  // 只错位低频。否则受伤余量（暂停时停在小值上）的亚像素错位会让瓦楞墙出现红蓝摩尔纹
+  float tear = smoothstep(0.25, 0.6, uDamage);
+  vec2 hit = c * r2 * (uDamage * 0.006 * tear);
   vec3 col = vec3(texture(tScene, vUv + hit).r, texture(tScene, vUv).g, texture(tScene, vUv - hit).b);
   // 镜头色差：只错位 1/4 分辨率模糊图（bloom 降采样 d1）的低频部分。直接错位全分辨率画面时，边缘偏移约半像素，
   // 瓦楞板这类 2~3 像素周期的细纹 R、B 恰好反相，会变成红蓝彩色摩尔纹
-  vec2 off = c * r2 * uCA;
+  vec2 off = c * r2 * (uCA + uDamage * 0.006 * (1.0 - tear));
   vec3 lo = texture(tLow, vUv).rgb;
   col.r += texture(tLow, vUv + off).r - lo.r;
   col.b += texture(tLow, vUv - off).b - lo.b;
