@@ -2492,6 +2492,7 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 - 下载阶段：`index.html` 的内联脚本按顺序 `fetch` 两个文件，进度 = 已读字节 ÷ 构建时写进页面的两个文件大小之和（流读出的是解压后的字节，与服务器是否压缩无关）。读完包成 Blob（末尾加 `//# sourceURL=原地址`，报错里仍是原文件名），用 `<script>` 加载，不用 eval。`file:` 协议、没有 `fetch` 或流、读取或 Blob 脚本失败时退回 `<script src>`，进度条改为来回滑块。
 - 启动阶段：`boot()` 接管同一个元素（`web/splash.ts`），progress 小于 0 时显示滑块、不显示百分比。下载与启动各算各的进度（同 Unity：WebGL 加载器的进度条之后是外壳的加载界面）。启动成功后隐藏；失败或运行中报错时整个元素换成左上角的红色错误文字，底色半透明。
 - `boot({ loadingElement })` 传入的元素里没有进度条（`.pot-bar`）时，只写文字，兼容自写的测试页面。
+- 帧率显示照 Runner 外壳状态条里的帧率：`boot()` 在画布容器左下角加一行小字 `60fps`（11 像素、白色 45% 不透明，不接收指针事件），叠在界面画布之上、加载界面之下。数值照 `PotRunner.Update` 平滑，每帧向 `1 / dt` 逼近 5%，dt 用未截断的帧间隔；第一个样本直接取值，不从 0 爬升；显示的整数变了才写 DOM。实现在 `web/fps.ts`；`boot({ fps: false })` 不显示。外壳的其余几项（游戏名、运行状态、Dev Server 连接、F1 面板）网页上没有对应，不显示。
 - 验收时用 `pot web` 产出的目录做静态预览，在浏览器里实际操作。
 
 ### 20.7 可移植契约与屏蔽层
@@ -2529,6 +2530,7 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 | `web-ui.test.js` | 命令串解析；`uiMeasure` 的断行与行高（用假的测量函数） |
 | `web-build.test.js` | `pot web` 产出三个文件；`game.js` 在 `vm` 里执行后 `__potFiles`、`__potBundle` 可用，屏蔽名单里的名字在游戏代码里为 `undefined`；`index.html` 带加载界面与两个文件的字节数；下载脚本在 `vm` 里用假 DOM 与 fetch 跑通按字节进度、`file:` 与 fetch 失败时退回 `<script src>` |
 | `web-splash.test.js` | 加载界面的文字与进度条：进度未知时滑块、不显示百分比；已知时宽度与百分比；报错与隐藏；没有进度条的元素只写文字 |
+| `web-fps.test.js` | 帧率显示：第一个样本直接取值，之后每帧逼近 5%；忽略不大于 0 的帧间隔；显示的整数不变时不写元素；没有元素时只计数 |
 | `web-host.test.js` | 不含 DOM 的 Web 宿主（`WebScene` 加空渲染）上跑 hello-tsx 的发布包与 `tests/*.json`，结果哈希与无画面宿主相同 |
 | `portable.test.js` | `pot check` 能指出游戏源码里的 `window`、`document.title` 等，属性访问 `a.window` 与局部变量不报 |
 
