@@ -9218,7 +9218,7 @@ void main() {
       const spec = entity2(node, prefab, path);
       if (spec) result.entities.push(spec);
     };
-    const chainOf = (prefab, node) => {
+    const chainOf2 = (prefab, node) => {
       const chain = [];
       let current2 = prefab;
       while (current2 !== void 0) {
@@ -9285,7 +9285,7 @@ void main() {
         errors.push(`${where2}<${prefab.prefab}> 有子节点：M1 的实体是平的，不支持子节点`);
         return null;
       }
-      const chain = chainOf(prefab, node);
+      const chain = chainOf2(prefab, node);
       if (!chain) return null;
       const acc = {};
       const tags = /* @__PURE__ */ new Set();
@@ -10954,31 +10954,102 @@ TS：${r.layout.text}
 
   // runtime/src/world/flow.ts
   var NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+  var FUNCS = ["enter", "exit", "scene", "ui"];
+  function chainOf(path) {
+    if (!path) return [];
+    const parts = path.split(".");
+    return parts.map((_, i) => parts.slice(0, i + 1).join("."));
+  }
+  function indexFlow(def) {
+    const states = /* @__PURE__ */ new Map();
+    const add = (defs, parent) => {
+      const paths = [];
+      for (const name of Object.keys(defs)) {
+        const path = parent ? `${parent}.${name}` : name;
+        const s = defs[name];
+        const node = { path, def: s, parent, children: [], start: null };
+        states.set(path, node);
+        paths.push(path);
+        if (s.states) {
+          node.children = add(s.states, path);
+          const first = s.start ?? Object.keys(s.states).find((n2) => !s.states[n2].pause);
+          node.start = first === void 0 ? null : `${path}.${first}`;
+        }
+      }
+      return paths;
+    };
+    const top = add(def.states, null);
+    return { states, top, start: def.start };
+  }
+  function resolveState(index, from, name) {
+    if (name.includes(".")) return index.states.has(name) ? name : null;
+    let scope = from;
+    while (scope !== null) {
+      const path = `${scope}.${name}`;
+      if (index.states.has(path)) return path;
+      scope = index.states.get(scope)?.parent ?? null;
+    }
+    return index.states.has(name) ? name : null;
+  }
+  function descend(index, path) {
+    let node = index.states.get(path);
+    while (node && node.start) {
+      path = node.start;
+      node = index.states.get(path);
+    }
+    return path;
+  }
   function checkFlow(flow) {
     const fail = (message) => {
       throw new Error(`defineGame：flow ${message}`);
     };
     if (!flow || typeof flow !== "object") fail("必须是对象 { start, states }");
     const def = flow;
-    if (!def.states || typeof def.states !== "object") fail("缺少 states");
-    const names = Object.keys(def.states);
-    if (!names.length) fail("的 states 至少要有一个状态");
-    for (const name of names) {
-      if (!NAME.test(name)) fail(`的状态名 ${JSON.stringify(name)} 必须是标识符`);
-      const s = def.states[name];
-      if (!s || typeof s !== "object") fail(`的状态 ${name} 必须是对象`);
-      if (s.enter !== void 0 && typeof s.enter !== "function") fail(`的状态 ${name} 的 enter 必须是函数`);
+    const checkStates = (states, where2) => {
+      if (!states || typeof states !== "object" || Array.isArray(states)) fail(`${where2}缺少 states`);
+      const names = Object.keys(states);
+      if (!names.length) fail(`${where2}的 states 至少要有一个状态`);
+      for (const name of names) {
+        if (!NAME.test(name)) fail(`的状态名 ${JSON.stringify(name)} 必须是标识符`);
+        const s = states[name];
+        if (!s || typeof s !== "object") fail(`的状态 ${name} 必须是对象`);
+      }
+    };
+    checkStates(def.states, "");
+    const index = indexFlow(def);
+    for (const node of index.states.values()) {
+      const s = node.def;
+      const p = node.path;
+      for (const key of FUNCS) {
+        if (s[key] !== void 0 && typeof s[key] !== "function") fail(`的状态 ${p} 的 ${key} 必须是函数`);
+      }
+      if (s.vars !== void 0 && (!s.vars || typeof s.vars !== "object" || Array.isArray(s.vars))) fail(`的状态 ${p} 的 vars 必须是对象`);
+      if (s.controls !== void 0 && (!s.controls || typeof s.controls !== "object")) fail(`的状态 ${p} 的 controls 必须是对象`);
+      if (s.pause) {
+        for (const key of ["states", "scene", "vars"]) {
+          if (s[key] !== void 0) fail(`的叠加状态 ${p} 不能有 ${key}`);
+        }
+      }
+      if (s.states !== void 0) {
+        checkStates(s.states, `的状态 ${p} `);
+        if (s.start !== void 0 && (typeof s.start !== "string" || !(s.start in s.states))) fail(`的状态 ${p} 的 start ${JSON.stringify(s.start)} 不是它的子状态`);
+        if (!node.start) fail(`的状态 ${p} 至少要有一个非叠加子状态`);
+        if (index.states.get(node.start).def.pause) fail(`的状态 ${p} 的 start 不能是叠加状态（pause）`);
+      } else if (s.start !== void 0) fail(`的状态 ${p} 没有 states，不能写 start`);
       for (const [event, target] of Object.entries(s.on ?? {})) {
-        if (!NAME.test(event)) fail(`的状态 ${name} 的事件名 ${JSON.stringify(event)} 必须是标识符`);
-        if (!(target in def.states)) fail(`的状态 ${name} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`);
+        if (!NAME.test(event)) fail(`的状态 ${p} 的事件名 ${JSON.stringify(event)} 必须是标识符`);
+        if (typeof target !== "string" || !resolveState(index, p, target)) fail(`的状态 ${p} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`);
       }
     }
-    if (typeof def.start !== "string" || !(def.start in def.states)) fail(`的 start ${JSON.stringify(def.start)} 不是已定义的状态`);
+    if (typeof def.start !== "string" || !index.top.includes(def.start)) fail(`的 start ${JSON.stringify(def.start)} 不是已定义的状态`);
     if (def.states[def.start].pause) fail(`的 start 不能是叠加状态（pause）`);
     return def;
   }
   function initialFlow(state = "play") {
-    return { state, params: {}, base: state, baseParams: {} };
+    const chain = chainOf(state);
+    const f = { state, params: {}, base: state, baseParams: {} };
+    if (chain.length > 1) f.up = Object.fromEntries(chain.slice(0, -1).map((p) => [p, {}]));
+    return f;
   }
 
   // runtime/src/world/world.ts
@@ -10999,6 +11070,12 @@ TS：${r.layout.text}
     return { prefab: spec.prefab, at: spec.at, rot: spec.rot, scale: spec.scale, name: spec.name ?? null, tags: spec.tags, blocks: spec.blocks };
   }
   var same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function mergedParams(f, n2) {
+    const chain = chainOf(f.base);
+    const out = {};
+    for (let i = 0; i < n2 && i < chain.length; i++) Object.assign(out, chain[i] === f.base ? f.baseParams : f.up?.[chain[i]]);
+    return out;
+  }
   var WorldService = class extends Service {
     constructor(ctx, _host) {
       super(ctx, "world");
@@ -11078,6 +11155,11 @@ TS：${r.layout.text}
       __publicField(this, "_stepDt", 0);
       __publicField(this, "_state");
       __publicField(this, "_clock");
+      __publicField(this, "_controlsBase");
+      /** 上次合成时的流程状态与 base（变了就重新合成） */
+      __publicField(this, "_controlsSig", "");
+      /** 上次交给 ctx.input 的动作与触屏布局 */
+      __publicField(this, "_touchSig", "");
       /**
        * 立即执行一个模拟步（verify 用；平时由 fixed-update 驱动）。
        * 在构造时绑定原始实例：经 ctx.world（cordis 的代理）调用方法时 this 是代理，World 内部的每次属性访问都要过代理，慢一个数量级
@@ -11143,71 +11225,147 @@ TS：${r.layout.text}
       if (mount === null) return "(world)";
       return this._attached.get(mount)?.unit ?? mount;
     }
+    /** 当前链上最深的、给了 stage 的状态挂载 id（23.6）；没有时为 null */
+    _stateStageId() {
+      const owner = this._flowOwner;
+      const f = this.data.flow;
+      if (!owner || !f || !this._stages.size) return null;
+      const chain = chainOf(f.base);
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const id = `${owner.unit}/${chain[i]}`;
+        if (this._stages.has(id)) return id;
+      }
+      return null;
+    }
     /** 当前生效的 stage 来自哪个单元（展示用） */
     get stageUnit() {
-      let last = null;
-      for (const id of this._stages.keys()) last = id;
+      let last = this._stateStageId();
+      if (last === null) for (const id of this._stages.keys()) last = id;
       return last === null ? "(world)" : this.unitOfMount(last);
     }
-    /** 当前生效的 stage（多个挂载都给了时取最后挂载的） */
+    /** 当前生效的 stage：优先当前链上最深的状态挂载给的，否则多个挂载都给了时取最后挂载的 */
     get stage() {
+      const id = this._stateStageId();
+      if (id !== null) return this._stages.get(id);
       let last = null;
       for (const s of this._stages.values()) last = s;
       return last;
     }
-    /** 当前的指令映射 */
+    /** 当前生效的指令映射：游戏设的一层叠上当前链上各状态的 controls（23.7） */
     get controls() {
+      this._syncControls();
       return this._controls;
+    }
+    /** 游戏设的那层（setControls 的参数；没设过为 undefined） */
+    get controlsBase() {
+      return this._controlsBase;
     }
     /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
     setControls(controls) {
-      this._controls = {
-        axes: { ...DEFAULT_CONTROLS.axes, ...controls?.axes },
-        actions: { ...DEFAULT_CONTROLS.actions, ...controls?.actions },
-        touch: controls?.touch ?? null
-      };
-      this._root.input.touchControls(this._controls.touch, this._controls.actions);
+      this._controlsBase = controls;
+      this._refreshControls(true);
     }
-    // ---------------------------------------------------------------- 流程（16.2）
-    /** 当前流程状态（只读快照）；没有 flow 时为 play */
+    _syncControls() {
+      const f = this.data.flow;
+      const sig = f ? `${f.state}
+${f.base}` : "";
+      if (sig !== this._controlsSig) this._refreshControls(false);
+    }
+    /** 重新合成指令映射；只在动作或触屏布局变了（或 force）时交给 ctx.input */
+    _refreshControls(force) {
+      const layers = [];
+      if (this._controlsBase) layers.push(this._controlsBase);
+      const owner = this._flowOwner;
+      const f = this.data.flow;
+      this._controlsSig = f ? `${f.state}
+${f.base}` : "";
+      if (owner && f) {
+        for (const path of chainOf(f.base)) {
+          const c = owner.index.states.get(path)?.def.controls;
+          if (c) layers.push(c);
+        }
+        if (f.state !== f.base) {
+          const c = owner.index.states.get(f.state)?.def.controls;
+          if (c) layers.push(c);
+        }
+      }
+      const axes = { ...DEFAULT_CONTROLS.axes };
+      const actions = { ...DEFAULT_CONTROLS.actions };
+      for (const c of layers) {
+        Object.assign(axes, c.axes);
+        Object.assign(actions, c.actions);
+      }
+      const touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null;
+      this._controls = { axes, actions, touch };
+      const sig = JSON.stringify([touch, actions]);
+      if (!force && sig === this._touchSig) return;
+      this._touchSig = sig;
+      this._root.input.touchControls(touch, actions);
+    }
+    // ---------------------------------------------------------------- 流程（16.2、23）
+    /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（叠加状态时为它自己的） */
     get flow() {
       const f = raw(this).data.flow ?? initialFlow();
-      return { state: f.state, params: f.params, base: f.base };
+      const chain = chainOf(f.base);
+      if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, path: [...chain, f.state] };
+      return { state: f.state, params: f.up ? mergedParams(f, chain.length) : f.params, base: f.base, path: chain };
     }
-    /** scene 求值用的状态名与参数 */
+    /** scene 求值用的叶子状态、整条链合并的参数，以及链上每层（从顶层合并到该层的参数） */
     get flowScene() {
-      if (!this._flowOwner) return { state: "play", params: {} };
-      const f = this.data.flow ?? initialFlow(this._flowOwner.def.start);
-      return { state: f.base, params: clone(f.baseParams) };
+      const owner = this._flowOwner;
+      if (!owner) return { state: "play", params: {}, chain: [] };
+      const f = this.data.flow ?? initialFlow(descend(owner.index, owner.index.start));
+      const chain = chainOf(f.base);
+      return {
+        state: f.base,
+        params: clone(mergedParams(f, chain.length)),
+        chain: chain.map((path, i) => ({ path, params: clone(mergedParams(f, i + 1)) }))
+      };
     }
-    /** flow 里定义的全部状态名（没有 flow 时为空）；pot check 用它逐个求值 */
+    /** flow 里定义的全部状态路径（含子状态与叠加状态；没有 flow 时为空）；pot check 用它逐个求值 */
     get flowStates() {
-      return this._flowOwner ? Object.keys(this._flowOwner.def.states) : [];
+      return this._flowOwner ? [...this._flowOwner.index.states.keys()] : [];
+    }
+    /** 流程状态索引（defineGame 按路径找状态的 scene、ui 用）；没有 flow 时为 null */
+    get flowIndex() {
+      return this._flowOwner?.index ?? null;
     }
     /** 设置流程定义（defineGame 的 flow），返回撤销函数。一个 World 同时只能有一个 flow */
     setFlow(def, unit) {
       const owner = this._flowOwner;
       if (owner && owner.unit !== unit) throw new Error(`world.setFlow：流程已由单元 "${owner.unit}" 定义，一个 World 只能有一个 flow`);
       const token = {};
-      this._flowOwner = { unit, token, def };
+      const index = indexFlow(def);
+      this._flowOwner = { unit, token, def, index };
       const data = this.data;
-      if (!data.flow) data.flow = initialFlow(def.start);
-      else if (!(data.flow.state in def.states) || !(data.flow.base in def.states)) {
-        this._root.logger("world").warn("流程状态 %s 已不在 flow 里，进入 %s", data.flow.state, def.start);
-        data.flow = initialFlow(def.start);
+      const start = descend(index, def.start);
+      const valid = (f) => {
+        const s = index.states.get(f.state);
+        const b = index.states.get(f.base);
+        return !!s && !!b && !b.def.pause && !b.start && (f.state === f.base || !!s.def.pause);
+      };
+      if (!data.flow) data.flow = initialFlow(start);
+      else if (!valid(data.flow)) {
+        this._root.logger("world").warn("流程状态 %s 已不在 flow 里，进入 %s", data.flow.state, start);
+        data.flow = initialFlow(start);
         this._goto = { name: def.start, params: void 0, force: true };
       }
+      this._refreshControls(false);
       return () => {
-        if (this._flowOwner?.token === token) this._flowOwner = null;
+        if (this._flowOwner?.token !== token) return;
+        this._flowOwner = null;
+        this._refreshControls(false);
       };
     }
-    /** 请求切换流程状态：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+    /** 请求切换流程状态（名字从当前状态出发解析，23.4）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
     goto(name, params) {
       const owner = this._flowOwner;
       if (!owner) throw new Error("w.goto：游戏没有定义 flow");
-      if (!(name in owner.def.states)) throw new Error(`w.goto：没有状态 "${name}"，可用 ${Object.keys(owner.def.states).join("、")}`);
+      const from = this.data.flow?.state;
+      const path = typeof name === "string" ? resolveState(owner.index, from && owner.index.states.has(from) ? from : null, name) : null;
+      if (!path) throw new Error(`w.goto：没有状态 "${name}"，可用 ${[...owner.index.states.keys()].join("、")}`);
       if (params !== void 0 && !isPlainObject2(params)) throw new Error("w.goto 的参数必须是普通对象");
-      this._goto = { name, params: params === void 0 ? void 0 : clone(params) };
+      this._goto = { name: path, params: params === void 0 ? void 0 : clone(params) };
     }
     /** 注册“进入流程状态后”的钩子（随调用单元回收） */
     onFlowEnter(fn) {
@@ -11223,15 +11381,22 @@ TS：${r.layout.text}
     _overlay() {
       const owner = this._flowOwner;
       const f = this.data.flow;
-      return !!owner && !!f && !!owner.def.states[f.state]?.pause;
+      return !!owner && !!f && !!owner.index.states.get(f.state)?.def.pause;
     }
-    /** 自定义事件触发的流程切换 */
+    /** 自定义事件触发的流程切换：非叠加状态从叶子往上找声明了它的状态，叠加状态只看自己（23.4） */
     _flowEvent(name, payload) {
       const owner = this._flowOwner;
-      if (!owner) return;
       const f = this.data.flow;
-      const target = f && owner.def.states[f.state]?.on?.[name];
-      if (target) this._goto = { name: target, params: isPlainObject2(payload) ? clone(payload) : void 0 };
+      if (!owner || !f) return;
+      const index = owner.index;
+      const list = index.states.get(f.state)?.def.pause ? [f.state] : chainOf(f.base).reverse();
+      for (const p of list) {
+        const target = index.states.get(p)?.def.on?.[name];
+        if (target === void 0) continue;
+        const path = resolveState(index, p, target);
+        if (path) this._goto = { name: path, params: isPlainObject2(payload) ? clone(payload) : void 0 };
+        return;
+      }
     }
     _applyGoto() {
       const req = this._goto;
@@ -11239,46 +11404,128 @@ TS：${r.layout.text}
       this._goto = null;
       const owner = this._flowOwner;
       if (!owner) return;
-      const def = owner.def;
-      const target = def.states[req.name];
-      if (!target) return;
+      const index = owner.index;
+      const node = index.states.get(req.name);
+      if (!node) return;
       const data = this.data;
-      const cur = data.flow ?? (data.flow = initialFlow(def.start));
+      const cur = data.flow ?? (data.flow = initialFlow(descend(index, index.start)));
       if (!req.force) {
-        if (target.pause) {
+        if (node.def.pause) {
           cur.state = req.name;
           cur.params = req.params ?? {};
+          this._refreshControls(false);
           return;
         }
-        if (def.states[cur.state]?.pause && req.name === cur.base && req.params === void 0) {
+        if (index.states.get(cur.state)?.def.pause && req.name === cur.base && req.params === void 0) {
           cur.state = cur.base;
           cur.params = clone(cur.baseParams);
+          this._refreshControls(false);
           return;
         }
       }
+      const leaf = descend(index, req.name);
+      const oldChain = chainOf(cur.base);
+      const newChain = chainOf(leaf);
+      let common = 0;
+      while (common < oldChain.length && common < newChain.length && oldChain[common] === newChain[common]) common++;
+      const k = req.force ? 0 : Math.min(common, newChain.indexOf(req.name));
+      const exited = oldChain.slice(k);
+      const entered = newChain.slice(k);
+      if (!req.force) {
+        for (let i = exited.length - 1; i >= 0; i--) {
+          const exit = index.states.get(exited[i])?.def.exit;
+          if (exit) this._guard(`flow 状态 ${exited[i]} 的 exit`, void 0, () => exit(this));
+        }
+      }
+      this._enterCleanup(data, owner.unit, k, exited, entered, newChain.slice(0, k));
       const params = req.params ?? {};
-      this._enterCleanup(data, owner.unit);
-      data.flow = { state: req.name, params, base: req.name, baseParams: clone(params) };
-      for (const hook of [...this._enterHooks]) this._guard(`进入流程状态 ${req.name} 时重建场景`, void 0, hook);
-      if (target.enter) this._guard(`flow 状态 ${req.name} 的 enter`, void 0, () => target.enter(this));
+      const own = leaf === req.name ? params : {};
+      const next = { state: leaf, params: own, base: leaf, baseParams: clone(own) };
+      if (newChain.length > 1) {
+        const up2 = {};
+        for (let i = 0; i < newChain.length - 1; i++) {
+          const p = newChain[i];
+          up2[p] = i < k ? clone(cur.up?.[p] ?? {}) : p === req.name ? clone(params) : {};
+        }
+        next.up = up2;
+      }
+      data.flow = next;
+      this._refreshControls(false);
+      for (const p of entered) {
+        const vars = index.states.get(p).def.vars;
+        if (vars) for (const key of Object.keys(vars)) data.vars[key] = clone(vars[key]);
+      }
+      for (const hook of [...this._enterHooks]) this._guard(`进入流程状态 ${leaf} 时重建场景`, void 0, hook);
+      for (const p of entered) {
+        const enter = index.states.get(p).def.enter;
+        if (enter) this._guard(`flow 状态 ${p} 的 enter`, void 0, () => enter(this));
+      }
     }
-    /** 进入流程状态前：销毁 w.spawn 的实体与游戏挂载的实体（标了 keep 的保留，随后的重新挂载照常对比），清空其余 key 记录和接触表 */
-    _enterCleanup(data, mountId) {
+    /**
+     * 进入流程状态前的清理（16.2、23.6）。k 为保留的层数，kept 为保留链。
+     * - k 为 0：销毁 w.spawn 的实体与游戏挂载的实体（标了 keep 的保留，随后的重新挂载照常对比），清空接触表。
+     * - k 大于 0：只销毁归属不在保留链上的 w.spawn 实体；游戏挂载不动；接触表去掉涉及已删除实体的条目。
+     * - 状态挂载：重新进入的只保留 keep 记录，离开且不再进入的整个删除。
+     */
+    _enterCleanup(data, unit, k, exited, entered, kept) {
       for (const key of Object.keys(data.entities)) {
         const e = data.entities[key];
-        if (e && e.mount === null) this._remove(data, e, false);
+        if (!e || e.mount !== null) continue;
+        if (k === 0 || e.scope !== void 0 && !kept.includes(e.scope)) this._remove(data, e, false);
       }
-      const mount = data.mounts[mountId];
+      if (k === 0) this._keepOnly(data, unit);
+      const again = new Set(entered);
+      for (const path of /* @__PURE__ */ new Set([...exited, ...entered])) {
+        const id = `${unit}/${path}`;
+        if (again.has(path)) this._keepOnly(data, id);
+        else this._dropMount(data, id);
+      }
+      if (k === 0) {
+        data.contacts = {};
+        return;
+      }
+      for (const key of Object.keys(data.contacts)) {
+        const [a, b] = key.split(":");
+        if (!data.entities[a] || !data.entities[b]) delete data.contacts[key];
+      }
+    }
+    /** 挂载只保留标了 keep 的记录，其余实体销毁 */
+    _keepOnly(data, id) {
+      const mount = data.mounts[id];
+      if (!mount) return;
+      const kept = {};
+      for (const [path, rec] of Object.entries(mount.keys)) {
+        const e = !rec.dead && data.entities[rec.id];
+        if (e && rec.keep) kept[path] = rec;
+        else if (e) this._remove(data, e, false);
+      }
+      data.mounts[id] = { keys: kept };
+    }
+    /** 整个删除一个挂载（实体、记录、规则、stage）；单元的挂载登记保留，重新进入时同一 fiber 照常挂载 */
+    _dropMount(data, id) {
+      const mount = data.mounts[id];
       if (mount) {
-        const kept = {};
-        for (const [path, rec] of Object.entries(mount.keys)) {
+        for (const rec of Object.values(mount.keys)) {
           const e = !rec.dead && data.entities[rec.id];
-          if (e && rec.keep) kept[path] = rec;
-          else if (e) this._remove(data, e, false);
+          if (e) this._remove(data, e, false);
         }
-        data.mounts[mountId] = { keys: kept };
+        delete data.mounts[id];
       }
-      data.contacts = {};
+      this._rules.delete(id);
+      this._stages.delete(id);
+      this._inputs.delete(id);
+      this._results.delete(id);
+    }
+    /** w.spawn 的归属：状态链上最深的、带 scene 的状态（23.6）；没有时为 null */
+    _spawnScope() {
+      const owner = this._flowOwner;
+      const f = this.data.flow;
+      if (!owner || !f) return null;
+      const chain = chainOf(f.base);
+      for (let i = chain.length - 1; i >= 0; i--) {
+        if (owner.index.states.get(chain[i])?.def.scene) return chain[i];
+      }
+      return null;
     }
     /** 合并 vars：没有的键补初值，已有的保留 */
     mergeVars(vars) {
@@ -11590,6 +11837,8 @@ TS：${r.layout.text}
       const { entities } = evaluate(makeNode(prefab, rest, null), this.registry);
       const e = this._create(this.data, entities[0], null, null);
       e.spawn = saved;
+      const scope = this._spawnScope();
+      if (scope !== null) e.scope = scope;
       return e;
     }
     /** 延迟到本步末尾销毁（不在步内调用时，到下一步末尾） */
@@ -11725,7 +11974,12 @@ TS：${r.layout.text}
     }
     cmd(_e) {
       return {
-        axis: (name) => this._axes[name] ?? (this._source ? { x: 0, y: 0 } : this._root.input.axis(this._controls.axes[name] ?? name)),
+        axis: (name) => {
+          const got = this._axes[name];
+          if (got) return got;
+          const src = this._controls.axes[name] ?? name;
+          return this._source || src === "" ? { x: 0, y: 0 } : this._root.input.axis(src);
+        },
         down: (action) => !!this._down[action],
         pressed: (action) => !!this._down[action] && !this._prevDown[action]
       };
@@ -11812,6 +12066,7 @@ TS：${r.layout.text}
       try {
         this._sweep();
         this._applyGoto();
+        this._syncControls();
         const data = this.data;
         this._stepDt = this._root.clock.fixedStep;
         this._stepData = data;
@@ -11820,9 +12075,15 @@ TS：${r.layout.text}
         this._axes = {};
         const injected = this._source?.(data.tick) ?? null;
         if (injected) {
-          for (const name of Object.keys(this._controls.axes)) this._axes[name] = { x: 0, y: 0 };
+          const { axes, actions } = this._controls;
+          for (const name of Object.keys(axes)) this._axes[name] = { x: 0, y: 0 };
           for (const [name, v] of Object.entries(injected.axes ?? {})) this._axes[name] = { x: Number(v?.x) || 0, y: Number(v?.y) || 0 };
           for (const [action, on] of Object.entries(injected.down ?? {})) this._down[action] = !!on;
+          for (const name of Object.keys(axes)) if (axes[name] === "") this._axes[name] = { x: 0, y: 0 };
+          for (const action of Object.keys(actions)) {
+            const keys = actions[action];
+            if (Array.isArray(keys) && !keys.length) this._down[action] = false;
+          }
           this._uiEvents = [];
           this._cmdEvents = (injected.events ?? []).map((e) => ({ name: e.name, args: [e.payload] }));
         } else {
@@ -11836,7 +12097,7 @@ TS：${r.layout.text}
           const deltas = {};
           for (const name of Object.keys(this._controls.axes)) {
             const src = this._controls.axes[name];
-            if (captured) this._axes[name] = { x: 0, y: 0 };
+            if (captured || src === "") this._axes[name] = { x: 0, y: 0 };
             else if (!DELTA_INPUTS.has(src)) this._axes[name] = input.axis(src);
             else if (!first) this._axes[name] = { x: 0, y: 0 };
             else {
@@ -13037,6 +13298,23 @@ TS：${r.layout.text}
     if (conflicts.length) throw new Error(`defineGame：${conflicts.join("；")}`);
     const controls = mergeControls(kits, def.controls);
     const flow = def.flow === void 0 ? void 0 : checkFlow(def.flow);
+    const index = flow ? indexFlow(flow) : null;
+    const stateVars = {};
+    let hasStateScene = false;
+    let hasStateUI = false;
+    if (index) {
+      const clash = [];
+      for (const [path, node] of index.states) {
+        if (node.def.scene) hasStateScene = true;
+        if (node.def.ui) hasStateUI = true;
+        for (const key of Object.keys(node.def.vars ?? {})) {
+          if (merged.vars && key in merged.vars) clash.push(`状态 ${path} 的变量 ${key} 与游戏或套件的变量同名`);
+          else if (!(key in stateVars)) stateVars[key] = node.def.vars[key];
+        }
+      }
+      if (clash.length) throw new Error(`defineGame：${clash.join("；")}`);
+    }
+    const hasScene = !!def.scene || hasStateScene;
     return {
       apply(ctx) {
         const w = ctx.world;
@@ -13052,29 +13330,35 @@ TS：${r.layout.text}
         for (const prefab of def.prefabs ?? []) ctx.effect(() => w.registry.addPrefab(prefab, "game"), `world.prefab(${prefab.prefab})`);
         if (controls) ctx.effect(() => {
           w.setControls(controls);
-          const applied = w.controls;
           return () => {
-            if (w.controls === applied) w.setControls(void 0);
+            if (w.controlsBase === controls) w.setControls(void 0);
           };
         }, "world.controls");
         w.mergeVars(merged.vars);
+        w.mergeVars(stateVars);
         const loading = ctx.loading;
         const starting = loading.active;
         const [lo, hi] = loading.window;
         const scene = def.scene;
         const ui = def.ui;
-        const mid = def.load && scene ? lo + (hi - lo) * 0.8 : hi;
+        const mid = def.load && hasScene ? lo + (hi - lo) * 0.8 : hi;
         const setupScene = () => {
-          if (!scene) return;
+          if (!hasScene) return;
           const mountScene = () => {
             const s = w.flowScene;
-            w.mount(scene({ state: s.state, params: s.params, data: ctx.data }), { overrides: readOverrides(ctx, unit) });
+            if (scene) w.mount(scene({ state: s.state, params: s.params, data: ctx.data }), { overrides: readOverrides(ctx, unit) });
+            for (const layer of s.chain) {
+              const fn = index?.states.get(layer.path)?.def.scene;
+              if (!fn) continue;
+              const id = `${unit}/${layer.path}`;
+              w.mount(fn({ state: s.state, params: layer.params, data: ctx.data }), { id, overrides: readOverrides(ctx, id) });
+            }
           };
           mountScene();
           if (flow) w.onFlowEnter(mountScene);
         };
         const setupUI = () => {
-          if (!ui) return;
+          if (!ui && !hasStateUI) return;
           const logger = ctx.logger("world");
           const render = createUIRenderer((message) => logger.error(message), (message) => logger.warn(message));
           const key = `ui:${unit}`;
@@ -13103,30 +13387,53 @@ TS：${r.layout.text}
               data: ctx.data
             };
             let tree;
-            try {
-              tree = ui(w, gui);
-            } catch (error) {
-              const message = `ui 出错：${error?.stack ?? error?.message ?? error}`;
-              if (message !== lastError) logger.error(message);
+            if (!hasStateUI) {
+              try {
+                tree = ui(w, gui);
+              } catch (error) {
+                const message = `ui 出错：${error?.stack ?? error?.message ?? error}`;
+                if (message !== lastError) logger.error(message);
+                lastError = message;
+                return;
+              }
+              lastError = "";
+            } else {
+              const layers = [];
+              const errors = [];
+              const layer = (key2, fn) => {
+                try {
+                  layers.push(makeNode(Fragment, { children: fn() }, key2));
+                } catch (error) {
+                  errors.push(`${key2 === "game" ? "ui" : `状态 ${key2} 的 ui`} 出错：${error?.stack ?? error?.message ?? error}`);
+                }
+              };
+              if (ui) layer("game", () => ui(w, gui));
+              for (const path of w.flow.path) {
+                const fn = index.states.get(path)?.def.ui;
+                if (fn) layer(path, () => fn(w, gui));
+              }
+              const message = errors.join("\n");
+              if (message && message !== lastError) for (const m of errors) logger.error(m);
               lastError = message;
-              return;
+              tree = makeNode(Fragment, { children: layers }, null, void 0, true);
             }
-            lastError = "";
             render(tree, { ui: ctx.ui, input: ctx.input, local, emit, capture: capture2 });
           });
         };
         const warm = async () => {
-          const mount = w.data.mounts[unit];
-          if (!mount) return;
           const list = [];
           let total = 0;
-          for (const [path, rec] of Object.entries(mount.keys)) {
-            const e = !rec.dead && w.data.entities[rec.id];
-            const cost = e ? w.view.viewCost(e) : 0;
-            if (!e || cost <= 0) continue;
-            list.push({ e, cost, path });
-            total += cost;
+          for (const id of Object.keys(w.data.mounts)) {
+            if (id !== unit && !id.startsWith(`${unit}/`)) continue;
+            for (const [path, rec] of Object.entries(w.data.mounts[id].keys)) {
+              const e = !rec.dead && w.data.entities[rec.id];
+              const cost = e ? w.view.viewCost(e) : 0;
+              if (!e || cost <= 0) continue;
+              list.push({ e, cost, path: id === unit ? path : `${id.slice(unit.length + 1)}:${path}` });
+              total += cost;
+            }
           }
+          if (!list.length) return;
           const from = Math.min(hi, Math.max(lo, loading.progress));
           const slow = [];
           let done2 = 0;
@@ -13148,7 +13455,7 @@ TS：${r.layout.text}
         const finish = () => {
           setupScene();
           setupUI();
-          if (starting && scene && loading.active) return warm();
+          if (starting && hasScene && loading.active) return warm();
         };
         if (!def.load) return finish();
         const toAbs = (v) => lo + (mid - lo) * Math.min(1, Math.max(0, Number(v) || 0));

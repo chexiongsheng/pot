@@ -1,0 +1,227 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { startGame, frames } = require('./helpers')
+
+const GAME = 'src/plugins/game.tsx'
+
+function source(extra = '') {
+  return `import { defineGame, definePrefab } from '@pot/core'
+import topdown from '@pot/kit/topdown'
+
+const Player = definePrefab('player', { tags: ['player'], moveTopdown: true })
+const log = (w, s) => { w.vars.log.push(s) }
+
+const level = (n: number, next: string) => ({
+  vars: { lvlTime: 0 },
+  scene: (s) => <>
+    <entity key="floor" name={'floor' + n + ':' + (s.params.seed ?? '-')} />
+    <Player key="p" at={[0, 0.5, 0]} />
+  </>,
+  ui: () => <text>关 {n}</text>,
+  controls: { actions: { dash: 'leftshift' } },
+  enter: (w) => log(w, 'enter' + n),
+  exit: (w) => log(w, 'exit' + n),
+  on: { retry: 'level' + n },
+  states: {
+    intro: {
+      controls: { axes: { move: '' } },
+      ui: () => <text>准备</text>,
+      on: { go: 'play' },
+      enter: (w) => log(w, 'intro' + n),
+      exit: (w) => log(w, 'xintro' + n),
+    },
+    play: { on: { goal: 'clear', pause: 'paused' }, enter: (w) => log(w, 'play' + n), exit: (w) => log(w, 'xplay' + n) },
+    clear: { pause: true, ui: () => <text>过关</text>, on: { next } },
+    paused: { pause: true, on: { resume: 'play' } },
+  },
+})
+
+export default defineGame({
+  kits: [topdown],
+  vars: { total: 0, log: [] as string[] },
+  scene: (s) => <entity key="sky" name={'sky:' + s.state} />,
+  ui: (w) => <text at="top-right">总 {w.vars.total}</text>,
+  flow: {
+    start: 'title',
+    states: {
+      title: { ui: () => <text>标题</text>, on: { start: 'level1' } },
+      level1: level(1, 'level2'),
+      level2: level(2, 'title'),
+      ${extra}
+    },
+  },
+})
+`
+}
+
+const files = (src = source()) => new Map([
+  ['manifest.json', JSON.stringify({ id: 'flow.nested', plugins: ['game'] })],
+  [GAME, src],
+])
+
+async function start(src, options) {
+  const ctx = await startGame(files(src), options)
+  assert.deepEqual(ctx.runtime.failures, [])
+  return ctx
+}
+
+const w = (runtime) => runtime.root.world
+const names = (runtime) => w(runtime).query().map((e) => e.name ?? e.prefab).sort()
+const player = (runtime) => w(runtime).query('player')[0]
+const step = (runtime, n = 1) => frames(runtime, n)
+const texts = (engine) => engine.ui.split('\u001e').map((s) => s.split('\u001f')).filter((t) => t[0] === 't').map((t) => t[9])
+
+test('嵌套流程：进入父状态下降到 start 子状态；路径、path、flowStates', async () => {
+  const { runtime } = await start()
+  step(runtime)
+  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', path: ['title'] })
+  assert.deepEqual(names(runtime), ['sky:title'])
+  w(runtime).emit('start')
+  step(runtime)
+  assert.deepEqual(w(runtime).flow, { state: 'level1.intro', params: {}, base: 'level1.intro', path: ['level1', 'level1.intro'] })
+  assert.deepEqual(names(runtime), ['floor1:-', 'player', 'sky:level1.intro'])
+  assert.deepEqual(w(runtime).vars.log, ['enter1', 'intro1'], '自上而下 enter')
+  assert.deepEqual(w(runtime).flowStates, ['title', 'level1', 'level1.intro', 'level1.play', 'level1.clear', 'level1.paused', 'level2', 'level2.intro', 'level2.play', 'level2.clear', 'level2.paused'])
+  assert.ok(w(runtime).data.mounts['game/level1'], '状态挂载 id 为 单元名/路径')
+})
+
+test('嵌套流程：子状态之间切换保留父状态（不重建、不重置 vars、不调父的 enter/exit）', async () => {
+  const { runtime } = await start()
+  w(runtime).goto('level1')
+  step(runtime)
+  const p = player(runtime).id
+  const spark = w(runtime).spawn('entity', { name: 'spark' })
+  assert.equal(spark.scope, 'level1')
+  w(runtime).vars.lvlTime = 5
+  w(runtime).vars.log.length = 0
+  w(runtime).emit('go')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level1.play')
+  assert.deepEqual(w(runtime).vars.log, ['xintro1', 'play1'])
+  assert.equal(w(runtime).vars.lvlTime, 5)
+  assert.equal(player(runtime).id, p, '父状态的场景只是对比，实体不重建')
+  assert.ok(w(runtime).get(spark.id), '归属在保留链上的 spawn 实体保留')
+})
+
+test('嵌套流程：重开本关（goto 父状态）全部重新进入；换关时旧关挂载整个删除', async () => {
+  const { runtime } = await start()
+  w(runtime).goto('level1')
+  step(runtime)
+  w(runtime).emit('go')
+  step(runtime)
+  const p = player(runtime).id
+  w(runtime).vars.lvlTime = 7
+  w(runtime).vars.log.length = 0
+  w(runtime).emit('retry')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level1.intro')
+  assert.deepEqual(w(runtime).vars.log, ['xplay1', 'exit1', 'enter1', 'intro1'], 'exit 自下而上，enter 自上而下')
+  assert.equal(w(runtime).vars.lvlTime, 0, '进入时重置状态 vars')
+  assert.notEqual(player(runtime).id, p, '重新进入的状态挂载重建')
+  const title = w(runtime).spawn('entity', { name: 'spark' })
+  w(runtime).goto('level2', { seed: 3 })
+  step(runtime)
+  assert.equal(w(runtime).get(title.id), undefined)
+  assert.equal(w(runtime).data.mounts['game/level1'], undefined, '离开的状态挂载删除')
+  assert.deepEqual(names(runtime), ['floor2:3', 'player', 'sky:level2.intro'])
+  assert.deepEqual(w(runtime).flow.params, { seed: 3 }, '子状态里读得到父状态的参数')
+  assert.deepEqual(w(runtime).data.flow.up, { level2: { seed: 3 } })
+  w(runtime).emit('go')
+  step(runtime)
+  assert.deepEqual(w(runtime).flow.params, { seed: 3 }, '保留的祖先沿用原来的参数')
+})
+
+test('嵌套流程：事件从叶子往上冒泡；叠加状态只看自己的 on；名字按作用域解析到本关', async () => {
+  const { runtime } = await start()
+  w(runtime).goto('level1.play')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level1.play')
+  w(runtime).emit('goal')
+  step(runtime)
+  assert.deepEqual(w(runtime).flow, { state: 'level1.clear', params: {}, base: 'level1.play', path: ['level1', 'level1.play', 'level1.clear'] })
+  assert.ok(w(runtime).overlayActive)
+  w(runtime).emit('retry')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level1.clear', '叠加状态不冒泡到父状态')
+  w(runtime).emit('next')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level2.intro')
+  w(runtime).goto('play')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level2.play', 'w.goto 从当前状态解析兄弟')
+  w(runtime).emit('pause')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level2.paused')
+  w(runtime).vars.log.length = 0
+  w(runtime).emit('resume')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level2.play')
+  assert.deepEqual(w(runtime).vars.log, [], '回到 base 是恢复，不是进入')
+  assert.throws(() => w(runtime).goto('nope'), /没有状态 "nope"/)
+})
+
+test('嵌套流程：状态 controls 叠在游戏之上，轴映射为空串时屏蔽（注入的指令也屏蔽）', async () => {
+  const { runtime, engine } = await start()
+  assert.equal(w(runtime).controls.actions.dash, undefined)
+  w(runtime).goto('level1')
+  step(runtime)
+  assert.equal(w(runtime).controls.axes.move, '')
+  assert.equal(w(runtime).controls.actions.dash, 'leftshift')
+  engine.axes.move = [1, 0]
+  step(runtime, 10)
+  assert.equal(player(runtime).pos[0], 0, 'intro 里不能动')
+  const undo = w(runtime).setCommandSource(() => ({ axes: { move: { x: 1, y: 0 } }, down: {}, events: [] }))
+  step(runtime, 5)
+  assert.equal(player(runtime).pos[0], 0, '注入的指令同样屏蔽')
+  undo()
+  w(runtime).emit('go')
+  step(runtime, 10)
+  assert.equal(w(runtime).controls.axes.move, 'move')
+  assert.ok(player(runtime).pos[0] > 0, 'play 里能动')
+  engine.axes.move = [0, 0]
+  w(runtime).goto('title')
+  step(runtime)
+  assert.equal(w(runtime).controls.actions.dash, undefined, '离开后撤掉')
+})
+
+test('嵌套流程：ui 按层叠加（游戏级、链上各状态、叠加状态）', async () => {
+  const { runtime, engine } = await start()
+  step(runtime)
+  assert.deepEqual(texts(engine), ['总 0', '标题'])
+  w(runtime).goto('level1')
+  step(runtime, 2)
+  assert.deepEqual(texts(engine), ['总 0', '关 1', '准备'])
+  w(runtime).goto('play')
+  step(runtime)
+  w(runtime).emit('goal')
+  step(runtime, 2)
+  assert.deepEqual(texts(engine), ['总 0', '关 1', '过关'])
+})
+
+test('嵌套流程：冷重启保留子状态、参数与状态挂载', async () => {
+  const { runtime, engine } = await start()
+  w(runtime).goto('level2', { seed: 4 })
+  step(runtime)
+  w(runtime).emit('go')
+  step(runtime)
+  engine.axes.move = [0, 1]
+  step(runtime, 10)
+  engine.axes.move = [0, 0]
+  const pos = [...player(runtime).pos]
+  const cold = await start(source(), { state: runtime.state.exportJSON() })
+  step(cold.runtime)
+  assert.equal(w(cold.runtime).flow.state, 'level2.play')
+  assert.deepEqual(w(cold.runtime).flow.params, { seed: 4 })
+  assert.deepEqual(player(cold.runtime).pos, pos)
+  assert.deepEqual(names(cold.runtime), ['floor2:4', 'player', 'sky:level2.play'])
+})
+
+test('嵌套流程：定义校验', async () => {
+  const bad = async (extra, re) => {
+    const ctx = await startGame(files(source(extra)))
+    assert.match(JSON.stringify(ctx.runtime.failures), re)
+  }
+  await bad(`p: { pause: true, scene: () => null },`, /叠加状态/)
+  await bad(`q: { vars: { total: 1 } },`, /与游戏或套件的变量同名/)
+  await bad(`r: { states: { a: { on: { x: 'zzz' } } } },`, /zzz/)
+})

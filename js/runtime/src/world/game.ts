@@ -8,11 +8,11 @@ import type { UIService } from '../ui'
 import type { InputService } from '../input'
 import type { AudioService } from '../audio'
 import type { PotChild, Prefab } from './node'
-import { isPrefab } from './node'
+import { Fragment, isPrefab, makeNode } from './node'
 import type { BlockDef } from './registry'
 import { expandKits, isKit, kitConflicts, mergeControls, mergeKitVars } from './kit'
 import type { Kit } from './kit'
-import { checkFlow } from './flow'
+import { checkFlow, indexFlow } from './flow'
 import type { FlowDef } from './flow'
 import { unitOf } from '../units'
 import { createUIRenderer } from './ui-eval'
@@ -54,8 +54,8 @@ export interface GameDef<V extends Record<string, any> = Record<string, any>> {
   kits?: Kit[]
   /** 键位到指令的映射，不写用默认映射 */
   controls?: Controls
-  /** 流程：状态、事件到状态的映射、叠加状态（16.2） */
-  flow?: FlowDef
+  /** 流程：状态、事件到状态的映射、叠加状态（16.2）；状态可带 scene、ui、controls、vars 与子状态（23） */
+  flow?: FlowDef<V>
   /** 游戏自写的、只在运行时才按名字用到的积木 */
   blocks?: BlockDef<any, any>[]
   /** 游戏自写的、只在运行时才按名字用到的预制件（w.spawn('名字')） */
@@ -114,6 +114,24 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
   if (conflicts.length) throw new Error(`defineGame：${conflicts.join('；')}`)
   const controls = mergeControls(kits, def.controls)
   const flow = def.flow === undefined ? undefined : checkFlow(def.flow)
+  const index = flow ? indexFlow(flow) : null
+  // 23.9：状态的 vars 并入初值；与游戏级、套件的同名报错，不同状态之间同名取先声明的
+  const stateVars: Record<string, any> = {}
+  let hasStateScene = false
+  let hasStateUI = false
+  if (index) {
+    const clash: string[] = []
+    for (const [path, node] of index.states) {
+      if (node.def.scene) hasStateScene = true
+      if (node.def.ui) hasStateUI = true
+      for (const key of Object.keys(node.def.vars ?? {})) {
+        if (merged.vars && key in merged.vars) clash.push(`状态 ${path} 的变量 ${key} 与游戏或套件的变量同名`)
+        else if (!(key in stateVars)) stateVars[key] = node.def.vars![key]
+      }
+    }
+    if (clash.length) throw new Error(`defineGame：${clash.join('；')}`)
+  }
+  const hasScene = !!def.scene || hasStateScene
   return {
     apply(ctx: Context) {
       const w = ctx.world
@@ -130,33 +148,40 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
       // 没有 kits 与 controls 的单元不碰映射：否则多个 defineGame 单元时后加载的会把前面的清掉
       if (controls) ctx.effect(() => {
         w.setControls(controls)
-        const applied = w.controls
         // 热重载时新旧单元的先后不定：只撤销自己设的
         return () => {
-          if (w.controls === applied) w.setControls(undefined)
+          if (w.controlsBase === controls) w.setControls(undefined)
         }
       }, 'world.controls')
       w.mergeVars(merged.vars)
+      w.mergeVars(stateVars)
       const loading = ctx.loading
       const starting = loading.active
       const [lo, hi] = loading.window
       const scene = def.scene
       const ui = def.ui
       // 进度区间：load 与预热都有时 load 占前 80%
-      const mid = def.load && scene ? lo + (hi - lo) * 0.8 : hi
+      const mid = def.load && hasScene ? lo + (hi - lo) * 0.8 : hi
 
       const setupScene = () => {
-        if (!scene) return
+        if (!hasScene) return
+        // 游戏级 scene 挂在单元名下，状态的 scene 挂在“单元名/状态路径”下（23.3）
         const mountScene = () => {
           const s = w.flowScene
-          w.mount(scene({ state: s.state, params: s.params, data: ctx.data }), { overrides: readOverrides(ctx, unit) })
+          if (scene) w.mount(scene({ state: s.state, params: s.params, data: ctx.data }), { overrides: readOverrides(ctx, unit) })
+          for (const layer of s.chain) {
+            const fn = index?.states.get(layer.path)?.def.scene
+            if (!fn) continue
+            const id = `${unit}/${layer.path}`
+            w.mount(fn({ state: s.state, params: layer.params, data: ctx.data }), { id, overrides: readOverrides(ctx, id) })
+          }
         }
         mountScene()
         if (flow) w.onFlowEnter(mountScene)
       }
 
       const setupUI = () => {
-        if (!ui) return
+        if (!ui && !hasStateUI) return
         const logger = ctx.logger('world')
         const render = createUIRenderer((message) => logger.error(message), (message) => logger.warn(message))
         const key = `ui:${unit}`
@@ -180,15 +205,37 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
             data: ctx.data,
           }
           let tree: PotChild
-          try {
-            tree = ui(w as World as GameWorld<V>, gui)
-          } catch (error: any) {
-            const message = `ui 出错：${error?.stack ?? error?.message ?? error}`
-            if (message !== lastError) logger.error(message)
+          if (!hasStateUI) {
+            try {
+              tree = ui!(w as World as GameWorld<V>, gui)
+            } catch (error: any) {
+              const message = `ui 出错：${error?.stack ?? error?.message ?? error}`
+              if (message !== lastError) logger.error(message)
+              lastError = message
+              return
+            }
+            lastError = ''
+          } else {
+            // 23.8：游戏级、链上各状态、叠加状态依次画，各层包在以路径为 key 的片段里，某层出错只跳过它
+            const layers: PotChild[] = []
+            const errors: string[] = []
+            const layer = (key: string, fn: () => PotChild) => {
+              try {
+                layers.push(makeNode(Fragment, { children: fn() }, key))
+              } catch (error: any) {
+                errors.push(`${key === 'game' ? 'ui' : `状态 ${key} 的 ui`} 出错：${error?.stack ?? error?.message ?? error}`)
+              }
+            }
+            if (ui) layer('game', () => ui(w as World as GameWorld<V>, gui))
+            for (const path of w.flow.path) {
+              const fn = index!.states.get(path)?.def.ui
+              if (fn) layer(path, () => fn(w as any, gui))
+            }
+            const message = errors.join('\n')
+            if (message && message !== lastError) for (const m of errors) logger.error(m)
             lastError = message
-            return
+            tree = makeNode(Fragment, { children: layers }, null, undefined, true)
           }
-          lastError = ''
           render(tree, { ui: ctx.ui, input: ctx.input, local, emit, capture })
         })
       }
@@ -196,17 +243,19 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
       // 启动加载期提前建好本挂载实体的表现，按积木的 view.cost 加权回报“生成场景 k/n”（17.13）；
       // 从 load 实际报到的位置接着走，load 没报进度时预热独占整个区间
       const warm = async () => {
-        const mount = w.data.mounts[unit]
-        if (!mount) return
         const list: { e: EntityData; cost: number; path: string }[] = []
         let total = 0
-        for (const [path, rec] of Object.entries(mount.keys)) {
-          const e = !rec.dead && w.data.entities[rec.id]
-          const cost = e ? w.view.viewCost(e) : 0
-          if (!e || cost <= 0) continue
-          list.push({ e, cost, path })
-          total += cost
+        for (const id of Object.keys(w.data.mounts)) {
+          if (id !== unit && !id.startsWith(`${unit}/`)) continue
+          for (const [path, rec] of Object.entries(w.data.mounts[id].keys)) {
+            const e = !rec.dead && w.data.entities[rec.id]
+            const cost = e ? w.view.viewCost(e) : 0
+            if (!e || cost <= 0) continue
+            list.push({ e, cost, path: id === unit ? path : `${id.slice(unit.length + 1)}:${path}` })
+            total += cost
+          }
         }
+        if (!list.length) return
         const from = Math.min(hi, Math.max(lo, loading.progress))
         const slow: { path: string; blocks: string; ms: number }[] = []
         let done = 0
@@ -230,7 +279,7 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
       const finish = (): void | Promise<void> => {
         setupScene()
         setupUI()
-        if (starting && scene && loading.active) return warm()
+        if (starting && hasScene && loading.active) return warm()
       }
 
       if (!def.load) return finish()

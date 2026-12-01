@@ -28,8 +28,9 @@ import { verifyNative } from './verify'
 import type { VerifyOptions, VerifyResult } from './verify'
 import type { Host, Vec3 } from '../host'
 import type { TouchControls } from '../touch'
-import { initialFlow } from './flow'
-import type { FlowData, FlowDef } from './flow'
+import { mergeTouch } from '../touch'
+import { chainOf, descend, indexFlow, initialFlow, resolveState } from './flow'
+import type { FlowData, FlowDef, FlowIndex } from './flow'
 
 declare module 'cordis' {
   interface Context {
@@ -63,6 +64,8 @@ export interface EntityData {
   b: BlockDataOf
   /** w.spawn 的覆盖参数，用于重建 */
   spawn?: Record<string, any>
+  /** w.spawn 时状态链上最深的、带 scene 的状态（23.6）；离开它时删除 */
+  scope?: string
 }
 
 export interface MountRecord {
@@ -170,7 +173,8 @@ interface MountInfo {
 interface FlowOwner {
   unit: string
   token: object
-  def: FlowDef
+  def: FlowDef<any>
+  index: FlowIndex
 }
 
 interface GotoRequest {
@@ -191,6 +195,14 @@ function normalize(spec: EntitySpec) {
 
 const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b)
 
+/** 链上前 n 层的参数合并（23.10）：上层在前，下层覆盖同名键 */
+function mergedParams(f: FlowData, n: number): Record<string, any> {
+  const chain = chainOf(f.base)
+  const out: Record<string, any> = {}
+  for (let i = 0; i < n && i < chain.length; i++) Object.assign(out, chain[i] === f.base ? f.baseParams : f.up?.[chain[i]])
+  return out
+}
+
 /**
  * 积木钩子、规则、事件处理器、flow 的 enter、游戏界面拿到的 w（004 第 19.3 节 F）。
  * 只列游戏与套件该用的能力；挂载、流程定义、录制、补丁、原生调度等框架内部能力不在这里，要用时经 ctx.world（WorldService）。
@@ -203,8 +215,8 @@ export interface World {
   /** tick * dt */
   readonly time: number
   readonly vars: VarsOf
-  /** 当前流程状态；没有 flow 时 state 为 '' */
-  readonly flow: { state: string; params: Record<string, any>; base: string }
+  /** 当前流程状态；没有 flow 时 state 为 play。path 为当前链（从顶层到 base，叠加状态激活时末尾加上它） */
+  readonly flow: { state: string; params: Record<string, any>; base: string; path: string[] }
   /** 当前处于叠加状态（如暂停） */
   readonly overlayActive: boolean
   /** 积木与预制体登记表；也是表现层缓存的键（各处拿到的 w 是不同的代理，只有它是同一个对象） */
@@ -384,80 +396,165 @@ export class WorldService extends Service implements World {
     return this._attached.get(mount)?.unit ?? mount
   }
 
+  /** 当前链上最深的、给了 stage 的状态挂载 id（23.6）；没有时为 null */
+  private _stateStageId(): string | null {
+    const owner = this._flowOwner
+    const f = this.data.flow
+    if (!owner || !f || !this._stages.size) return null
+    const chain = chainOf(f.base)
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const id = `${owner.unit}/${chain[i]}`
+      if (this._stages.has(id)) return id
+    }
+    return null
+  }
+
   /** 当前生效的 stage 来自哪个单元（展示用） */
   get stageUnit(): string {
-    let last: string | null = null
-    for (const id of this._stages.keys()) last = id
+    let last: string | null = this._stateStageId()
+    if (last === null) for (const id of this._stages.keys()) last = id
     return last === null ? '(world)' : this.unitOfMount(last)
   }
 
-  /** 当前生效的 stage（多个挂载都给了时取最后挂载的） */
+  /** 当前生效的 stage：优先当前链上最深的状态挂载给的，否则多个挂载都给了时取最后挂载的 */
   get stage(): StageSpec | null {
+    const id = this._stateStageId()
+    if (id !== null) return this._stages.get(id)!
     let last: StageSpec | null = null
     for (const s of this._stages.values()) last = s
     return last
   }
 
-  /** 当前的指令映射 */
+  /** 当前生效的指令映射：游戏设的一层叠上当前链上各状态的 controls（23.7） */
   get controls(): Required<Controls> {
+    this._syncControls()
     return this._controls
+  }
+
+  /** 游戏设的那层（setControls 的参数；没设过为 undefined） */
+  get controlsBase(): Controls | undefined {
+    return this._controlsBase
   }
 
   /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
   setControls(controls: Controls | undefined) {
-    this._controls = {
-      axes: { ...DEFAULT_CONTROLS.axes, ...controls?.axes },
-      actions: { ...DEFAULT_CONTROLS.actions, ...controls?.actions },
-      touch: controls?.touch ?? null,
+    this._controlsBase = controls
+    this._refreshControls(true)
+  }
+
+  private _controlsBase: Controls | undefined = undefined
+  /** 上次合成时的流程状态与 base（变了就重新合成） */
+  private _controlsSig = ''
+  /** 上次交给 ctx.input 的动作与触屏布局 */
+  private _touchSig = ''
+
+  private _syncControls() {
+    const f = this.data.flow
+    const sig = f ? `${f.state}\n${f.base}` : ''
+    if (sig !== this._controlsSig) this._refreshControls(false)
+  }
+
+  /** 重新合成指令映射；只在动作或触屏布局变了（或 force）时交给 ctx.input */
+  private _refreshControls(force: boolean) {
+    const layers: Controls[] = []
+    if (this._controlsBase) layers.push(this._controlsBase)
+    const owner = this._flowOwner
+    const f = this.data.flow
+    this._controlsSig = f ? `${f.state}\n${f.base}` : ''
+    if (owner && f) {
+      for (const path of chainOf(f.base)) {
+        const c = owner.index.states.get(path)?.def.controls
+        if (c) layers.push(c)
+      }
+      if (f.state !== f.base) {
+        const c = owner.index.states.get(f.state)?.def.controls
+        if (c) layers.push(c)
+      }
     }
-    this._root.input.touchControls(this._controls.touch, this._controls.actions)
+    const axes = { ...DEFAULT_CONTROLS.axes }
+    const actions = { ...DEFAULT_CONTROLS.actions }
+    for (const c of layers) {
+      Object.assign(axes, c.axes)
+      Object.assign(actions, c.actions)
+    }
+    const touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null
+    this._controls = { axes, actions, touch }
+    const sig = JSON.stringify([touch, actions])
+    if (!force && sig === this._touchSig) return
+    this._touchSig = sig
+    this._root.input.touchControls(touch, actions)
   }
 
-  // ---------------------------------------------------------------- 流程（16.2）
+  // ---------------------------------------------------------------- 流程（16.2、23）
 
-  /** 当前流程状态（只读快照）；没有 flow 时为 play */
-  get flow(): { state: string; params: Record<string, any>; base: string } {
+  /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（叠加状态时为它自己的） */
+  get flow(): { state: string; params: Record<string, any>; base: string; path: string[] } {
     const f = raw(this).data.flow ?? initialFlow()
-    return { state: f.state, params: f.params, base: f.base }
+    const chain = chainOf(f.base)
+    if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, path: [...chain, f.state] }
+    return { state: f.state, params: f.up ? mergedParams(f, chain.length) : f.params, base: f.base, path: chain }
   }
 
-  /** scene 求值用的状态名与参数 */
-  get flowScene(): { state: string; params: Record<string, any> } {
-    if (!this._flowOwner) return { state: 'play', params: {} }
-    const f = this.data.flow ?? initialFlow(this._flowOwner.def.start)
-    return { state: f.base, params: clone(f.baseParams) }
+  /** scene 求值用的叶子状态、整条链合并的参数，以及链上每层（从顶层合并到该层的参数） */
+  get flowScene(): { state: string; params: Record<string, any>; chain: { path: string; params: Record<string, any> }[] } {
+    const owner = this._flowOwner
+    if (!owner) return { state: 'play', params: {}, chain: [] }
+    const f = this.data.flow ?? initialFlow(descend(owner.index, owner.index.start))
+    const chain = chainOf(f.base)
+    return {
+      state: f.base,
+      params: clone(mergedParams(f, chain.length)),
+      chain: chain.map((path, i) => ({ path, params: clone(mergedParams(f, i + 1)) })),
+    }
   }
 
-  /** flow 里定义的全部状态名（没有 flow 时为空）；pot check 用它逐个求值 */
+  /** flow 里定义的全部状态路径（含子状态与叠加状态；没有 flow 时为空）；pot check 用它逐个求值 */
   get flowStates(): string[] {
-    return this._flowOwner ? Object.keys(this._flowOwner.def.states) : []
+    return this._flowOwner ? [...this._flowOwner.index.states.keys()] : []
+  }
+
+  /** 流程状态索引（defineGame 按路径找状态的 scene、ui 用）；没有 flow 时为 null */
+  get flowIndex(): FlowIndex | null {
+    return this._flowOwner?.index ?? null
   }
 
   /** 设置流程定义（defineGame 的 flow），返回撤销函数。一个 World 同时只能有一个 flow */
-  setFlow(def: FlowDef, unit: string): () => void {
+  setFlow(def: FlowDef<any>, unit: string): () => void {
     const owner = this._flowOwner
     if (owner && owner.unit !== unit) throw new Error(`world.setFlow：流程已由单元 "${owner.unit}" 定义，一个 World 只能有一个 flow`)
     const token = {}
-    this._flowOwner = { unit, token, def }
+    const index = indexFlow(def)
+    this._flowOwner = { unit, token, def, index }
     const data = this.data
-    if (!data.flow) data.flow = initialFlow(def.start)
-    else if (!(data.flow.state in def.states) || !(data.flow.base in def.states)) {
-      this._root.logger('world').warn('流程状态 %s 已不在 flow 里，进入 %s', data.flow.state, def.start)
-      data.flow = initialFlow(def.start)
+    const start = descend(index, def.start)
+    const valid = (f: FlowData) => {
+      const s = index.states.get(f.state)
+      const b = index.states.get(f.base)
+      return !!s && !!b && !b.def.pause && !b.start && (f.state === f.base || !!s.def.pause)
+    }
+    if (!data.flow) data.flow = initialFlow(start)
+    else if (!valid(data.flow)) {
+      this._root.logger('world').warn('流程状态 %s 已不在 flow 里，进入 %s', data.flow.state, start)
+      data.flow = initialFlow(start)
       this._goto = { name: def.start, params: undefined, force: true }
     }
+    this._refreshControls(false)
     return () => {
-      if (this._flowOwner?.token === token) this._flowOwner = null
+      if (this._flowOwner?.token !== token) return
+      this._flowOwner = null
+      this._refreshControls(false)
     }
   }
 
-  /** 请求切换流程状态：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+  /** 请求切换流程状态（名字从当前状态出发解析，23.4）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
   goto(name: string, params?: Record<string, any>) {
     const owner = this._flowOwner
     if (!owner) throw new Error('w.goto：游戏没有定义 flow')
-    if (!(name in owner.def.states)) throw new Error(`w.goto：没有状态 "${name}"，可用 ${Object.keys(owner.def.states).join('、')}`)
+    const from = this.data.flow?.state
+    const path = typeof name === 'string' ? resolveState(owner.index, from && owner.index.states.has(from) ? from : null, name) : null
+    if (!path) throw new Error(`w.goto：没有状态 "${name}"，可用 ${[...owner.index.states.keys()].join('、')}`)
     if (params !== undefined && !isPlainObject(params)) throw new Error('w.goto 的参数必须是普通对象')
-    this._goto = { name, params: params === undefined ? undefined : clone(params) }
+    this._goto = { name: path, params: params === undefined ? undefined : clone(params) }
   }
 
   /** 注册“进入流程状态后”的钩子（随调用单元回收） */
@@ -475,16 +572,23 @@ export class WorldService extends Service implements World {
   private _overlay() {
     const owner = this._flowOwner
     const f = this.data.flow
-    return !!owner && !!f && !!owner.def.states[f.state]?.pause
+    return !!owner && !!f && !!owner.index.states.get(f.state)?.def.pause
   }
 
-  /** 自定义事件触发的流程切换 */
+  /** 自定义事件触发的流程切换：非叠加状态从叶子往上找声明了它的状态，叠加状态只看自己（23.4） */
   private _flowEvent(name: string, payload: any) {
     const owner = this._flowOwner
-    if (!owner) return
     const f = this.data.flow
-    const target = f && owner.def.states[f.state]?.on?.[name]
-    if (target) this._goto = { name: target, params: isPlainObject(payload) ? clone(payload) : undefined }
+    if (!owner || !f) return
+    const index = owner.index
+    const list = index.states.get(f.state)?.def.pause ? [f.state] : chainOf(f.base).reverse()
+    for (const p of list) {
+      const target = index.states.get(p)?.def.on?.[name]
+      if (target === undefined) continue
+      const path = resolveState(index, p, target)
+      if (path) this._goto = { name: path, params: isPlainObject(payload) ? clone(payload) : undefined }
+      return
+    }
   }
 
   private _applyGoto() {
@@ -493,47 +597,133 @@ export class WorldService extends Service implements World {
     this._goto = null
     const owner = this._flowOwner
     if (!owner) return
-    const def = owner.def
-    const target = def.states[req.name]
-    if (!target) return
+    const index = owner.index
+    const node = index.states.get(req.name)
+    if (!node) return
     const data = this.data
-    const cur = data.flow ?? (data.flow = initialFlow(def.start))
+    const cur = data.flow ?? (data.flow = initialFlow(descend(index, index.start)))
     if (!req.force) {
-      if (target.pause) {
+      if (node.def.pause) {
         cur.state = req.name
         cur.params = req.params ?? {}
+        this._refreshControls(false)
         return
       }
-      if (def.states[cur.state]?.pause && req.name === cur.base && req.params === undefined) {
+      if (index.states.get(cur.state)?.def.pause && req.name === cur.base && req.params === undefined) {
         cur.state = cur.base
         cur.params = clone(cur.baseParams)
+        this._refreshControls(false)
         return
       }
     }
+    // 23.5：保留新旧链公共前缀里 T 以上的层，其余离开、进入
+    const leaf = descend(index, req.name)
+    const oldChain = chainOf(cur.base)
+    const newChain = chainOf(leaf)
+    let common = 0
+    while (common < oldChain.length && common < newChain.length && oldChain[common] === newChain[common]) common++
+    const k = req.force ? 0 : Math.min(common, newChain.indexOf(req.name))
+    const exited = oldChain.slice(k)
+    const entered = newChain.slice(k)
+    if (!req.force) {
+      for (let i = exited.length - 1; i >= 0; i--) {
+        const exit = index.states.get(exited[i])?.def.exit
+        if (exit) this._guard(`flow 状态 ${exited[i]} 的 exit`, undefined, () => exit(this as any))
+      }
+    }
+    this._enterCleanup(data, owner.unit, k, exited, entered, newChain.slice(0, k))
     const params = req.params ?? {}
-    this._enterCleanup(data, owner.unit)
-    data.flow = { state: req.name, params, base: req.name, baseParams: clone(params) }
-    for (const hook of [...this._enterHooks]) this._guard(`进入流程状态 ${req.name} 时重建场景`, undefined, hook)
-    if (target.enter) this._guard(`flow 状态 ${req.name} 的 enter`, undefined, () => target.enter!(this))
+    const own = leaf === req.name ? params : {}
+    const next: FlowData = { state: leaf, params: own, base: leaf, baseParams: clone(own) }
+    if (newChain.length > 1) {
+      const up: Record<string, Record<string, any>> = {}
+      for (let i = 0; i < newChain.length - 1; i++) {
+        const p = newChain[i]
+        up[p] = i < k ? clone(cur.up?.[p] ?? {}) : p === req.name ? clone(params) : {}
+      }
+      next.up = up
+    }
+    data.flow = next
+    this._refreshControls(false)
+    for (const p of entered) {
+      const vars = index.states.get(p)!.def.vars
+      if (vars) for (const key of Object.keys(vars)) data.vars[key] = clone(vars[key])
+    }
+    for (const hook of [...this._enterHooks]) this._guard(`进入流程状态 ${leaf} 时重建场景`, undefined, hook)
+    for (const p of entered) {
+      const enter = index.states.get(p)!.def.enter
+      if (enter) this._guard(`flow 状态 ${p} 的 enter`, undefined, () => enter(this as any))
+    }
   }
 
-  /** 进入流程状态前：销毁 w.spawn 的实体与游戏挂载的实体（标了 keep 的保留，随后的重新挂载照常对比），清空其余 key 记录和接触表 */
-  private _enterCleanup(data: WorldData, mountId: string) {
+  /**
+   * 进入流程状态前的清理（16.2、23.6）。k 为保留的层数，kept 为保留链。
+   * - k 为 0：销毁 w.spawn 的实体与游戏挂载的实体（标了 keep 的保留，随后的重新挂载照常对比），清空接触表。
+   * - k 大于 0：只销毁归属不在保留链上的 w.spawn 实体；游戏挂载不动；接触表去掉涉及已删除实体的条目。
+   * - 状态挂载：重新进入的只保留 keep 记录，离开且不再进入的整个删除。
+   */
+  private _enterCleanup(data: WorldData, unit: string, k: number, exited: string[], entered: string[], kept: string[]) {
     for (const key of Object.keys(data.entities)) {
       const e = data.entities[key]
-      if (e && e.mount === null) this._remove(data, e, false)
+      if (!e || e.mount !== null) continue
+      if (k === 0 || (e.scope !== undefined && !kept.includes(e.scope))) this._remove(data, e, false)
     }
-    const mount = data.mounts[mountId]
+    if (k === 0) this._keepOnly(data, unit)
+    const again = new Set(entered)
+    for (const path of new Set([...exited, ...entered])) {
+      const id = `${unit}/${path}`
+      if (again.has(path)) this._keepOnly(data, id)
+      else this._dropMount(data, id)
+    }
+    if (k === 0) {
+      data.contacts = {}
+      return
+    }
+    for (const key of Object.keys(data.contacts)) {
+      const [a, b] = key.split(':')
+      if (!data.entities[a] || !data.entities[b]) delete data.contacts[key]
+    }
+  }
+
+  /** 挂载只保留标了 keep 的记录，其余实体销毁 */
+  private _keepOnly(data: WorldData, id: string) {
+    const mount = data.mounts[id]
+    if (!mount) return
+    const kept: Record<string, MountRecord> = {}
+    for (const [path, rec] of Object.entries(mount.keys)) {
+      const e = !rec.dead && data.entities[rec.id]
+      if (e && rec.keep) kept[path] = rec
+      else if (e) this._remove(data, e, false)
+    }
+    data.mounts[id] = { keys: kept }
+  }
+
+  /** 整个删除一个挂载（实体、记录、规则、stage）；单元的挂载登记保留，重新进入时同一 fiber 照常挂载 */
+  private _dropMount(data: WorldData, id: string) {
+    const mount = data.mounts[id]
     if (mount) {
-      const kept: Record<string, MountRecord> = {}
-      for (const [path, rec] of Object.entries(mount.keys)) {
+      for (const rec of Object.values(mount.keys)) {
         const e = !rec.dead && data.entities[rec.id]
-        if (e && rec.keep) kept[path] = rec
-        else if (e) this._remove(data, e, false)
+        if (e) this._remove(data, e, false)
       }
-      data.mounts[mountId] = { keys: kept }
+      delete data.mounts[id]
     }
-    data.contacts = {}
+    this._rules.delete(id)
+    this._stages.delete(id)
+    this._inputs.delete(id)
+    this._results.delete(id)
+  }
+
+  /** w.spawn 的归属：状态链上最深的、带 scene 的状态（23.6）；没有时为 null */
+  private _spawnScope(): string | null {
+    const owner = this._flowOwner
+    const f = this.data.flow
+    if (!owner || !f) return null
+    const chain = chainOf(f.base)
+    for (let i = chain.length - 1; i >= 0; i--) {
+      if (owner.index.states.get(chain[i])?.def.scene) return chain[i]
+    }
+    return null
   }
 
   /** 合并 vars：没有的键补初值，已有的保留 */
@@ -881,6 +1071,8 @@ export class WorldService extends Service implements World {
     const { entities } = evaluate(makeNode(prefab, rest, null), this.registry)
     const e = this._create(this.data, entities[0], null, null)
     e.spawn = saved
+    const scope = this._spawnScope()
+    if (scope !== null) e.scope = scope
     return e
   }
 
@@ -1038,7 +1230,12 @@ export class WorldService extends Service implements World {
 
   cmd(_e?: EntityData): Cmd {
     return {
-      axis: (name) => this._axes[name] ?? (this._source ? { x: 0, y: 0 } : this._root.input.axis(this._controls.axes[name] ?? name)),
+      axis: (name) => {
+        const got = this._axes[name]
+        if (got) return got
+        const src = this._controls.axes[name] ?? name
+        return this._source || src === '' ? { x: 0, y: 0 } : this._root.input.axis(src)
+      },
       down: (action) => !!this._down[action],
       pressed: (action) => !!this._down[action] && !this._prevDown[action],
     }
@@ -1136,6 +1333,8 @@ export class WorldService extends Service implements World {
       this._sweep()
       // 步外请求的流程切换在步开始时应用
       this._applyGoto()
+      // 读档、热重载换了流程数据时重新合成指令映射
+      this._syncControls()
       const data = this.data
       this._stepDt = this._root.clock.fixedStep
       this._stepData = data
@@ -1145,9 +1344,16 @@ export class WorldService extends Service implements World {
       this._axes = {}
       const injected = this._source?.(data.tick) ?? null
       if (injected) {
-        for (const name of Object.keys(this._controls.axes)) this._axes[name] = { x: 0, y: 0 }
+        const { axes, actions } = this._controls
+        for (const name of Object.keys(axes)) this._axes[name] = { x: 0, y: 0 }
         for (const [name, v] of Object.entries(injected.axes ?? {})) this._axes[name] = { x: Number(v?.x) || 0, y: Number(v?.y) || 0 }
         for (const [action, on] of Object.entries(injected.down ?? {})) this._down[action] = !!on
+        // 状态屏蔽的轴（映射为 ''）与动作（映射为 []）：注入的指令同样不起作用（23.7）
+        for (const name of Object.keys(axes)) if (axes[name] === '') this._axes[name] = { x: 0, y: 0 }
+        for (const action of Object.keys(actions)) {
+          const keys = actions[action]
+          if (Array.isArray(keys) && !keys.length) this._down[action] = false
+        }
         this._uiEvents = []
         this._cmdEvents = (injected.events ?? []).map((e) => ({ name: e.name, args: [e.payload] }))
       } else {
@@ -1161,7 +1367,7 @@ export class WorldService extends Service implements World {
         const deltas: Record<string, { x: number; y: number }> = {}
         for (const name of Object.keys(this._controls.axes)) {
           const src = this._controls.axes[name]
-          if (captured) this._axes[name] = { x: 0, y: 0 }
+          if (captured || src === '') this._axes[name] = { x: 0, y: 0 }
           else if (!DELTA_INPUTS.has(src)) this._axes[name] = input.axis(src)
           else if (!first) this._axes[name] = { x: 0, y: 0 }
           else {

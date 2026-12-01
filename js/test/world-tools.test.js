@@ -50,7 +50,7 @@ test('树视图：实体、规则、stage 各一条，带 key 路径、属性与
   assert.deepEqual(Object.keys(tree.data), ['game'])
   const world = await call(ctx, { type: 'query', what: 'world', unit: 'coin' })
   assert.equal(world.data.entities.length, 2)
-  assert.deepEqual(world.data.flow, { state: 'play', params: {}, base: 'play' })
+  assert.deepEqual(world.data.flow, { state: 'play', params: {}, base: 'play', path: ['play'] })
   assert.throws(() => w(ctx.runtime).treeView('nope'), /没有挂载 "nope"/)
 })
 

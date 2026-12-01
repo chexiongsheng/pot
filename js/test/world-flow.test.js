@@ -60,7 +60,7 @@ async function changed(ctx) {
 test('flow：从 start 开始；事件切换状态时场景重建、enter 被调用', async () => {
   const { runtime } = await start()
   step(runtime)
-  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title' })
+  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', path: ['title'] })
   assert.deepEqual(names(runtime), ['logo'])
   w(runtime).emit('start')
   step(runtime)
@@ -115,7 +115,7 @@ test('flow：事件的普通对象 payload 作为 params；带参数再进入同
   engine.axes.move = [1, 0]
   for (let i = 0; i < 600 && w(runtime).flow.state === 'play'; i++) step(runtime)
   engine.axes.move = [0, 0]
-  assert.deepEqual(w(runtime).flow, { state: 'over', params: { score: 2 }, base: 'over' })
+  assert.deepEqual(w(runtime).flow, { state: 'over', params: { score: 2 }, base: 'over', path: ['over'] })
   assert.deepEqual(names(runtime), ['result2'])
   w(runtime).emit('again')
   step(runtime)
@@ -141,7 +141,7 @@ test('flow：一步里多次 goto 以最后一次为准；未知状态与无 flo
 export default defineGame({ scene: () => <entity key="a" /> })
 `)
   assert.throws(() => w(plain.runtime).goto('play'), /没有定义 flow/)
-  assert.deepEqual(w(plain.runtime).flow, { state: 'play', params: {}, base: 'play' })
+  assert.deepEqual(w(plain.runtime).flow, { state: 'play', params: {}, base: 'play', path: ['play'] })
 })
 
 test('flow：定义校验在 defineGame 调用处报错', async () => {
