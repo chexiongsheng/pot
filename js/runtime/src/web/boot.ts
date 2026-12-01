@@ -13,6 +13,7 @@ import { AudioContextLike, WebAudio } from './audio'
 import { rotateVector } from './math'
 import { createWebHost, WebHost, WebPlatform } from './host'
 import { Splash, SplashElement } from './splash'
+import { FpsMeter } from './fps'
 
 export interface WebBootOptions {
   /** 承载画布的元素，缺省 #pot，没有则用 body */
@@ -23,6 +24,8 @@ export interface WebBootOptions {
   loadingElement?: HTMLElement | null
   /** 3D 画布的像素比上限，缺省 2 */
   maxPixelRatio?: number
+  /** 左下角的帧率显示，缺省 true（004 第 20.6 节） */
+  fps?: boolean
 }
 
 export interface WebApp {
@@ -64,6 +67,22 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const uiCanvas = makeCanvas(container, 1)
   glCanvas.style.touchAction = 'none'
   uiCanvas.style.pointerEvents = 'none'
+  // 帧率：照 Runner 外壳状态条，左下角一行小字；叠在界面画布之上，加载界面（fixed、z-index 10）之下
+  let fpsEl: HTMLDivElement | null = null
+  if (options.fps !== false) {
+    fpsEl = document.createElement('div')
+    const s = fpsEl.style
+    s.position = 'absolute'
+    s.left = '8px'
+    s.bottom = '4px'
+    s.zIndex = '2'
+    s.font = '11px "Microsoft YaHei", "PingFang SC", sans-serif'
+    s.color = 'rgba(255, 255, 255, 0.45)'
+    s.pointerEvents = 'none'
+    s.userSelect = 'none'
+    container.appendChild(fpsEl)
+  }
+  const fpsMeter = new FpsMeter(fpsEl)
   // 场景画在离屏目标（MSAA 由 quality.msaa 决定，URP 资产缺省 1），画布本身不需要多重采样
   const gl = glCanvas.getContext('webgl2', { antialias: false, alpha: false })
   const ctx = uiCanvas.getContext('2d')
@@ -286,8 +305,10 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const loop = (t: number) => {
     if (stopped) return
     frame = requestAnimationFrame(loop)
-    const dt = Math.min(0.1, Math.max(0, (t - last) / 1000))
+    const raw = (t - last) / 1000
+    const dt = Math.min(0.1, Math.max(0, raw))
     last = t
+    fpsMeter.frame(raw)
     resize()
     try {
       const status = runtime?.status
