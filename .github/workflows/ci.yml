@@ -8,10 +8,14 @@ name: build & publish
 #   否则看仓库变量 POT_CI_TARGET（Settings → Secrets and variables → Actions → Variables）；都没有 → web
 #   想让推送恢复完整构建，把 POT_CI_TARGET 设为 all 即可，不用改本文件
 #
+# games 输入只作用于桌面平台（Win64 / macOS）：填了就只构建这些游戏，留空则一个都不构建，只出 Runner
+#   （填 macOS 只构建 macOS，不会牵连 Win64）。GitHub Pages 不受 games 影响，永远是全部游戏的
+#   Web 原生宿主版本 + Unity WebGL 版本；push 触发的 pages-web 也因此发全部游戏的 Web 原生版本。
+#
 # Personal 授权同一时间只能在一台机器上激活，所以用到 Unity 的 job 严格串行：
 #   build（Windows）：激活一次授权，依次完成
-#     1. Win64（IL2CPP）：构建 Runner 与 games/ 下各游戏，打 zip 作为 artifact
-#     2. Pages：各游戏的 Web 原生宿主版本（<游戏>/，pot web，不用 Unity）与 Unity WebGL 版本（<游戏>_unity/），
+#     1. Win64（IL2CPP）：构建 Runner 与 games/ 下各游戏（受 games 输入过滤），打 zip 作为 artifact
+#     2. Pages：全部游戏的 Web 原生宿主版本（<游戏>/，pot web，不用 Unity）与 Unity WebGL 版本（<游戏>_unity/），
 #        由 tools/build-pages.js 汇总成静态站点部署到 GitHub Pages
 #   build-macos（只在发 Release 时）：等 build 结束（其 post 步骤已归还授权）后再激活，
 #     构建 macOS（IL2CPP，arm64+x86_64）的 Runner 与各游戏，打 zip 作为 artifact
@@ -40,7 +44,7 @@ on:
         required: false
         default: ''
       games:
-        description: '只构建这些游戏（games 下的目录名，逗号分隔；留空为全部）'
+        description: '只构建这些游戏的桌面版（Win64/macOS 用，games 下的目录名，逗号分隔；留空则跳过全部游戏的桌面构建，只出 Runner。GitHub Pages 始终发全部游戏）'
         required: false
         default: ''
       target:
@@ -109,10 +113,7 @@ jobs:
 
       - name: Build Pages (Web native)
         shell: bash
-        run: |
-          args=(tools/build-pages.js --out site --skip-unity)
-          if [ -n "$GAMES" ]; then args+=(--games "$GAMES"); fi
-          node "${args[@]}"
+        run: node tools/build-pages.js --out site --skip-unity
 
       # 产物名带上尝试次数：重跑时上一次尝试的 github-pages 产物仍留在本次运行里，同名会让 deploy-pages 报
       # “Multiple artifacts named github-pages”
@@ -240,11 +241,13 @@ jobs:
         if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
         shell: pwsh
         run: |
-          $wanted = if ($env:GAMES) { $env:GAMES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } } else { $null }
+          # games 留空表示桌面构建一个游戏都不做，只出 Runner
+          $wanted = if ($env:GAMES) { $env:GAMES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } } else { @() }
+          if (-not $wanted.Count) { Write-Host '本次不构建任何游戏的桌面版（games 留空）'; exit 0 }
           $failed = @()
           foreach ($dir in Get-ChildItem games -Directory) {
             if (-not (Test-Path (Join-Path $dir.FullName 'manifest.json'))) { continue }
-            if ($wanted -and $wanted -notcontains $dir.Name) { continue }
+            if ($wanted -notcontains $dir.Name) { continue }
             Write-Host "===== $($dir.Name) ====="
             node js/devserver/cli.js release "games/$($dir.Name)" --platform win64 --unity $env:UNITY_EDITOR_PATH --out "out/games/$($dir.Name)"
             if ($LASTEXITCODE -ne 0) {
@@ -263,9 +266,8 @@ jobs:
         if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
         shell: pwsh
         run: |
-          $argv = @('tools/build-pages.js', '--out', 'site', '--unity', $env:UNITY_EDITOR_PATH)
-          if ($env:GAMES) { $argv += @('--games', $env:GAMES) }
-          node @argv
+          # Pages 不受 games 输入影响：全部游戏都要出 Web 原生 + Unity WebGL
+          node tools/build-pages.js --out site --unity $env:UNITY_EDITOR_PATH
           $code = $LASTEXITCODE
           $log = 'games/hello/.pot/release/unity-webgl.log'
           if ($code -ne 0 -and (Test-Path $log)) { Write-Host '----- unity-webgl.log: tail -----'; Get-Content $log -Tail 80 }
@@ -400,16 +402,16 @@ jobs:
         if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
         shell: bash
         run: |
+          # games 留空表示桌面构建一个游戏都不做，只出 Runner
+          if [ -z "$GAMES" ]; then echo '本次不构建任何游戏的 macOS 版（games 留空）'; exit 0; fi
           IFS=',' read -ra wanted <<< "$GAMES"
           failed=()
           for dir in games/*/; do
             name=$(basename "$dir")
             [ -f "$dir/manifest.json" ] || continue
-            if [ -n "$GAMES" ]; then
-              hit=0
-              for w in "${wanted[@]}"; do [ "$(echo "$w" | xargs)" = "$name" ] && hit=1; done
-              [ $hit = 1 ] || continue
-            fi
+            hit=0
+            for w in "${wanted[@]}"; do [ "$(echo "$w" | xargs)" = "$name" ] && hit=1; done
+            [ $hit = 1 ] || continue
             echo "===== $name ====="
             if ! node js/devserver/cli.js release "games/$name" --platform macos --unity "$UNITY_EDITOR_PATH" --out "out/games/$name"; then
               failed+=("$name")
