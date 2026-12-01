@@ -70,6 +70,25 @@ namespace Pot
 #endif
         }
 
+        /// <summary>
+        /// V8 inspector 端口：命令行 -potJsDebug=9229 或环境变量 POT_JS_DEBUG；没给时为 -1（不开）。
+        /// 开了以后可用 Chrome DevTools（chrome://inspect）或 CDP 客户端连上做断点与 CPU profile；不等待调试器连上。
+        /// </summary>
+        static int JsDebugPort()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            return -1;
+#else
+            string value = null;
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potJsDebug=", StringComparison.Ordinal)) value = arg.Substring("-potJsDebug=".Length);
+            if (value == null) value = Environment.GetEnvironmentVariable("POT_JS_DEBUG");
+            int port;
+            if (string.IsNullOrEmpty(value) || !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port <= 0 || port > 65535) return -1;
+            return port;
+#endif
+        }
+
         public static PotRuntime Ensure()
         {
             if (Instance != null) return Instance;
@@ -192,7 +211,9 @@ namespace Pot
             try
             {
                 backend = CreateBackend();
-                env = new ScriptEnv(backend);
+                var debugPort = JsDebugPort();
+                env = new ScriptEnv(backend, debugPort);
+                if (debugPort > 0) Debug.Log("[pot] V8 inspector 已在端口 " + debugPort + " 打开");
                 entries.Clear();
                 try { LoadScript(env, "pot/core"); }
                 catch (Exception e) { throw new Exception("加载 pot/core.cjs 失败（com.pot.core 包不完整时请运行 js 的 npm run build）：" + e.Message); }
