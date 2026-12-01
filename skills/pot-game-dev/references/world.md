@@ -138,10 +138,41 @@ flow: {
 
 - 自定义事件先交给规则，再查当前状态的 `on`；payload 是普通对象时成为新状态的 `params`（`w.flow.params`、`s.params`）。
 - “进入”一个非叠加状态会清掉 `w.spawn` 的实体、按新状态重新求值 `scene`，然后调 `enter`。从叠加状态回到原状态（不带参数）是“恢复”，场景不动。
-- `w.flow.state` 是当前状态（含叠加），`w.flow.base` 是场景所按的状态。
+- `w.flow.state` 是当前状态（含叠加），`w.flow.base` 是场景所按的状态，`w.flow.path` 是从顶层到当前的状态链。
 - `w.goto` 在步末应用，一步里多次以最后一次为准。流程状态存在 state 里，热重载保留。
 - 标了 `keep` 的实体在“进入”时保留：新状态的场景里还有同一 key 就只更新变了的属性（积木状态不动），没有了才删。每个状态都有、重建又贵的东西（地图几何、环境、大量静态碰撞盒）标上它，开局和重试就不会卡一两秒。
 - 一局的进度、要跨“进入”保留的东西放 `vars`；“进入”时要重置的放积木状态或在 `init` 里重置（`init` 在实体创建时调用，场景重建时自然执行）。
+
+### 状态自带场景、界面、键位与子状态（多关卡、大厅、对局）
+
+一个游戏不止一个场景、一套界面时，把它们写进状态。状态可带 `scene`、`ui`、`controls`、`vars`、`exit`，还可以有子状态 `states` 与 `start`：
+
+```tsx
+const level = (n: number, next: string): FlowStateDef => ({
+  vars: { lvlTime: 0 },                                    // 进入本关时重置；与游戏级同名报错
+  controls: { actions: { retry: 'r' } },                   // 叠在游戏 controls 之上
+  scene: (s) => <>...本关的地形、玩家、终点...</>,          // 挂载 id 为 game/level1，离开本关整个删除
+  ui: (w) => <text at="top-left">第 {n} 关</text>,          // 叠在游戏级 ui 之上
+  on: { retry: `level${n}` },                              // 子状态里冒泡上来也能接住
+  states: {
+    intro: { controls: { axes: { move: '' } }, on: { go: 'play' } }, // 空串/空数组 = 屏蔽
+    play:  { on: { goal: 'clear', pause: 'paused' } },
+    clear: { pause: true, on: { next } },                  // 叠加结算
+    paused: { pause: true, on: { resume: 'play' } },
+  },
+})
+flow: { start: 'title', states: { title: {...}, level1: level(1, 'level2'), level2: level(2, 'end'), end: {...} } }
+```
+
+- 路径用点号：`level1.play`。`on` 的目标从声明它的状态往外按作用域找（模板里写 `'play'` 解析到本关的），`w.goto` 从当前状态往外找；写全路径（`'lobby.room'`）则直接用。
+- 进入父状态自动下降到 `start` 子状态。事件从叶子往上冒泡到第一个声明它的状态；叠加状态只看自己的 `on`。
+- 切换只重建变了的那部分：兄弟子状态之间切换，父状态的场景、vars 不动，不调父的 `enter`/`exit`；`goto` 父状态本身（重开本关）则整条重新进入。`exit` 自下而上，`enter` 自上而下。
+- 键位、界面按链分层：游戏 → 链上各状态 → 叠加状态。轴映射 `''`、动作映射 `[]` 屏蔽该输入（`pot test` 注入的也屏蔽），屏蔽的动作其触屏按钮自动隐藏。
+- `w.spawn` 的实体归属到链上最深的、带 `scene` 的状态，离开它时删除。
+- `w.flow.path` 是当前链（如 `['level1', 'level1.play']`）；`w.flow.params` 是链上各层参数合并的结果（`goto('match', { map })` 后在 `match.live` 也读得到），叠加状态时只有它自己的。
+- 状态 scene 不带参数也要能求值（`pot check` 逐个状态求值），参数给缺省值。
+- 跨状态保留的选择（选的地图、bot 数、累计成绩）放游戏级 `vars`。叠加状态的 `on` 目标是具体路径，暂停菜单放在要暂停的父状态下（模板里一起生成），不要放顶层。
+- 示例：`games/levels-tsx`（关卡模板、坦克式操控换键位）、`games/lobby-tsx`（大厅父状态 + 选图/房间子状态，对局 warmup/live/over/paused）。
 
 ## 界面
 
