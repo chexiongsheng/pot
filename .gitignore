@@ -54,3 +54,6 @@ packages/com.pot.core/Plugins/Android/arm64-v8a/*.so
 packages/com.pot.core/Plugins/macOS/*.bundle/
 
 /*.html
+
+# pot 网页自动测试的临时页面
+games/.webtest/
