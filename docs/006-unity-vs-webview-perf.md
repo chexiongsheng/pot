@@ -1,0 +1,159 @@
+# 006 发 App 时让 Unity 宿主比 WKWebView 更有性能优势
+
+状态：讨论结论 + 第 1 项施工记录。后续在 Mac 上验证 iOS 时从这份文档接手。
+
+相关文档：004 第 6.4 节（每步执行顺序）、第 7 节（多实现与跨语言约束）、第 15.10 节（World 的表现）、第 20 节（Web 原生宿主）、第 22 节（Unity gfx 宿主性能，含 saltline 测量机位）。
+
+## 1. 问题
+
+同一份游戏（DSL + 套件 + TS）既能用 Unity 宿主发布（Puerts + V8，IL2CPP），也能用 Web 原生宿主发布（WebGL2 + `js/dist/web.js`）。发 App 时，Web 原生宿主可以套一个轻量壳（iOS 用 WKWebView，Android 用 WebView）。
+
+要回答的问题：**怎样调整框架，使得发 App 时 Unity 宿主在性能上明显优于“Web 原生宿主 + WKWebView”**。约束：
+
+- 两个宿主表现一致：同样的 DSL 和套件，玩法结果一致，画面观感一致。
+- 项目未发布，框架、API、DSL 都可以大改。
+- World 继续由 TS 持有。存档、热重载保状态、录制回放、`pot test`、Node 权威服务器、帧同步哈希都依赖这一点，所以 C# 只能做加速器，不能拥有一部分 World。
+
+被否定的方向（记下理由，免得重复讨论）：
+
+- MonoBehaviour 式的 C# 原生积木（挂到 GameObject，由原生驱动 tick，积木之间用事件耦合）：会把 World 的所有权拆到两种语言，存档、回放、哈希、Web 等价性都要重做，不成立。原生积木保留现在的“TS 驱动、C# 批量加速”形式，而且粒度必须大，`MoveTopdown.cs` 这种计算量放 C# 不划算（打包、跨桥、解包的固定成本比计算本身还贵）。
+- Rust/C++ 可移植核心（同时编出 Unity 插件和 wasm）：解决的是两宿主一致和全平台加速，两边一起变快，对“Unity 比 WebView 更快”没有帮助，甚至缩小差距。只在后面作为补短板手段。
+
+## 2. 结论
+
+一帧的耗时分四层：
+
+| 层 | Unity（iOS） | WKWebView（iOS） |
+|---|---|---|
+| JS 逻辑 | Puerts V8 无 JIT（jitless），约慢 3 到 5 倍 | JavaScriptCore 有 JIT |
+| 跨语言桥 | 要付（空调用约 0.015µs，贵的是逐步打包和搬运数据） | 没有 |
+| 引擎侧（剔除、合批、动画、粒子、提交） | 原生 C++，Jobs、Burst、独立渲染线程 | 全在 JS 主线程 |
+| GPU | 相当 | 相当 |
+
+Android 上两边的 JS 都有 JIT，差别主要在引擎侧。
+
+所以 Unity 要赢只有一条路：**每帧在 JS 里做的工作尽量少，并且不随实体、粒子、动画数量增长；持续性的逐帧工作交给宿主**。同样的工作在 Web 上还是 JS 做，成本不变；在 Unity 上变成原生代码、多线程或 GPU。
+
+当前实现正好反过来：`js/runtime/src/world/view.ts` 的 `_sync` 每个渲染帧在 JS 里遍历全部实体，做位置插值、欧拉角转四元数、球面插值、填 10 个 float，然后 Unity 的 `PotScene.SetTransforms` 在主线程逐个写 Transform。这正是 iOS 上 Unity 最吃亏的形态。
+
+## 3. 五项调整
+
+1. **插值交给宿主，只提交变化**（本文第 4 节，已施工）：JS 只在位姿变化时提交两步的位姿，渲染帧之间的插值由宿主做。不动的实体 JS 成本接近零；屏幕 120Hz、模拟 60Hz 时 JS 的变换工作量至少减半。
+2. **声明式表现驱动**：表现层不进 World，不需要存档、同步、回放，所以“挂上去由原生 tick”在表现层成立。DSL 增加 `spin`、`bob`、`tween`、`follow`、骨骼动画、程序动画等声明，要求是“时间和参数的纯函数”，两个宿主算出的姿态一致。Unity 用 C# 组件或 Job，Web 用 JS。
+3. **粒子和特效下沉**：`js/runtime/src/effects/particles.ts` 现在逐粒子在 JS 里算。DSL 只描述发射参数，Unity 用 ParticleSystem 或 VFX Graph，Web 用 JS 或 WebGL2 transform feedback。只要求观感一致。
+4. **渲染提示进 DSL**：`static`、`instanced`、`lod` 等。Unity 对应静态合批、GPU Resident Drawer、遮挡剔除、LOD Group；Web 能做多少做多少。
+5. **JS 移到子线程**（收益最大、改动最大）：引擎调用全部改成命令缓冲，同步读回（射线、屏幕坐标、拾取）改为基于上一帧快照或延迟一帧。Puerts 的 JsEnv 放到工作线程跑模拟，主线程只消费命令并渲染。JS 卡顿或 GC 不再让渲染掉帧，WKWebView 做不到。前提是实测 Puerts 能在子线程创建和运行 JsEnv。
+
+这些调整只动表现层，模拟层不变，World 哈希、存档、回放、联机都不受影响；表现层用截图对比守住观感一致。
+
+调整后的预期：
+
+| 场景 | Unity 对比 WKWebView |
+|---|---|
+| 轻量游戏（几十个物体） | 看不出差别，WebView 包体小得多 |
+| 大量动态物体、特效、动画 | Unity 明显领先，JS 成本不随数量增长 |
+| 帧稳定性、120Hz、发热 | Unity 领先（需要第 5 项） |
+| 玩法逻辑重（逐帧大量 TS 计算） | iOS 上仍是 WKWebView 快，改不了；只能靠 DSL 压低逐帧 TS 量，或把重计算做成原生服务 |
+
+建议顺序：先第 1 项并在 iOS 真机上量；差距明显再做第 2、3 项；第 5 项最后做，先实测 Puerts 子线程能力。
+
+## 4. 第 1 项：宿主插值 + 只提交变化
+
+### 4.1 现状
+
+- 每个模拟步开始时，World 把每个实体的 `pos`、`rot` 快照进 `w.prev`（`world.ts` 的 `_step`）。暂停状态清空 `prev`（插值的上一步等于当前）。
+- 每个渲染帧 `view.frame()` 末尾 `_sync()`：对全部实体按 `clock.fixedAlpha` 插值位置、球面插值旋转、缩放乘以对象创建时的缩放，写进复用的 `Float32Array`，调一次 `scene.setTransforms`。
+- 一帧只调用一次 `setTransforms`（`world-view.test.js`、`scene-batch.test.js` 守着）。
+
+### 4.2 新协议
+
+Host 引擎增加两个可选方法（`js/runtime/src/host.ts`）：
+
+```ts
+/** 登记插值目标：data 每个对象 20 个 Float32，前 10 个是本步位姿（位置、四元数、缩放），后 10 个是上一步位姿（缩放不插值）。
+ *  step 为 true 表示新的模拟步：登记前，表里没出现在本次名单里的对象改为静止（上一步位姿 := 本步位姿）。 */
+setTransformTargets?(ids: ArrayBuffer, data: ArrayBuffer, count: number, step: boolean): number
+/** 按 alpha 写入全部插值目标的世界位姿；写完后上一步等于本步的对象移出表。返回表里剩余的对象数 */
+interpolate?(alpha: number): number
+```
+
+语义要点：
+
+- 宿主维护一张“插值目标表”（对象 id → 本步位姿、上一步位姿），按登记顺序写入（世界空间）。
+- 每个渲染帧 JS 最多调用一次 `setTransformTargets`，然后调用一次 `interpolate(alpha)`。表空且本帧没有登记时两者都不调。
+- `interpolate` 写入 `pos = lerp(prev, cur, alpha)`、`rot = slerp(prevQ, curQ, alpha)`（取短弧，cos ≥ 0.9995 时线性后归一，与 `slerpQuaternion` 同式）、`scale = cur`。对象已销毁时跳过并移出表。
+- 对象的位姿被写成“上一步 = 本步”后就是静止的，写完即移出表，之后不再有任何开销。
+
+JS 侧（`view.ts`）：
+
+- 每个对象记住上次登记的实体位姿（pos、rot、实体缩放）和上一步位姿。每帧只做数值比较（每实体 9 到 15 个数），不算四元数、不填缓冲。
+- 需要登记的对象：新建的对象；实体的 pos、rot、scale 与上次登记不同；`prev` 与上次登记不同（例如停下来的那一步，`prev` 追上了 `pos`）。
+- 新的模拟步（World 的步序号变了）时 `step = true`，宿主把没登记的旧目标收敛到本步位姿。这样“上一步在动、这一步停了”的实体不需要 JS 再提交一次。
+- 宿主不实现这两个方法时（Node 测试宿主、headless、旧 Runner），走原来的 `_sync`，行为完全不变。
+
+### 4.3 实现分工
+
+| 位置 | 改动 |
+|---|---|
+| `js/runtime/src/host.ts` | `Engine.setTransformTargets?`、`Engine.interpolate?` |
+| `js/runtime/src/scene.ts` | `scene.canInterpolate`、`scene.setTransformTargets(ids, data, { count, step })`、`scene.interpolate(alpha)` |
+| `js/runtime/src/world/world.ts` | 步序号（每次 `_step` 加一，暂停状态也加），给表现层判断“新的一步” |
+| `js/runtime/src/world/view.ts` | `_sync` 分成两条路径：宿主插值（变化检测 + 登记）和原路径（回退） |
+| `js/runtime/src/web/scene.ts`、`web/host.ts` | Web 宿主实现同样的表（JS 循环，但只遍历在动的对象） |
+| `js/runtime/src/unity.ts` | 映射到 `PotScene.SetTransformTargets`、`PotScene.Interpolate` |
+| `packages/com.pot.core/Runtime/PotScene.cs` | C# 插值表；IL2CPP 编译的主线程循环，对象多时用 `IJobParallelForTransform` + `TransformAccessArray` 并行写 |
+
+Burst：工程目前没有 `com.unity.burst` 包。第一版不引入新包，C# 循环由 IL2CPP 编成原生代码（已经比 iOS 上 jitless V8 快一个数量级）；Job 不加 Burst 也能在工作线程并行。需要时再加 Burst 包并给 Job 标 `[BurstCompile]`，属于纯 C# 侧优化，不影响协议。
+
+行为差异（有意为之，记入文档）：原路径每帧用实体位姿覆盖积木表现对象的变换，所以 `view.update` 里直接改这些对象的变换会被立刻冲掉；新路径下对象静止时宿主不再写它，`view.update` 改的值会保留到实体下次变化。表现对象应只由实体驱动，子节点不受影响。
+
+### 4.4 一致性
+
+- 插值是表现层，不进 World，不影响哈希、存档、回放。
+- 两条路径的插值公式相同；Unity 用 float 计算，原路径在 JS 里用 double 计算后写 float，差异在 1e-6 量级，测试按近似比较。
+- Web 宿主实现同一张表，Unity 与 Web 的表现语义一致。
+
+## 5. 测量方法
+
+### 5.1 Windows 本机（Unity Runner + saltline）
+
+固定状态沿用 004 第 22.3 节：saltline，玩家 `pos = [-2, 0, 19.5]`、`yaw = 90`，窗口 960×540，画质 q2，打开暂停菜单，Runner 窗口激活。
+
+```powershell
+# 1. Dev Server（js 目录）
+node devserver/cli.js dev ../games/saltline   # 默认 ws://127.0.0.1:7788/runner
+# 2. Runner 打开游戏
+release\runner\win64\PotRunner.exe games\saltline -screen-width 960 -screen-height 540 -screen-fullscreen 0
+# 3. 固定机位后
+node devserver/cli.js perf 3
+```
+
+改运行时后：`js` 下 `npm test`（会重新打包 `core.cjs`）→ 关 PotRunner → `node devserver/cli.js runner --platform win64`（等价于 `Unity -batchmode -quit -projectPath runner -executeMethod RunnerBuild.BuildWin64`）→ 同一状态复测。
+
+注意：暂停菜单下模拟不走，实体都不动，第 1 项在这个状态下主要省掉的是“每帧全量插值与提交”；还要在游戏运行中（不暂停、站立不动和移动两种）各量一次。
+
+### 5.2 Mac 上验证 iOS（待做）
+
+目的：在同一台 iPhone 上对比三种组合的每帧 JS 耗时和帧率：
+
+- A：Unity 宿主，第 1 项之前（`git` 回到本文提交时的版本）。
+- B：Unity 宿主，第 1 项之后。
+- C：Web 原生宿主 + WKWebView 壳。
+
+准备：
+
+- Unity iOS 构建：`pot release` 的平台列表还没有 iOS，但 `PotBuild` 已支持 `-potTarget=iOS`：`Unity -batchmode -quit -projectPath player -executeMethod Pot.Build.PotBuild.Build -potGame=<pot stage 的暂存目录或游戏目录> -potOut=<输出目录> -potTarget=iOS`，生成 Xcode 工程后在 Xcode 里签名、装机。Mac 上的 Runner 可用 `pot runner --platform macos` 先验证 Mac 本机。Puerts 3.0.4 的 v8 插件需要有 iOS 的库（检查 `third_party/puerts/v8` 下的 `Plugins/iOS`），iOS 上 V8 只能 jitless 运行。
+- WKWebView 壳：仓库里还没有。Web 原生宿主页面用 `pot web games/saltline <输出目录>` 生成（index.html + pot-web.js + game.js）。最小壳是一个 Swift 工程，`WKWebView` 加载这个目录（本地文件或本机 HTTP），开启 `allowsInlineMediaPlayback`，帧率用 `CADisplayLink` 对照。
+- 测量口径：Unity 用 `pot perf 3`（手机上 Runner 连 Dev Server，见 `skills/pot-game-dev/references/unity-side.md`）；Web 宿主用同样的 `perfReport` 字段（frameMs、tickMs、uiMs、fps），没有接 Dev Server 时在页面里打印。
+- 场景：saltline 固定机位（同 5.1），外加一个压力场景：几百到上千个移动实体（第 1 项的收益随动态实体数增长，saltline 的 World 实体不多）。
+- 关注点：B 相对 A 的 tickMs 下降；B 与 C 的 tickMs、fps、帧时间 p95；120Hz 设备（ProMotion）上的表现；发热后的稳定帧率。
+
+## 6. 实测记录
+
+### 6.1 Windows，改前基线
+
+（施工时填写）
+
+### 6.2 Windows，改后
+
+（施工时填写）
