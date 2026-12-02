@@ -176,7 +176,7 @@ export default defineGame({
         // 换一套控制：屏蔽 move 轴与摇杆，用四个动作和屏幕按钮
         controls: {
           axes: { move: '' },
-          actions: { left: ['a', 'left'], right: ['d', 'right'], fwd: ['w', 'up'], back: ['s', 'down'], retry: 'r', pause: 'escape' },
+          actions: { left: ['a', 'leftarrow'], right: ['d', 'rightarrow'], fwd: ['w', 'uparrow'], back: ['s', 'downarrow'], retry: 'r', pause: 'escape' },
           touch: {
             show: 'always',
             stick: false,

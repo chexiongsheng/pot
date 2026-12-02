@@ -1068,9 +1068,9 @@ axes:    { move: 'move', look: 'look' }      // move 是 WASD、方向键、摇�
 actions: { jump: ['space'], fire: ['mouse0'] }
 ```
 
-动作的值可以写一个键名，也可以写一个数组表示多个键都行，比如 levels-tsx 第三关的 `left: ['a', 'left']`。在代码里用 `w.cmd().down('left')` 判断是否按住，用 `pressed` 判断是否刚按下；轴用 `w.cmd().axis('move')`，返回 `{ x, y }`。
+动作的值可以写一个键名，也可以写一个数组表示多个键都行，比如 levels-tsx 第三关的 `left: ['a', 'leftarrow']`，A 键和左方向键都算。注意动作名和键名是两回事：`left` 是动作名，`'leftarrow'` 才是键名。在代码里用 `w.cmd().down('left')` 判断是否按住，用 `pressed` 判断是否刚按下；轴用 `w.cmd().axis('move')`，返回 `{ x, y }`。
 
-键名沿用 Unity KeyCode 的名字，不区分大小写，习惯写小写：字母就是 `'a'`；数字是 `'alpha1'`，直接写 `'1'` 也行；常用的有 `'space'`、`'escape'`、`'return'`（回车，写 `'enter'` 也行）、`'tab'`、`'leftshift'`；方向键是 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`。鼠标键是 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）。注意方向键不能简写成 `'left'`，上面 levels-tsx 例子里的 `'left'` 并不对应方向键。
+键名沿用 Unity KeyCode 的名字，不区分大小写，习惯写小写：字母就是 `'a'`；数字是 `'alpha1'`，直接写 `'1'` 也行；常用的有 `'space'`、`'escape'`、`'return'`（回车）、`'tab'`、`'leftshift'`；方向键是 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`，不能简写成 `'left'`、`'up'`。鼠标键是 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）。写错的键名不会报错，只是永远按不下。
 
 映射按层合并：默认值、套件、游戏、链上各状态，最后是叠加状态。后面的覆盖前面的同名项。
 
