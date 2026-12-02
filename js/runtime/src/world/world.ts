@@ -269,6 +269,8 @@ export class WorldService extends Service implements World {
   private _pendingSet = new Set<number>()
   /** 上一步的变换（插值用）：id → { pos, rot } */
   readonly prev = new Map<number, { pos: Vec3; rot: Vec3 }>()
+  /** 每走一次固定步（含暂停状态的步）加一：prev 换过一次。表现层据此判断本帧是否跨了步（006 第 4 节） */
+  stepSerial = 0
   private _axes: Record<string, { x: number; y: number }> = {}
   private _down: Record<string, boolean> = {}
   private _prevDown: Record<string, boolean> = {}
@@ -1413,6 +1415,7 @@ export class WorldService extends Service implements World {
       // 暂停状态：只处理事件与延迟销毁，tick 不走；插值的上一步等于当前
       if (this._overlay()) {
         this.prev.clear()
+        this.stepSerial++
         this._queue.unshift(...this._cmdEvents)
         this._cmdEvents = []
         this._drain(data)
@@ -1421,6 +1424,7 @@ export class WorldService extends Service implements World {
       }
       // 2. 上一步变换
       this.prev.clear()
+      this.stepSerial++
       for (const key in data.entities) {
         const e = data.entities[key]
         this.prev.set(e.id, { pos: [...e.pos], rot: [...e.rot] })

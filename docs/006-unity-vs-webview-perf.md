@@ -1,6 +1,6 @@
 # 006 发 App 时让 Unity 宿主比 WKWebView 更有性能优势
 
-状态：讨论结论 + 第 1 项施工记录。后续在 Mac 上验证 iOS 时从这份文档接手。
+状态：讨论结论 + 第 1 项已施工并实测（Windows）。后续在 Mac 上验证 iOS 时从这份文档接手。
 
 相关文档：004 第 6.4 节（每步执行顺序）、第 7 节（多实现与跨语言约束）、第 15.10 节（World 的表现）、第 20 节（Web 原生宿主）、第 22 节（Unity gfx 宿主性能，含 saltline 测量机位）。
 
@@ -101,9 +101,13 @@ JS 侧（`view.ts`）：
 | `js/runtime/src/world/view.ts` | `_sync` 分成两条路径：宿主插值（变化检测 + 登记）和原路径（回退） |
 | `js/runtime/src/web/scene.ts`、`web/host.ts` | Web 宿主实现同样的表（JS 循环，但只遍历在动的对象） |
 | `js/runtime/src/unity.ts` | 映射到 `PotScene.SetTransformTargets`、`PotScene.Interpolate` |
-| `packages/com.pot.core/Runtime/PotScene.cs` | C# 插值表；IL2CPP 编译的主线程循环，对象多时用 `IJobParallelForTransform` + `TransformAccessArray` 并行写 |
+| `packages/com.pot.core/Runtime/PotScene.cs` | C# 插值表；IL2CPP 编成原生代码的紧凑循环，缓存 `Transform[]`，写入用 `SetPositionAndRotation` 与 `localScale` |
 
-Burst：工程目前没有 `com.unity.burst` 包。第一版不引入新包，C# 循环由 IL2CPP 编成原生代码（已经比 iOS 上 jitless V8 快一个数量级）；Job 不加 Burst 也能在工作线程并行。需要时再加 Burst 包并给 Job 标 `[BurstCompile]`，属于纯 C# 侧优化，不影响协议。
+Burst：工程目前没有 `com.unity.burst` 包。第一版不引入新包，C# 循环由 IL2CPP 编成原生代码（已经比 iOS 上 jitless V8 快一个数量级）。
+
+Job 也不用，原因有两个：所有表现对象都挂在 `PotWorld` 同一个根下面，`IJobParallelForTransform` 按层级根分配批次，一棵树干不了并行；工程也没有 Burst 包，无 Burst 的 Transform 访问不会快多少。所以 C# 端是一次紧凑循环，配 `Transform[]` 缓存（每个槽一个），省掉每帧的字典查表和 `.transform` 取值。真需要并行时再谈，属于纯 C# 侧优化，不影响协议。
+
+C# 表与 JS 表的差异：C# 用 `float`、`Mathf`，JS 用 `double`、`Math`。插值公式逐行对齐（短弧、cos < 0.9995 走球面、最后归一化），误差在 1e-6 量级，且只影响表现层。
 
 行为差异（有意为之，记入文档）：原路径每帧用实体位姿覆盖积木表现对象的变换，所以 `view.update` 里直接改这些对象的变换会被立刻冲掉；新路径下对象静止时宿主不再写它，`view.update` 改的值会保留到实体下次变化。表现对象应只由实体驱动，子节点不受影响。
 
@@ -132,6 +136,24 @@ node devserver/cli.js perf 3
 
 注意：暂停菜单下模拟不走，实体都不动，第 1 项在这个状态下主要省掉的是“每帧全量插值与提交”；还要在游戏运行中（不暂停、站立不动和移动两种）各量一次。
 
+saltline 的 World 实体都不带 `view`（`w.view.objectCount` 为 0），所以它量不出表现同步的开销。要看这一项，用压测脚本往运行中的游戏里加带 `view` 的实体：
+
+```powershell
+node js/scripts/view-stress.js 2000 0.25   # 2000 个，25% 每步移动；比例 0 / 1 是全静止 / 全运动
+node js/devserver/cli.js perf 3
+node js/scripts/view-stress.js 0           # 清掉
+```
+
+脚本注入一个 `benchBox` 积木（`view.enter` 建一个 0.25 大小的立方体，`step` 里按 `move` 改 y 与 yaw），再按网格 `w.spawn`。游戏须处于 World 正在步进的状态（不是标题页或暂停菜单）。
+
+整帧 `perf` 的 tick 在 3.8fps 节流下抖动很大，比较两条路径时用进程内计时更可靠：
+
+```powershell
+node js/scripts/view-timing.js 20 both   # 先测回退路径再测宿主插值路径，输出 frame / sync 平均毫秒
+```
+
+它临时包住 `view.frame` 与 `view._sync` 计时，并在两次采样之间切换 `view._hostInterp`，测完还原。
+
 ### 5.2 Mac 上验证 iOS（待做）
 
 目的：在同一台 iPhone 上对比三种组合的每帧 JS 耗时和帧率：
@@ -142,7 +164,7 @@ node devserver/cli.js perf 3
 
 准备：
 
-- Unity iOS 构建：`pot release` 的平台列表还没有 iOS，但 `PotBuild` 已支持 `-potTarget=iOS`：`Unity -batchmode -quit -projectPath player -executeMethod Pot.Build.PotBuild.Build -potGame=<pot stage 的暂存目录或游戏目录> -potOut=<输出目录> -potTarget=iOS`，生成 Xcode 工程后在 Xcode 里签名、装机。Mac 上的 Runner 可用 `pot runner --platform macos` 先验证 Mac 本机。Puerts 3.0.4 的 v8 插件需要有 iOS 的库（检查 `third_party/puerts/v8` 下的 `Plugins/iOS`），iOS 上 V8 只能 jitless 运行。
+- Unity iOS 构建：`pot release` 的平台列表还没有 iOS，但 `PotBuild` 已支持 `-potTarget=iOS`：`Unity -batchmode -quit -projectPath player -executeMethod Pot.Build.PotBuild.Build -potGame=<pot stage 的暂存目录或游戏目录> -potOut=<输出目录> -potTarget=iOS`，生成 Xcode 工程后在 Xcode 里签名、装机。Mac 上的 Runner 可用 `pot runner --platform macos` 先验证 Mac 本机。Puerts 3.0.4 的 v8 插件在 `third_party/puerts/v8/Plugins/iOS` 下有 iOS 的库（已存在，构建时会链进 Xcode 工程），iOS 上 V8 只能 jitless 运行。
 - WKWebView 壳：仓库里还没有。Web 原生宿主页面用 `pot web games/saltline <输出目录>` 生成（index.html + pot-web.js + game.js）。最小壳是一个 Swift 工程，`WKWebView` 加载这个目录（本地文件或本机 HTTP），开启 `allowsInlineMediaPlayback`，帧率用 `CADisplayLink` 对照。
 - 测量口径：Unity 用 `pot perf 3`（手机上 Runner 连 Dev Server，见 `skills/pot-game-dev/references/unity-side.md`）；Web 宿主用同样的 `perfReport` 字段（frameMs、tickMs、uiMs、fps），没有接 Dev Server 时在页面里打印。
 - 场景：saltline 固定机位（同 5.1），外加一个压力场景：几百到上千个移动实体（第 1 项的收益随动态实体数增长，saltline 的 World 实体不多）。
@@ -150,10 +172,56 @@ node devserver/cli.js perf 3
 
 ## 6. 实测记录
 
+格式：JS tick 均值 / p50 / p95（毫秒），采样 3 秒。本机 fps 恒为 3.8（环境在节流，`帧间隔 p50 ≈ 261ms`，与游戏无关），所以只比较 tick ms。
+
 ### 6.1 Windows，改前基线
 
-（施工时填写）
+环境：`PotRunner.exe`（Unity 2022.3.62f1c1，IL2CPP，V8）、960×540、画质 Ultra、窗口激活、Dev Server 已连接。提交 `01a4ffe`（第 1 项之前）。
+
+saltline（本游戏 World 里的实体都不带 `view`，`w.view.objectCount` 为 0）：
+
+| 状态 | 第 1 次 | 第 2 次 | 第 3 次 |
+|---|---|---|---|
+| 暂停菜单 | 4.25 / 4.20 / 4.64 | | |
+| play.playing（运行中） | 10.27 / 10.13 / 11.12 | | |
+
+表现同步压测（`node js/scripts/view-stress.js 2000 <运动比例>`，2000 个带 `view` 的立方体，全部走 `setTransforms`）：
+
+| 运动比例 | 第 1 次 | 第 2 次 | 第 3 次 |
+|---|---|---|---|
+| 25% | 16.56 / 16.64 / 17.93 | | |
+| 0%（全静止） | 16.96 / 16.52 / 21.5 | | |
+| 100%（全运动） | 19.38 / 19.63 / 20.53 | | |
 
 ### 6.2 Windows，改后
 
-（施工时填写）
+同样的环境、同样的状态。draws 107~113（改前）与 123（改后），画质档位都是 Ultra，属同一量级。
+
+saltline play.playing：10.32 / 9.84 / 14.26、10.72 / 10.9 / 12.01、10.21 / 10.18 / 11.15。
+
+压测 2000 个：
+
+| 运动比例 | 第 1 次 | 第 2 次 | 第 3 次 |
+|---|---|---|---|
+| 25% | 20.63 / 20.16 / 25.03 | 20.36 / 20.62 / 21.72 | 20.74 / 20.59 / 24.03 |
+| 0% | 20.33 / 19.98 / 26.21 | 20.07 / 20.2 / 22.34 | 20.07 / 20 / 22.58 |
+| 100% | 22.17 / 21.71 / 27.72 | 21.54 / 21.87 / 23.19 | 21.97 / 21.86 / 25.88 |
+
+结论：跨进程、跨构建的整帧 tick 对比不可用。改后连"全静止"都从 16.9 涨到 20.1，而这条路径下 JS 一帧根本不提交变换，说明差异来自环境（3.8fps 节流下每次采样的帧数只有 12 帧，p50 抖动 ±20%）和这次重新构建，而不是本次改动。
+
+可比的只有同一进程内的 A/B：把 `view._hostInterp` 强行设成 false / true 各测一次（绕过懒判断，其余完全相同），并在进程内给 `view.frame` 与 `view._sync` 套计时（`node js/scripts/view-timing.js 20 both`，每项 23 帧）：
+
+| 运动比例 | 回退路径 frame / sync | 宿主路径 frame / sync | sync 降幅 |
+|---|---|---|---|
+| 0%（全静止） | 5.52 / 0.87 | 4.65 / 0.30 | −65% |
+| 25% | 4.61 / 0.91 | 4.13 / 0.44 | −52% |
+| 100% | 5.13 / 0.96 | 4.96 / 0.91 | −5% |
+
+即：第 1 项的作用范围正好是设计预期的那部分——不动或只动一部分的实体不再产生每帧变换工作，全动时几乎没有收益（所有目标每帧都要登记，只是把插值从 JS 挪到 C#，两边都是线性循环）。
+
+绝对收益很小（2000 个对象、2000 次桥调用才 0.6ms），原因是本机 Windows 上 V8 有 JIT，每次桥调用和每行 JS 都很便宜。iOS 上 V8 是 jitless，这段 JS 的成本会放大一个量级，C# 侧不受影响，所以在 iOS 上的相对收益应该更明显——这是 5.2 要在真机上验证的核心假设。
+
+另外两点要记住：
+
+- saltline 本身量不出这第 1 项的收益（`objectCount` 为 0，World 实体全部不带 `view`），saltline 的 10ms 是玩法逻辑与射击、AI、雨、渲染提交，跟变换同步无关。要量这项必须用压测场景，或换成表现对象多的游戏。
+- 压测场景里 `view.frame` 的其余部分（enter 检查、`view.update`、`rev` 查询）约 4ms，那部分没在这次改动范围内，是下一步（第 2、3 项，或减少每帧对 World 的遍历）的目标。

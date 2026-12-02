@@ -61,6 +61,8 @@ export function createUnityHost(): Host {
       exists: (id) => S.Exists(id),
       setVec: (id, prop, x, y, z) => S.SetVec(id, prop, x, y, z),
       setTransforms: (ids, data, count, flags) => S.SetTransforms(ids, data, count, flags),
+      setTransformTargets: (ids, data, count, step) => S.SetTransformTargets(ids, data, count, step),
+      interpolate: (alpha) => S.Interpolate(alpha),
       visible: (id, visible) => S.SetVisible(id, visible),
       skin: (id, bones) => S.Skin(id, bones) ?? '',
       getVec: (id, prop) => {

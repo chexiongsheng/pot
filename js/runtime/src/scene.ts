@@ -942,6 +942,22 @@ export class SceneService extends Service {
     return this.host.engine.setTransforms(bytesOf(ids, Int32Array), bytesOf(data, Float32Array), count, flags)
   }
 
+  /** 宿主是否实现了插值表（006 第 4 节）；WorldView 据此选路径 */
+  get canInterpolate(): boolean {
+    const engine = this.host.engine
+    return typeof engine.setTransformTargets === 'function' && typeof engine.interpolate === 'function'
+  }
+
+  /** 登记插值目标（每个对象 20 个数，见 Engine.setTransformTargets）；返回表里的目标数 */
+  setTransformTargets(ids: Int32Array, data: Float32Array, count: number, step: boolean): number {
+    return this.host.engine.setTransformTargets!(bytesOf(ids, Int32Array), bytesOf(data, Float32Array), count, step)
+  }
+
+  /** 宿主按 alpha 写一次全部插值目标；返回剩下的目标数 */
+  interpolate(alpha: number): number {
+    return this.host.engine.interpolate!(alpha)
+  }
+
   light(options: LightOptions = {}): Entity {
     const entity = this.spawn({ shape: 'empty', name: options.name ?? `${options.type ?? 'directional'} light`, parent: options.parent, position: options.position, rotation: options.rotation })
     const [r, g, b] = parseColor(options.color ?? [1, 1, 1])

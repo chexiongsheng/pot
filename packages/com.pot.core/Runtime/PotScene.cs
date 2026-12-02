@@ -156,6 +156,7 @@ namespace Pot
         {
             GameObject go;
             ForgetCollider(id);
+            RemoveTarget(id);
             if (!objects.TryGetValue(id, out go)) return;
             objects.Remove(id);
             if (go != null)
@@ -246,6 +247,174 @@ namespace Pot
                 done++;
             }
             return done;
+        }
+
+        // ---- 插值表（006 第 4 节，第 1 项；算法与 js/runtime/src/interp.ts 一致） ----
+        // JS 只在实体位姿变了时登记 (上一步, 本步)，这里每帧按 alpha 写 Transform，静止的目标写完一次就移出表。
+        // 不用 Job/Burst：对象都挂在 PotWorld 同一个根下，TransformAccessArray 按层级根分批，并行不起来；
+        // 工程也没有 Burst 包。缓存 Transform 免掉每帧的字典查表与 .transform 取值。
+
+        static int[] itIds = new int[64];
+        static float[] itData = new float[64 * 20];
+        static Transform[] itTransforms = new Transform[64];
+        static uint[] itMark = new uint[64];
+        static readonly Dictionary<int, int> itIndex = new Dictionary<int, int>();
+        static int itCount;
+        static uint itStamp;
+        static float[] itIn = new float[64 * 20];
+        static int[] itInIds = new int[64];
+
+        /// <summary>
+        /// 登记插值目标。data 每个对象 20 个 Float32：本步位置 xyz、四元数 xyzw、缩放 xyz，上一步同样 10 个（缩放只占位）。
+        /// step 为 true 时本次没登记的旧目标收敛（上一步 := 本步）。返回表里的目标数。
+        /// </summary>
+        [Preserve]
+        public static int SetTransformTargets(Puerts.ArrayBuffer ids, Puerts.ArrayBuffer data, int count, bool step)
+        {
+            if (ids == null || data == null || ids.Bytes == null || data.Bytes == null) count = 0;
+            else count = Mathf.Max(0, Mathf.Min(count, Mathf.Min(ids.Count / 4, data.Count / 80)));
+            if (count > 0)
+            {
+                if (itInIds.Length < count) { itInIds = new int[Mathf.NextPowerOfTwo(count)]; itIn = new float[itInIds.Length * 20]; }
+                Buffer.BlockCopy(ids.Bytes, 0, itInIds, 0, count * 4);
+                Buffer.BlockCopy(data.Bytes, 0, itIn, 0, count * 80);
+            }
+            if (++itStamp > 0xfffffff0u)
+            {
+                itStamp = 1;
+                Array.Clear(itMark, 0, itMark.Length);
+            }
+            var stamp = itStamp;
+            for (var i = 0; i < count; i++)
+            {
+                var id = itInIds[i];
+                int slot;
+                if (!itIndex.TryGetValue(id, out slot))
+                {
+                    var go = Get(id);
+                    if (go == null) continue;
+                    slot = GrowTargets();
+                    itIds[slot] = id;
+                    itTransforms[slot] = go.transform;
+                    itIndex[id] = slot;
+                }
+                Array.Copy(itIn, i * 20, itData, slot * 20, 20);
+                itMark[slot] = stamp;
+            }
+            if (step)
+            {
+                for (var s = 0; s < itCount; s++)
+                {
+                    if (itMark[s] == stamp) continue;
+                    Array.Copy(itData, s * 20, itData, s * 20 + 10, 10);
+                }
+            }
+            return itCount;
+        }
+
+        /// <summary>按 alpha 写一次全部插值目标（世界位姿，缩放为 localScale）；返回剩下的目标数</summary>
+        [Preserve]
+        public static int Interpolate(float alpha)
+        {
+            var d = itData;
+            for (var s = 0; s < itCount;)
+            {
+                var t = itTransforms[s];
+                if (t == null)
+                {
+                    RemoveTargetAt(s);
+                    continue;
+                }
+                var at = s * 20;
+                var settled = d[at] == d[at + 10] && d[at + 1] == d[at + 11] && d[at + 2] == d[at + 12]
+                    && d[at + 3] == d[at + 13] && d[at + 4] == d[at + 14] && d[at + 5] == d[at + 15] && d[at + 6] == d[at + 16];
+                Vector3 p;
+                Quaternion q;
+                if (settled)
+                {
+                    p = new Vector3(d[at], d[at + 1], d[at + 2]);
+                    q = new Quaternion(d[at + 3], d[at + 4], d[at + 5], d[at + 6]);
+                }
+                else
+                {
+                    p = new Vector3(
+                        d[at + 10] + (d[at] - d[at + 10]) * alpha,
+                        d[at + 11] + (d[at + 1] - d[at + 11]) * alpha,
+                        d[at + 12] + (d[at + 2] - d[at + 12]) * alpha);
+                    q = Slerp(d, at + 13, at + 3, alpha);
+                }
+                t.SetPositionAndRotation(p, q);
+                t.localScale = new Vector3(d[at + 7], d[at + 8], d[at + 9]);
+                if (settled) RemoveTargetAt(s);
+                else s++;
+            }
+            return itCount;
+        }
+
+        /// <summary>短弧球面插值，与 JS 的 slerpQuaternion 一致（cos ≥ 0.9995 时线性插值，最后归一化）</summary>
+        static Quaternion Slerp(float[] d, int a, int b, float t)
+        {
+            float ax = d[a], ay = d[a + 1], az = d[a + 2], aw = d[a + 3];
+            float bx = d[b], by = d[b + 1], bz = d[b + 2], bw = d[b + 3];
+            var cos = ax * bx + ay * by + az * bz + aw * bw;
+            if (cos < 0)
+            {
+                cos = -cos;
+                bx = -bx; by = -by; bz = -bz; bw = -bw;
+            }
+            float k0 = 1 - t, k1 = t;
+            if (cos < 0.9995f)
+            {
+                var angle = Mathf.Acos(cos);
+                var sin = Mathf.Sin(angle);
+                k0 = Mathf.Sin((1 - t) * angle) / sin;
+                k1 = Mathf.Sin(t * angle) / sin;
+            }
+            float x = k0 * ax + k1 * bx, y = k0 * ay + k1 * by, z = k0 * az + k1 * bz, w = k0 * aw + k1 * bw;
+            var len = Mathf.Sqrt(x * x + y * y + z * z + w * w);
+            if (len <= 0) len = 1;
+            return new Quaternion(x / len, y / len, z / len, w / len);
+        }
+
+        static int GrowTargets()
+        {
+            if (itCount == itIds.Length)
+            {
+                var size = itIds.Length * 2;
+                Array.Resize(ref itIds, size);
+                Array.Resize(ref itData, size * 20);
+                Array.Resize(ref itTransforms, size);
+                Array.Resize(ref itMark, size);
+            }
+            return itCount++;
+        }
+
+        /// <summary>末尾的目标挪到 slot（顺序无关）</summary>
+        static void RemoveTargetAt(int slot)
+        {
+            var last = --itCount;
+            itIndex.Remove(itIds[slot]);
+            itTransforms[last] = null;
+            if (slot == last) return;
+            var id = itIds[last];
+            itIds[slot] = id;
+            itIndex[id] = slot;
+            Array.Copy(itData, last * 20, itData, slot * 20, 20);
+            itTransforms[slot] = itTransforms[last];
+            itMark[slot] = itMark[last];
+        }
+
+        static void RemoveTarget(int id)
+        {
+            int slot;
+            if (itIndex.TryGetValue(id, out slot)) RemoveTargetAt(slot);
+        }
+
+        static void ClearTargets()
+        {
+            itIndex.Clear();
+            Array.Clear(itTransforms, 0, itTransforms.Length);
+            itCount = 0;
         }
 
         /// <summary>开关渲染（碰撞体、子节点、灯光不受影响）：只碰撞不渲染的命中体用它</summary>
@@ -1244,6 +1413,7 @@ namespace Pot
             foreach (var go in objects.Values) if (go != null) Object.Destroy(go);
             objects.Clear();
             ids.Clear();
+            ClearTargets();
             meshUsers.Clear();
             meshOfObject.Clear();
             colliderKinds.Clear();

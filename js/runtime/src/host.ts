@@ -19,6 +19,15 @@ export interface Engine {
    * flags：bit0 位置、bit1 旋转、bit2 缩放、bit3 位置与旋转按局部空间。返回实际写入的对象数
    */
   setTransforms(ids: ArrayBuffer, data: ArrayBuffer, count: number, flags: number): number
+  /**
+   * 宿主插值（006 第 4 节）：登记跟随实体的对象的插值目标。data 每个对象 20 个 Float32：
+   * 前 10 个为本步位姿（位置 xyz、四元数 xyzw、缩放 xyz，世界空间），后 10 个为上一步位姿（缩放不插值）。
+   * step 为 true 表示又走了固定步：本次没登记的旧目标收敛到本步位姿。返回表里的目标数。
+   * 旧宿主可不实现（WorldView 回退到每帧 setTransforms）；与 interpolate 须同时实现
+   */
+  setTransformTargets?(ids: ArrayBuffer, data: ArrayBuffer, count: number, step: boolean): number
+  /** 按 alpha 写一次全部插值目标，上一步等于本步的写完移出表；返回剩下的目标数 */
+  interpolate?(alpha: number): number
   /** 开关渲染（碰撞体不受影响） */
   visible(id: number, visible: boolean): void
   /** 给 spawn('skin:名字') 的对象绑定骨骼（Int32 对象 id，顺序对应骨骼下标）；成功返回空串 */

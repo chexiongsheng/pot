@@ -3,6 +3,7 @@
  * 不碰 DOM 与 WebGL，Node 测试可直接使用；gl.ts 每帧读它渲染。
  * 约定：相机 id 为 1，spawn 的 id 从 2 开始；颜色存 sRGB；旋转存四元数；缩放始终是局部缩放。
  */
+import { TransformTargets } from '../interp'
 import {
   M4, Q4, V3, composeTRS, eulerToQuaternion, invert, lookRotation, multiply, quatConjugate, quatMultiply, quatNormalize,
   quatToEuler, transformPoint,
@@ -190,6 +191,7 @@ export class WebScene {
       if (child) this.removeTree(child)
     }
     this.objects.delete(o.id)
+    this.targets.remove(o.id)
   }
 
   exists(id: number): boolean {
@@ -225,6 +227,7 @@ export class WebScene {
     this.render.reset()
     this.meshes.clear()
     this.textures.clear()
+    this.targets.clear()
     this.version++
   }
 
@@ -366,6 +369,21 @@ export class WebScene {
       done++
     }
     return done
+  }
+
+  /** 插值表（Engine.setTransformTargets / interpolate，006 第 4 节）；Unity 侧 PotScene.cs 按同一算法实现 */
+  readonly targets = new TransformTargets(
+    (ids, data, count) => { this.setTransforms(ids, data, count, 7) },
+    (id) => this.objects.has(id),
+  )
+
+  setTransformTargets(ids: ArrayBuffer | ArrayBufferView, data: ArrayBuffer | ArrayBufferView, count: number, step: boolean): number {
+    if (!ids || !data) return this.targets.set([], [], 0, step)
+    return this.targets.set(viewOf(ids, Int32Array), viewOf(data, Float32Array), count, step)
+  }
+
+  interpolate(alpha: number): number {
+    return this.targets.interpolate(alpha)
   }
 
   // ---- 灯光 ----

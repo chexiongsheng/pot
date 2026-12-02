@@ -82,6 +82,7 @@ var pot = (() => {
     Texture: () => Texture,
     TimerService: () => TimerService,
     TouchPad: () => TouchPad,
+    TransformTargets: () => TransformTargets,
     UIService: () => UIService,
     UI_COMMON_PROPS: () => UI_COMMON_PROPS,
     UI_MARGIN: () => UI_MARGIN,
@@ -4636,6 +4637,19 @@ var pot = (() => {
       if (!(flags & 7)) return 0;
       return this.host.engine.setTransforms(bytesOf(ids, Int32Array), bytesOf(data, Float32Array), count, flags);
     }
+    /** 宿主是否实现了插值表（006 第 4 节）；WorldView 据此选路径 */
+    get canInterpolate() {
+      const engine = this.host.engine;
+      return typeof engine.setTransformTargets === "function" && typeof engine.interpolate === "function";
+    }
+    /** 登记插值目标（每个对象 20 个数，见 Engine.setTransformTargets）；返回表里的目标数 */
+    setTransformTargets(ids, data, count, step) {
+      return this.host.engine.setTransformTargets(bytesOf(ids, Int32Array), bytesOf(data, Float32Array), count, step);
+    }
+    /** 宿主按 alpha 写一次全部插值目标；返回剩下的目标数 */
+    interpolate(alpha) {
+      return this.host.engine.interpolate(alpha);
+    }
     light(options = {}) {
       const entity2 = this.spawn({ shape: "empty", name: options.name ?? `${options.type ?? "directional"} light`, parent: options.parent, position: options.position, rotation: options.rotation });
       const [r, g, b] = parseColor(options.color ?? [1, 1, 1]);
@@ -5280,6 +5294,146 @@ var pot = (() => {
     /** 暂停/恢复全部声音 */
     pause(paused) {
       this._host.engine.audioPause(paused);
+    }
+  };
+
+  // runtime/src/interp.ts
+  var TransformTargets = class {
+    constructor(_apply, _exists) {
+      __publicField(this, "_apply", _apply);
+      __publicField(this, "_exists", _exists);
+      __publicField(this, "_ids", new Int32Array(64));
+      __publicField(this, "_data", new Float32Array(64 * 20));
+      __publicField(this, "_mark", new Uint32Array(64));
+      __publicField(this, "_index", /* @__PURE__ */ new Map());
+      __publicField(this, "_n", 0);
+      __publicField(this, "_stamp", 0);
+      __publicField(this, "_outIds", new Int32Array(64));
+      __publicField(this, "_out", new Float32Array(64 * 10));
+      __publicField(this, "_qa", [0, 0, 0, 1]);
+      __publicField(this, "_qb", [0, 0, 0, 1]);
+      __publicField(this, "_q", [0, 0, 0, 1]);
+    }
+    get size() {
+      return this._n;
+    }
+    set(ids, data, count, step) {
+      count = Math.max(0, Math.min(count, ids.length, Math.floor(data.length / 20)));
+      if (++this._stamp > 4294967280) {
+        this._stamp = 1;
+        this._mark.fill(0);
+      }
+      const stamp = this._stamp;
+      for (let i = 0; i < count; i++) {
+        const id = ids[i];
+        let slot = this._index.get(id);
+        if (slot === void 0) {
+          slot = this._grow();
+          this._ids[slot] = id;
+          this._index.set(id, slot);
+        }
+        const src = i * 20;
+        const dst = slot * 20;
+        for (let k = 0; k < 20; k++) this._data[dst + k] = data[src + k];
+        this._mark[slot] = stamp;
+      }
+      if (step) {
+        const d = this._data;
+        for (let s = 0; s < this._n; s++) {
+          if (this._mark[s] === stamp) continue;
+          const at = s * 20;
+          for (let k = 0; k < 10; k++) d[at + 10 + k] = d[at + k];
+        }
+      }
+      return this._n;
+    }
+    interpolate(alpha) {
+      const n2 = this._n;
+      if (!n2) return 0;
+      if (this._outIds.length < n2) {
+        let size = this._outIds.length;
+        while (size < n2) size *= 2;
+        this._outIds = new Int32Array(size);
+        this._out = new Float32Array(size * 10);
+      }
+      const d = this._data;
+      const out = this._out;
+      const outIds = this._outIds;
+      const qa = this._qa, qb = this._qb;
+      let k = 0;
+      for (let s = 0; s < this._n; ) {
+        const id = this._ids[s];
+        if (!this._exists(id)) {
+          this._removeAt(s);
+          continue;
+        }
+        const at = s * 20;
+        const o = k * 10;
+        const settled = d[at] === d[at + 10] && d[at + 1] === d[at + 11] && d[at + 2] === d[at + 12] && d[at + 3] === d[at + 13] && d[at + 4] === d[at + 14] && d[at + 5] === d[at + 15] && d[at + 6] === d[at + 16];
+        outIds[k] = id;
+        if (settled) {
+          for (let j = 0; j < 7; j++) out[o + j] = d[at + j];
+        } else {
+          out[o] = d[at + 10] + (d[at] - d[at + 10]) * alpha;
+          out[o + 1] = d[at + 11] + (d[at + 1] - d[at + 11]) * alpha;
+          out[o + 2] = d[at + 12] + (d[at + 2] - d[at + 12]) * alpha;
+          qa[0] = d[at + 13];
+          qa[1] = d[at + 14];
+          qa[2] = d[at + 15];
+          qa[3] = d[at + 16];
+          qb[0] = d[at + 3];
+          qb[1] = d[at + 4];
+          qb[2] = d[at + 5];
+          qb[3] = d[at + 6];
+          const q = slerpQuaternion(qa, qb, alpha, this._q);
+          out[o + 3] = q[0];
+          out[o + 4] = q[1];
+          out[o + 5] = q[2];
+          out[o + 6] = q[3];
+        }
+        out[o + 7] = d[at + 7];
+        out[o + 8] = d[at + 8];
+        out[o + 9] = d[at + 9];
+        k++;
+        if (settled) this._removeAt(s);
+        else s++;
+      }
+      if (k) this._apply(outIds, out, k);
+      return this._n;
+    }
+    remove(id) {
+      const slot = this._index.get(id);
+      if (slot !== void 0) this._removeAt(slot);
+    }
+    clear() {
+      this._index.clear();
+      this._n = 0;
+    }
+    _grow() {
+      if (this._n === this._ids.length) {
+        const size = this._ids.length * 2;
+        const ids = new Int32Array(size);
+        ids.set(this._ids);
+        const data = new Float32Array(size * 20);
+        data.set(this._data);
+        const mark = new Uint32Array(size);
+        mark.set(this._mark);
+        this._ids = ids;
+        this._data = data;
+        this._mark = mark;
+      }
+      return this._n++;
+    }
+    /** 末尾的目标挪到 slot（顺序无关） */
+    _removeAt(slot) {
+      const last = --this._n;
+      this._index.delete(this._ids[slot]);
+      if (slot === last) return;
+      const id = this._ids[last];
+      this._ids[slot] = id;
+      this._index.set(id, slot);
+      this._data.copyWithin(slot * 20, last * 20, last * 20 + 20);
+      this._mark[slot] = this._mark[last];
     }
   };
 
@@ -9982,6 +10136,13 @@ void main() {
       __publicField(this, "_qa", [0, 0, 0, 1]);
       __publicField(this, "_qb", [0, 0, 0, 1]);
       __publicField(this, "_q", [0, 0, 0, 1]);
+      /** 宿主插值路径（null 表示还没判断宿主能力） */
+      __publicField(this, "_hostInterp", null);
+      __publicField(this, "_targets", new Float32Array(64 * 20));
+      /** 上一帧看到的 world.stepSerial */
+      __publicField(this, "_serial", -1);
+      /** 宿主插值表里的目标数（上次调用的返回值） */
+      __publicField(this, "_active", 0);
       __publicField(this, "_background");
       __publicField(this, "_sunKey");
       __publicField(this, "_sun", null);
@@ -10011,7 +10172,7 @@ void main() {
     /** 当前登记的场景对象数（测试与开发工具用） */
     get objectCount() {
       let n2 = 0;
-      for (const v of this._entities.values()) for (const b of v.blocks.values()) n2 += b.objs.length;
+      for (const v of this._entities.values()) n2 += v.n;
       return n2;
     }
     /** 每个游戏帧调用一次 */
@@ -10027,7 +10188,7 @@ void main() {
         const e = data.entities[key];
         seen.add(e.id);
         let v = this._entities.get(e.id);
-        if (!v) this._entities.set(e.id, v = { e, blocks: /* @__PURE__ */ new Map() });
+        if (!v) this._entities.set(e.id, v = { e, blocks: /* @__PURE__ */ new Map(), n: 0, dirty: true, sent: null });
         this._enter(v, e, ordered);
       }
       for (const [id, v] of this._entities) {
@@ -10052,7 +10213,7 @@ void main() {
      */
     warm(e) {
       let v = this._entities.get(e.id);
-      if (!v) this._entities.set(e.id, v = { e, blocks: /* @__PURE__ */ new Map() });
+      if (!v) this._entities.set(e.id, v = { e, blocks: /* @__PURE__ */ new Map(), n: 0, dirty: true, sent: null });
       const before = v.blocks.size;
       this._enter(v, e, this._world.registry.ordered());
       return v.blocks.size - before;
@@ -10080,10 +10241,12 @@ void main() {
       const ctx = this._root;
       v.e = e;
       const rev = w.revision(e.id);
+      let changed = false;
       for (const [name, rec] of v.blocks) {
         if (e.b[name] && registry.block(name) === rec.def && rec.rev === rev) continue;
         this._exit(rec, e);
         v.blocks.delete(name);
+        changed = true;
       }
       for (const def of ordered) {
         const me = e.b[def.name];
@@ -10095,6 +10258,7 @@ void main() {
         }
         const created = { def, me, objs: [], scales: [], rev };
         v.blocks.set(def.name, created);
+        changed = true;
         if (def.view.enter) {
           this._guard(`积木 ${def.name}.view.enter`, () => {
             const out = def.view.enter(me, e, ctx, w);
@@ -10108,6 +10272,12 @@ void main() {
             }
           });
         }
+      }
+      if (changed) {
+        let n2 = 0;
+        for (const b of v.blocks.values()) n2 += b.objs.length;
+        v.n = n2;
+        v.dirty = true;
       }
     }
     /** 注销实体的全部部件 */
@@ -10133,8 +10303,112 @@ void main() {
       rec.scales = [];
     }
     _sync() {
+      if (this._hostInterp === null) this._hostInterp = this._root.scene.canInterpolate;
+      if (this._hostInterp) this._syncHost();
+      else this._syncAll();
+    }
+    /**
+     * 宿主插值路径：只登记位姿变了的实体（按实体比较，登记时带上它的全部对象）。
+     * 宿主侧每个目标存 (上一步, 本步)：跨了步的帧里没登记的目标收敛成 (本步, 本步)，
+     * 所以期望的宿主状态是：本帧跨步时为 (sent 本步, sent 本步)，否则为 (sent 上一步, sent 本步)。
+     * 当前 (上一步, 本步) 与期望相同就不提交。表空时整帧没有桥调用。
+     */
+    _syncHost() {
+      const w = this._world;
+      const serial = w.stepSerial;
+      const step = serial !== this._serial;
+      this._serial = serial;
+      let total = 0;
+      for (const v of this._entities.values()) total += v.n;
+      if (this._ids.length < total) {
+        let size = this._ids.length;
+        while (size < total) size *= 2;
+        this._ids = new Int32Array(size);
+        this._buf = new Float32Array(size * 10);
+      }
+      if (this._targets.length < total * 20) this._targets = new Float32Array(this._ids.length * 20);
+      const ids = this._ids;
+      const out = this._targets;
+      const qa = this._qa;
+      const qb = this._qb;
+      let k = 0;
+      for (const v of this._entities.values()) {
+        if (!v.n) {
+          v.sent = null;
+          v.dirty = false;
+          continue;
+        }
+        const e = v.e;
+        const prev = w.prev.get(e.id);
+        const c = e.pos;
+        const cr = e.rot;
+        const cs = e.scale;
+        const p = prev?.pos ?? c;
+        const pr = prev?.rot ?? cr;
+        let s = v.sent;
+        if (s && !v.dirty) {
+          const o = step ? 0 : 9;
+          if (s[0] === c[0] && s[1] === c[1] && s[2] === c[2] && s[3] === cr[0] && s[4] === cr[1] && s[5] === cr[2] && s[6] === cs[0] && s[7] === cs[1] && s[8] === cs[2] && s[o] === p[0] && s[o + 1] === p[1] && s[o + 2] === p[2] && s[o + 3] === pr[0] && s[o + 4] === pr[1] && s[o + 5] === pr[2]) {
+            if (step) s.copyWithin(9, 0, 6);
+            continue;
+          }
+        }
+        if (!s) s = v.sent = new Float64Array(15);
+        s[0] = c[0];
+        s[1] = c[1];
+        s[2] = c[2];
+        s[3] = cr[0];
+        s[4] = cr[1];
+        s[5] = cr[2];
+        s[6] = cs[0];
+        s[7] = cs[1];
+        s[8] = cs[2];
+        s[9] = p[0];
+        s[10] = p[1];
+        s[11] = p[2];
+        s[12] = pr[0];
+        s[13] = pr[1];
+        s[14] = pr[2];
+        v.dirty = false;
+        eulerToQuaternion(cr[0], cr[1], cr[2], qb);
+        eulerToQuaternion(pr[0], pr[1], pr[2], qa);
+        for (const b of v.blocks.values()) {
+          for (let i = 0; i < b.objs.length; i++) {
+            const sc = b.scales[i];
+            const at = k * 20;
+            ids[k] = b.objs[i].id;
+            out[at] = c[0];
+            out[at + 1] = c[1];
+            out[at + 2] = c[2];
+            out[at + 3] = qb[0];
+            out[at + 4] = qb[1];
+            out[at + 5] = qb[2];
+            out[at + 6] = qb[3];
+            out[at + 7] = cs[0] * sc[0];
+            out[at + 8] = cs[1] * sc[1];
+            out[at + 9] = cs[2] * sc[2];
+            out[at + 10] = p[0];
+            out[at + 11] = p[1];
+            out[at + 12] = p[2];
+            out[at + 13] = qa[0];
+            out[at + 14] = qa[1];
+            out[at + 15] = qa[2];
+            out[at + 16] = qa[3];
+            out[at + 17] = out[at + 7];
+            out[at + 18] = out[at + 8];
+            out[at + 19] = out[at + 9];
+            k++;
+          }
+        }
+      }
+      const scene = this._root.scene;
+      if (k || step && this._active) this._active = scene.setTransformTargets(ids.subarray(0, k), out.subarray(0, k * 20), k, step);
+      if (this._active) this._active = scene.interpolate(this._root.clock.fixedAlpha);
+    }
+    /** 回退路径：宿主没有插值表时，每帧把全部对象的插值结果交给 scene.setTransforms */
+    _syncAll() {
       let count = 0;
-      for (const v of this._entities.values()) for (const b of v.blocks.values()) count += b.objs.length;
+      for (const v of this._entities.values()) count += v.n;
       if (!count) return;
       if (this._ids.length < count) {
         let size = this._ids.length;
@@ -11106,6 +11380,8 @@ TS：${r.layout.text}
       __publicField(this, "_pendingSet", /* @__PURE__ */ new Set());
       /** 上一步的变换（插值用）：id → { pos, rot } */
       __publicField(this, "prev", /* @__PURE__ */ new Map());
+      /** 每走一次固定步（含暂停状态的步）加一：prev 换过一次。表现层据此判断本帧是否跨了步（006 第 4 节） */
+      __publicField(this, "stepSerial", 0);
       __publicField(this, "_axes", {});
       __publicField(this, "_down", {});
       __publicField(this, "_prevDown", {});
@@ -12145,6 +12421,7 @@ ${f.base}` : "";
         }
         if (this._overlay()) {
           this.prev.clear();
+          this.stepSerial++;
           this._queue.unshift(...this._cmdEvents);
           this._cmdEvents = [];
           this._drain(data);
@@ -12152,6 +12429,7 @@ ${f.base}` : "";
           return;
         }
         this.prev.clear();
+        this.stepSerial++;
         for (const key in data.entities) {
           const e = data.entities[key];
           this.prev.set(e.id, { pos: [...e.pos], rot: [...e.rot] });
@@ -12539,6 +12817,8 @@ ${f.base}` : "";
         exists: (id) => S.Exists(id),
         setVec: (id, prop2, x, y2, z) => S.SetVec(id, prop2, x, y2, z),
         setTransforms: (ids, data, count, flags) => S.SetTransforms(ids, data, count, flags),
+        setTransformTargets: (ids, data, count, step) => S.SetTransformTargets(ids, data, count, step),
+        interpolate: (alpha) => S.Interpolate(alpha),
         visible: (id, visible2) => S.SetVisible(id, visible2),
         skin: (id, bones) => S.Skin(id, bones) ?? "",
         getVec: (id, prop2) => {

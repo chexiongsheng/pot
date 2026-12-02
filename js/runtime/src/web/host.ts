@@ -96,6 +96,8 @@ export function createWebHost(options: WebHostOptions): WebHost {
     exists: (id) => scene.exists(id),
     setVec: (id, prop, x, y, z) => scene.setVec(id, prop, x, y, z),
     setTransforms: (ids, data, count, flags) => scene.setTransforms(ids, data, count, flags),
+    setTransformTargets: (ids, data, count, step) => scene.setTransformTargets(ids, data, count, step),
+    interpolate: (alpha) => scene.interpolate(alpha),
     visible: (id, v) => scene.visible(id, v),
     getVec: (id, prop) => scene.getVec(id, prop),
     setColor: (id, r, g, b, a) => scene.setColor(id, r, g, b, a),

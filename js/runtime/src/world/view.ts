@@ -3,8 +3,9 @@
  *
  * - stage：与上次应用的值比较，变了才调用 scene。平行光由这里持有。
  * - 积木的 view.enter / update / exit：按实体和积木记录 enter 返回的场景对象；积木定义被替换（热重载）时重做 exit 与 enter。
- * - 变换：enter 返回的对象跟随实体，位置按 clock.fixedAlpha 插值、旋转球面插值、缩放乘以对象创建时的缩放，
- *   一帧只调用一次 scene.setTransforms。
+ * - 变换：enter 返回的对象跟随实体，位置按 clock.fixedAlpha 插值、旋转球面插值、缩放乘以对象创建时的缩放。
+ *   宿主实现了插值表（Engine.setTransformTargets / interpolate，006 第 4 节）时，只在实体位姿变了时登记目标，
+ *   插值由宿主每帧做，静止的对象不再提交；否则一帧调用一次 scene.setTransforms。
  *
  * 场景对象一律用 WorldService 构造时的 ctx 创建，不挂在调用单元上，单元重载时不会被误回收。
  * 生命周期归内核，但 scene.objects 里的 unit 改记为实体所属挂载的单元（w.spawn 的为 (world)），
@@ -31,6 +32,15 @@ interface BlockView {
 interface EntityView {
   e: EntityData
   blocks: Map<string, BlockView>
+  /** 各积木对象数之和（积木进出时重算） */
+  n: number
+  /** 对象有增减，下一帧要重新登记插值目标 */
+  dirty: boolean
+  /**
+   * 宿主插值路径上次登记的值（15 个数）：本步位置 3、欧拉角 3、实体缩放 3，上一步位置 3、欧拉角 3。
+   * 只做数值比较，判断要不要再提交
+   */
+  sent: Float64Array | null
 }
 
 interface Sun {
@@ -56,6 +66,13 @@ export class WorldView {
   private _qa: Quat = [0, 0, 0, 1]
   private _qb: Quat = [0, 0, 0, 1]
   private _q: Quat = [0, 0, 0, 1]
+  /** 宿主插值路径（null 表示还没判断宿主能力） */
+  private _hostInterp: boolean | null = null
+  private _targets = new Float32Array(64 * 20)
+  /** 上一帧看到的 world.stepSerial */
+  private _serial = -1
+  /** 宿主插值表里的目标数（上次调用的返回值） */
+  private _active = 0
   private _background: string | undefined
   private _sunKey: string | undefined
   private _sun: Entity | null = null
@@ -90,7 +107,7 @@ export class WorldView {
   /** 当前登记的场景对象数（测试与开发工具用） */
   get objectCount() {
     let n = 0
-    for (const v of this._entities.values()) for (const b of v.blocks.values()) n += b.objs.length
+    for (const v of this._entities.values()) n += v.n
     return n
   }
 
@@ -108,7 +125,7 @@ export class WorldView {
       const e = data.entities[key]
       seen.add(e.id)
       let v = this._entities.get(e.id)
-      if (!v) this._entities.set(e.id, (v = { e, blocks: new Map() }))
+      if (!v) this._entities.set(e.id, (v = { e, blocks: new Map(), n: 0, dirty: true, sent: null }))
       this._enter(v, e, ordered)
     }
     for (const [id, v] of this._entities) {
@@ -136,7 +153,7 @@ export class WorldView {
    */
   warm(e: EntityData): number {
     let v = this._entities.get(e.id)
-    if (!v) this._entities.set(e.id, (v = { e, blocks: new Map() }))
+    if (!v) this._entities.set(e.id, (v = { e, blocks: new Map(), n: 0, dirty: true, sent: null }))
     const before = v.blocks.size
     this._enter(v, e, this._world.registry.ordered())
     return v.blocks.size - before
@@ -167,10 +184,12 @@ export class WorldView {
     const ctx = this._root
     v.e = e
     const rev = w.revision(e.id)
+    let changed = false
     for (const [name, rec] of v.blocks) {
       if (e.b[name] && registry.block(name) === rec.def && rec.rev === rev) continue
       this._exit(rec, e)
       v.blocks.delete(name)
+      changed = true
     }
     for (const def of ordered) {
       const me = e.b[def.name]
@@ -182,6 +201,7 @@ export class WorldView {
       }
       const created: BlockView = { def, me, objs: [], scales: [], rev }
       v.blocks.set(def.name, created)
+      changed = true
       if (def.view.enter) {
         this._guard(`积木 ${def.name}.view.enter`, () => {
           const out = def.view!.enter!(me, e, ctx, w)
@@ -195,6 +215,12 @@ export class WorldView {
           }
         })
       }
+    }
+    if (changed) {
+      let n = 0
+      for (const b of v.blocks.values()) n += b.objs.length
+      v.n = n
+      v.dirty = true
     }
   }
 
@@ -225,8 +251,111 @@ export class WorldView {
   }
 
   private _sync() {
+    if (this._hostInterp === null) this._hostInterp = this._root.scene.canInterpolate
+    if (this._hostInterp) this._syncHost()
+    else this._syncAll()
+  }
+
+  /**
+   * 宿主插值路径：只登记位姿变了的实体（按实体比较，登记时带上它的全部对象）。
+   * 宿主侧每个目标存 (上一步, 本步)：跨了步的帧里没登记的目标收敛成 (本步, 本步)，
+   * 所以期望的宿主状态是：本帧跨步时为 (sent 本步, sent 本步)，否则为 (sent 上一步, sent 本步)。
+   * 当前 (上一步, 本步) 与期望相同就不提交。表空时整帧没有桥调用。
+   */
+  private _syncHost() {
+    const w = this._world
+    const serial = w.stepSerial
+    const step = serial !== this._serial
+    this._serial = serial
+    let total = 0
+    for (const v of this._entities.values()) total += v.n
+    if (this._ids.length < total) {
+      let size = this._ids.length
+      while (size < total) size *= 2
+      this._ids = new Int32Array(size)
+      this._buf = new Float32Array(size * 10)
+    }
+    if (this._targets.length < total * 20) this._targets = new Float32Array(this._ids.length * 20)
+    const ids = this._ids
+    const out = this._targets
+    const qa = this._qa
+    const qb = this._qb
+    let k = 0
+    for (const v of this._entities.values()) {
+      if (!v.n) {
+        v.sent = null
+        v.dirty = false
+        continue
+      }
+      const e = v.e
+      const prev = w.prev.get(e.id)
+      const c = e.pos
+      const cr = e.rot
+      const cs = e.scale
+      const p = prev?.pos ?? c
+      const pr = prev?.rot ?? cr
+      let s = v.sent
+      if (s && !v.dirty) {
+        const o = step ? 0 : 9
+        if (
+          s[0] === c[0] && s[1] === c[1] && s[2] === c[2] &&
+          s[3] === cr[0] && s[4] === cr[1] && s[5] === cr[2] &&
+          s[6] === cs[0] && s[7] === cs[1] && s[8] === cs[2] &&
+          s[o] === p[0] && s[o + 1] === p[1] && s[o + 2] === p[2] &&
+          s[o + 3] === pr[0] && s[o + 4] === pr[1] && s[o + 5] === pr[2]
+        ) {
+          if (step) s.copyWithin(9, 0, 6)
+          continue
+        }
+      }
+      if (!s) s = v.sent = new Float64Array(15)
+      s[0] = c[0]; s[1] = c[1]; s[2] = c[2]
+      s[3] = cr[0]; s[4] = cr[1]; s[5] = cr[2]
+      s[6] = cs[0]; s[7] = cs[1]; s[8] = cs[2]
+      s[9] = p[0]; s[10] = p[1]; s[11] = p[2]
+      s[12] = pr[0]; s[13] = pr[1]; s[14] = pr[2]
+      v.dirty = false
+      eulerToQuaternion(cr[0], cr[1], cr[2], qb)
+      eulerToQuaternion(pr[0], pr[1], pr[2], qa)
+      for (const b of v.blocks.values()) {
+        for (let i = 0; i < b.objs.length; i++) {
+          const sc = b.scales[i]
+          const at = k * 20
+          ids[k] = b.objs[i].id
+          out[at] = c[0]
+          out[at + 1] = c[1]
+          out[at + 2] = c[2]
+          out[at + 3] = qb[0]
+          out[at + 4] = qb[1]
+          out[at + 5] = qb[2]
+          out[at + 6] = qb[3]
+          out[at + 7] = cs[0] * sc[0]
+          out[at + 8] = cs[1] * sc[1]
+          out[at + 9] = cs[2] * sc[2]
+          out[at + 10] = p[0]
+          out[at + 11] = p[1]
+          out[at + 12] = p[2]
+          out[at + 13] = qa[0]
+          out[at + 14] = qa[1]
+          out[at + 15] = qa[2]
+          out[at + 16] = qa[3]
+          out[at + 17] = out[at + 7]
+          out[at + 18] = out[at + 8]
+          out[at + 19] = out[at + 9]
+          k++
+        }
+      }
+    }
+    const scene = this._root.scene
+    // 只传用到的部分：宿主（Puerts）收 ArrayBuffer 时会复制整块
+    if (k || (step && this._active)) this._active = scene.setTransformTargets(ids.subarray(0, k), out.subarray(0, k * 20), k, step)
+    if (this._active) this._active = scene.interpolate(this._root.clock.fixedAlpha)
+  }
+
+  /** 回退路径：宿主没有插值表时，每帧把全部对象的插值结果交给 scene.setTransforms */
+  private _syncAll() {
     let count = 0
-    for (const v of this._entities.values()) for (const b of v.blocks.values()) count += b.objs.length
+    for (const v of this._entities.values()) count += v.n
     if (!count) return
     if (this._ids.length < count) {
       let size = this._ids.length
