@@ -80,6 +80,14 @@ export default defineGame({
 
 整个模拟按固定步长推进（默认每秒 60 步）。每一步里，各个实体的积木依次执行 `step`，然后检测触发、处理事件，最后再处理状态切换。具体顺序在第 6 章。
 
+后面的章节会反复用到几个词，先在这里说清楚。
+
+模拟和表现层。模拟是上面说的按固定步长推进的那部分：实体的位置、积木的数据、`w.vars`、流程状态都属于模拟，同样的输入一定得到同样的结果，所以能存档、录像回放。表现层是每个渲染帧都跑的那部分：把实体画出来、放声音、插值让画面平滑。屏幕刷新率和模拟步长不一定对得上，一帧里可能走了零步、一步或几步模拟。表现层可以读模拟的数据，但不该直接改（改了不进录像，回放就对不上），要影响模拟就发事件（5.4）。积木的 `step` 和规则属于模拟，积木的 `view` 和界面 `ui` 属于表现层。
+
+挂载。一个场景函数求值出来的那棵树，在世界里叫一个挂载。游戏级 `scene` 是一个挂载，每个带 `scene` 的状态各是一个挂载。实体和规则都记在自己所属的挂载下，挂载被删掉时，它下面的实体和规则一起没了。挂载的名字（挂载 id）是：游戏级的就是插件文件名，比如 `game.tsx` 的是 `game`；状态的是"文件名/状态路径"，比如 `game/level1.play`。
+
+"标签"的两个意思。本文说"标签"时，大多指 JSX 里的 `<entity>`、`<Coin>`、`<button>` 这些元素；而实体身上的 `tags={['player']}` 是另一回事，是给实体打的分类名，用来过滤和查询（5.3、9）。为了区分，后者一律写作 `tags`。
+
 ---
 
 ## 2. defineGame 的字段
@@ -98,7 +106,7 @@ export default defineGame({
 
 `vars` 有一个细节：热重载时已经存在的键会保留旧值，只有新加的键才用初始值。所以改了 `vars` 的初始值不会影响正在玩的这一局，想看到新的初始值需要重开。
 
-`load` 的第二个参数 `step(text, progress?, until?)` 用来报告加载进度。saltline 只在 `load` 里做了两件同步的小事：
+`load` 在登记完积木和变量之后、挂载场景之前执行。`ctx` 是低层的插件上下文（第 13 章），能拿到 `ctx.world`、登记资源。热重载时 `load` 会再执行一遍，所以里面的代码要能重复执行。第二个参数 `step(text, progress?, until?)` 用来报告加载进度：`text` 显示在加载画面上，`progress` 是 0 到 1 的进度，指的是本单元自己的进度；`until` 表示接下来 `ctx.use` 加载的子单元占用 `progress` 到 `until` 这一段。`step` 返回 Promise，启动时 `await` 它，框架会按需让出一帧，加载画面才刷得出来，所以不要自己等帧。只是同步做点小事的话不用管它。saltline 只在 `load` 里做了两件同步的小事：
 
 ```tsx
 load: (ctx) => {
@@ -272,7 +280,7 @@ paused: { pause: true, on: { resume: 'play', quit: 'title' } },
 
 但在 saltline 里不能这么写。暂停时下面是 `play.playing`，目标 `play` 和它不相等，就会变成重新进入 `play`，整局重开。这也是 saltline 的 `slRestart: 'play'` 能用来"重新开始任务"的原因。
 
-叠加状态之下也可以再切别的叠加状态，比如从一个叠加切到另一个叠加，这种情况只改当前状态，不会重建。
+在叠加状态里也可以直接切到另一个叠加状态，这时只换掉当前的叠加，下面的状态和场景都不动，不会重建。
 
 levels-tsx 每关有两个叠加：`clear`（过关结算）和 `paused`。lobby-tsx 的 `match.over` 是记分板，顶层的 `paused` 是暂停。叠加放在哪一层，决定了它的名字能从哪里解析到。lobby-tsx 把 `paused` 放在顶层，`match.live` 的 `pause: 'paused'` 向外一路找到它。
 
@@ -344,7 +352,7 @@ if (f.path[0] === 'play' && f.params.mode === 'retry') {
 
 先看新旧两条链的公共部分。从 `play.intro` 切到 `play.playing`，公共部分是 `play`，只有 `intro` 退出、`playing` 进入。从 `play.playing` 切到 `title`，没有公共部分，相当于全部重来。
 
-有一个特殊情况：从 `play` 切到 `play` 自己（saltline 的 `slRetry: 'play'`、levels-tsx 的 `retry: 'level1'`）也算从头进入，`play` 先退出再进入，场景全部重建。规则是：保留的层数取"公共前缀长度"和"目标在新链里的位置"中较小的那个。目标是 `play` 本身，它在新链里的位置是 0，所以保留 0 层。
+有一个特殊情况：从 `play` 切到 `play` 自己（saltline 的 `slRetry: 'play'`、levels-tsx 的 `retry: 'level1'`）也算从头进入，`play` 先退出再进入，场景全部重建。规则是：切换的目标状态本身，以及它下面的各层，一定会重新进入，哪怕目标就在当前链上。只有目标上面的公共部分能保留。所以 goto 自己就等于把自己整个重来一遍；从 `play.playing` 切到 `play` 也一样，`play` 和 `playing` 都会重进。
 
 全部重来（保留 0 层）时：
 
@@ -521,7 +529,7 @@ hello-tsx 和 quiz-tsx 的界面直接按 `w.flow.state` 分支，场景函数�
 | `rot` | 欧拉角，单位是度 |
 | `scale` | 缩放，可以写一个数，也可以写 `[x, y, z]` |
 | `name` | 名字，主要方便调试和检查器里查看 |
-| `tags` | 标签数组，和预制件的标签合并 |
+| `tags` | 分类名数组，比如 `['player']`，和预制件自带的 `tags` 合并去重 |
 | `keep` | 流程切换时保留，见 3.9 |
 
 其余属性一律当作积木名。值的写法有三种：写 `true` 表示挂上这块积木、用默认值；写一个对象表示挂上并覆盖其中几个字段；写 `false` 或 `null` 表示去掉（通常用来去掉预制件自带的积木）。
@@ -583,7 +591,7 @@ scene: ({ data }) => <>
 
 场景函数每次求值都会产生一棵新树，框架要知道新树里的哪个节点对应世界里的哪个实体，靠的是 key 路径。
 
-路径由每一层的段拼成。写了 `key` 的节点，段是 `标签名:key`；没写的，段是 `标签名#序号`，序号按同一层里同名标签出现的次数算。函数组件会多出一层前缀，带 key 的片段也会。所以 `<Coin key={3}>` 的路径是 `coin:3`，saltline 的玩家是 `Player#0/entity:player`（函数组件 `Player` 下的 `<entity key="player">`）。
+路径由每一层的段拼成，段之间用 `/` 隔开。写了 `key` 的节点，段是 `名字:key`；没写的，段是 `名字#序号`，序号按同一层里同名节点出现的次数从 0 算。这里的"名字"分几种：`<entity>` 和 `<rule>` 就是 `entity`、`rule`；预制件用预制件名，`<Coin>` 是 `coin`；函数组件用函数名，`<Player>` 是 `Player`。函数组件和带 key 的片段 `<Fragment key="x">` 还会给里面的节点多加一层前缀，片段的前缀是 `#x`，没 key 的片段不加。所以 `<Coin key={3}>` 的路径是 `coin:3`，saltline 的玩家是 `Player#0/entity:player`（函数组件 `Player` 下的 `<entity key="player">`）。
 
 两次求值之间路径相同，属性也没变，实体就原样保留；属性变了就更新；路径消失就删除。
 
@@ -632,7 +640,15 @@ levels-tsx 和 lobby-tsx 都利用了这一点：游戏级场景里放一个 `<s
 
 `s.data.load(path)` 读 `data/` 下的 JSON，泛型写法 `data.load<LevelData>('level.json')` 可以带类型。改了数据文件保存后会热重载。
 
-挂载场景时，框架还会读 `data/overrides.json`。这是覆盖层，按挂载（游戏级场景、各状态的场景）和 key 路径记录对实体属性的修改，在检查器里调参数后会写到这里。
+挂载场景时，框架还会读 `data/overrides.json`。这是覆盖层：场景代码求值完之后，再按它给个别实体打补丁，不用改代码就能微调位置、颜色这类数值。格式是"挂载 id → key 路径 → 补丁"，挂载 id 见第 1 章，key 路径见 4.3：
+
+```json
+{ "game": { "coin:3": { "at": [2, 0.5, 1], "shape": { "color": "#ff0000" } } } }
+```
+
+这表示游戏级场景里 `coin:3` 这枚金币挪到 `[2, 0.5, 1]`，颜色改成红色。补丁里 `at`、`rot`、`scale`、`name`、`tags` 是整体替换；积木按字段合并，只改写到的字段；积木名后面写 `true` 表示加上这块积木（字段取默认值），写 `false` 或 `null` 表示去掉。路径对不上任何实体时会告警，通常是改了 key 之后忘了改覆盖层。
+
+覆盖层一般不手写，而是用命令 `pot world set <key 路径> <补丁> [--mount game] [--save]` 改正在运行的世界。不带 `--save` 只改内存，刷新就没了；带 `--save` 才写进 `data/overrides.json`。
 
 ---
 
@@ -657,7 +673,7 @@ levels-tsx 和 lobby-tsx 都利用了这一点：游戏级场景里放一个 `<s
 | --- | --- | --- |
 | `on` | 是 | 事件名。`touch`、`death`、`every` 三个是框架发的（5.2），其余是自定义事件，名字要是合法的标识符 |
 | `do` | 是 | 处理函数，第一个参数总是 `w`，后面的参数随事件不同，见下表 |
-| `a` | 否 | 过滤器，写标签名字符串或预制件（5.3）。只对 `touch` 和 `death` 有用 |
+| `a` | 否 | 过滤器，写 `tags` 里的名字、预制件名，或者预制件本身（5.3）。只对 `touch` 和 `death` 有用 |
 | `b` | 否 | 过滤器，写法同 `a`。只对 `touch` 有用 |
 | `seconds` | `every` 必填 | 间隔秒数，必须是正数。只对 `every` 有用 |
 | `key` | 否 | 只影响 key 路径（4.3）。规则不对应实体，`map` 出来的规则不写 key 也不会告警，一般用不着 |
@@ -679,7 +695,7 @@ levels-tsx 和 lobby-tsx 都利用了这一点：游戏级场景里放一个 `<s
 
 `touch`：两个实体开始重叠时发出一次。两个实体都要挂 `trigger` 积木，形状取 `trigger` 的 `radius`（球）或 `box`（盒，半尺寸），会乘上实体的缩放。实体有 `body` 积木时改用 `body` 的形状。一直重叠着不会重复发，要分开之后再碰上才会再发。规则参数是 `(w, a, b)`。
 
-`death`：一个实体被 `w.destroy` 之后，真正删除时发出。参数是 `(w, e)`，可以用 `a` 过滤是谁死了。`lifetime` 积木到时间删除实体，也会走到这里。
+`death`：一个实体被 `w.destroy` 之后，真正删除时发出。参数是 `(w, e)`，可以用 `a` 过滤是谁死了。`lifetime` 这类积木到时间删除实体，内部调的也是 `w.destroy`，同样会发。其他方式消失的实体不发 `death`：场景重新求值后不再出现的、切状态时被清理的、所在挂载被删掉的，都是直接移除。
 
 `every`：定时触发，要写 `seconds`。框架把秒数换算成步数 `round(seconds / dt)`（至少 1 步），按全局步数取余来判断，所以第一次触发的时机不一定正好是挂上之后的整 `seconds` 秒。参数是 `(w)`。
 
@@ -696,7 +712,7 @@ levels-tsx 和 lobby-tsx 都利用了这一点：游戏级场景里放一个 `<s
 - 它的 `tags` 里有这个名字；
 - 它是这个预制件生成的，或者它的预制件通过 `is` 继承链继承了这个预制件。
 
-hello-tsx 里 `a={Player} b={Coin}` 的意思是"玩家碰到金币时才执行"，场景里其他实体相互碰到不会进这条规则。写成 `a="player" b="coin"` 效果基本一样，因为两个预制件分别带了同名的标签。
+hello-tsx 里 `a={Player} b={Coin}` 的意思是"玩家碰到金币时才执行"，场景里其他实体相互碰到不会进这条规则。写成 `a="player" b="coin"` 效果基本一样，因为这两个字符串既是预制件名，也分别在两个预制件的 `tags` 里。
 
 `touch` 事件里两个实体的顺序是不确定的。框架会自动调换，保证传给 `do` 的第一个实体匹配 `a`、第二个匹配 `b`，所以 `(w, p, c)` 里的 `p` 一定是玩家，`c` 一定是金币。
 
@@ -718,7 +734,9 @@ hello-tsx 里 `a={Player} b={Coin}` 的意思是"玩家碰到金币时才执行"
 
 所以同一个事件既可以被规则处理，又可以触发切换。levels-tsx 的 `goal` 就是这样：`touch` 规则累计成绩后 `w.emit('goal')`，`play` 的 `on` 把 `goal` 映射到 `clear`。
 
-`w.on(event, filter?, fn)` 是规则的代码版，返回一个取消函数。`touch` 和 `death` 可以带过滤器。
+`w.on(event, filter?, fn)` 是规则的代码版，返回一个取消函数。`touch` 和 `death` 可以带一个过滤器，写法同 `a`；`touch` 的处理函数收到 `(w, 匹配过滤器的实体, 另一个实体)`。
+
+`w.on` 和 `<rule>` 的区别在于跟着谁走。`<rule>` 跟着场景挂载，挂载删掉规则就没了；`w.on` 跟着注册它的代码单元（插件文件），这个单元热重载或卸载时处理器自动移除，也可以随时调用返回的取消函数。每调用一次 `w.on` 就多一个处理器，所以要在插件加载时（`load` 或低层插件的 `apply`）注册一次，不要放在 `step` 或规则里反复调。示例游戏都没有直接用 `w.on`，套件声明的 `on` 就是框架替你用 `w.on` 注册的。
 
 saltline 用一个带类型的小函数包装 `w.emit`，载荷写错时编译就会报错：
 
@@ -770,7 +788,7 @@ hello-tsx 换了一种做法：写一块 `pauseKey` 积木挂在玩家身上，�
 | touch 的来源 | [world.ts `_detect`](../js/runtime/src/world/world.ts#L1490) | 每步收集带 `trigger` 的实体，找出新开始重叠的配对，生成 `touch` 事件 |
 | every 的执行 | [world.ts:1445-1449](../js/runtime/src/world/world.ts#L1445-L1449) | 在一步的第 5 阶段直接调用，不经过事件队列 |
 | 分发 | [world.ts `_dispatch`](../js/runtime/src/world/world.ts#L1294-L1326) | touch 按 `a`/`b` 过滤并调换参数顺序，death 按 `a` 过滤，自定义事件先跑规则、再跑 `w.on`、最后交给流程 |
-| 过滤器匹配 | [world.ts `matches`](../js/runtime/src/world/world.ts#L1124) | 看标签和预制件的 `is` 继承链，5.3 节说的规则就在这里 |
+| 过滤器匹配 | [world.ts `matches`](../js/runtime/src/world/world.ts#L1124) | 看 `tags` 和预制件的 `is` 继承链，5.3 节说的规则就在这里 |
 | death 与轮数上限 | [world.ts `_drain`](../js/runtime/src/world/world.ts#L1463) | 处理事件队列和延迟销毁，删除实体时补发 `death`，超过 8 轮就丢弃 |
 
 所以 every 和 touch 走的路不一样：every 规则在固定的阶段被逐条调用，不进事件队列，`w.on('every')` 也收不到；touch 和 death 进队列，和自定义事件一起由 `_dispatch` 分发。
@@ -822,12 +840,12 @@ const tank = defineBlock({
 
 | 字段 | 说明 |
 | --- | --- |
-| `name` | 积木名，也就是在标签上写的属性名 |
+| `name` | 积木名，也就是在标签上写的属性名。必须是小写字母开头的驼峰，比如 `moveTank`；预制件名也是这个规则。和系统积木同名时，游戏登记的会覆盖系统的 |
 | `about` | 一句话说明，检查器和报错里会显示 |
 | `props` | 可配置的字段和默认值，实例上能覆盖的就是这些 |
 | `state` | 运行时状态的初始值，不能在标签上配置，由积木自己维护 |
-| `order` | 执行顺序，默认 0，越小越先 |
-| `init(me, e, w)` | 实体创建时调用一次 |
+| `order` | 执行顺序，默认 0，越小越先。`init` 和 `step` 都按它排 |
+| `init(me, e, w)` | 实体创建时立即调用一次，`w.spawn` 返回时已经执行完了 |
 | `step(me, e, w)` | 每步调用 |
 | `view` | 表现层钩子，见 7.3 |
 | `native` | 原生实现（性能敏感的积木用，示例没用到） |
@@ -879,9 +897,9 @@ export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }
 
 | 钩子 | 时机 |
 | --- | --- |
-| `enter(me, e, ctx, w)` | 实体出现在画面上时，返回这个实体的表现对象（模型、灯光等） |
-| `update(me, e, objs, ctx, w)` | 每个渲染帧 |
-| `exit(me, e, objs, ctx, w)` | 实体消失时，清理 |
+| `enter(me, e, ctx, w)` | 实体出现在画面上时，返回这个实体的表现对象（模型、灯光等），可以是一个，也可以是一组，不需要就不返回 |
+| `update(me, e, objs, ctx, w)` | 每个渲染帧。`objs` 是 `enter` 返回的东西，统一成数组 |
+| `exit(me, e, objs, ctx, w)` | 实体消失时，清理。`objs` 同上，框架会把它们从场景里移走 |
 | `cost` | 启动时预热的权重，用于加载进度条 |
 
 `ctx` 是低层的上下文（第 13 章），可以用 `ctx.scene`、`ctx.audio`、`ctx.clock` 等。saltline 的配乐积木 `slAudio` 只有 `view`，没有 `step`：
@@ -952,13 +970,15 @@ declare module '@pot/core' {
 
 | 积木 | 字段（默认值） | 作用 |
 | --- | --- | --- |
-| `shape` | `kind`（cube、sphere、plane、cylinder 等）、`color`、`scale` | 画一个基本形状 |
+| `shape` | `kind`（cube，可选 cube、sphere、plane、cylinder、capsule、quad，或 `mesh:模型名`）、`color`（`'#ffffff'`）、`scale`（1，可写数字或 `[x, y, z]`） | 画一个基本形状 |
 | `spin` | `speed`（90，度每秒） | 绕 y 轴转 |
 | `trigger` | `radius`（0.5）、`box`（null，半尺寸 `[x, y, z]`） | 参与 `touch` 检测 |
 | `lifetime` | `seconds`（2） | 到时间自动销毁 |
-| `projectile` | `speed`（10）、`dir` | 沿方向飞行 |
-| `light` | `color`、`intensity`、`range` | 点光源 |
-| `body` | `shape`（box、sphere、capsule）、`size`、`radius`、`height`、`center`、`layer`、`solid` | 碰撞体，供 `w.move`、`w.raycast` 使用 |
+| `projectile` | `speed`（10）、`dir`（`[0, 0, 1]`，内部会归一化） | 沿方向飞行 |
+| `light` | `color`（`'#ffffff'`）、`intensity`（1）、`range`（10） | 点光源 |
+| `body` | `shape`（box，可选 box、sphere、capsule）、`size`（`[1, 1, 1]`，全长）、`radius`（0.5）、`height`（2，胶囊总高）、`center`（`[0, 0, 0]`，相对实体的偏移）、`layer`（`'default'`）、`solid`（true） | 碰撞体，供 `w.move`、`w.raycast`、`w.overlap` 使用 |
+
+`body` 的形状是轴对齐的，不随实体旋转，但会乘上实体的 `scale`。`solid: false` 的碰撞体不会挡住 `w.move`，但射线、重叠检测和 `touch` 仍然算它，适合做感应区。
 
 `shape` 里的 `scale` 只缩放画出来的形状，实体的 `scale` 还会影响 `trigger` 的大小。lobby-tsx 的旗杆用的是 `shape: { kind: 'cylinder', scale: [0.3, 1.5, 0.3] }`。
 
@@ -977,7 +997,7 @@ const Player = definePrefab('player', { tags: ['player'], shape: { kind: 'cube',
 预制件有三种用法：
 
 - 当标签：`<Player at={...} />`；
-- 当过滤器：`<rule a={Player}>`。`w.query`、`w.count` 只收字符串，写标签名或预制件名；
+- 当过滤器：`<rule a={Player}>`。`w.query`、`w.count` 只收字符串，写 `tags` 里的名字或预制件名；
 - 运行中生成：`w.spawn(Player, { at })` 或 `w.spawn('player', { at })`。
 
 在场景里直接用过的预制件会自动登记，`w.spawn` 传预制件句柄时也会自动补登记。只用字符串名 `w.spawn`、又从没在场景里出现过的预制件，要么写进 `defineGame` 的 `prefabs`，要么来自套件。saltline 生成敌人用的就是 mech 套件的预制件名：
@@ -1004,7 +1024,7 @@ return w.spawn(type, { at: [...pos], mechFoe: { pursuit, ...mechFoe }, ...rest }
 | `w.overlayActive` | 是否处于叠加状态 |
 | `w.registry` | 积木和预制件的登记表，也是表现层缓存的键 |
 | `w.prev` | 上一步每个实体的 `{ pos, rot }`，插值用 |
-| `w.view` | 部件登记，表现层用 |
+| `w.view` | 表现层的部件登记（`bindPart`、`partOf`），让射线命中的模型部件能找回所属实体，套件用，一般游戏用不到 |
 
 | 方法 | 说明 |
 | --- | --- |
@@ -1013,15 +1033,17 @@ return w.spawn(type, { at: [...pos], mechFoe: { pursuit, ...mechFoe }, ...rest }
 | `w.spawn(prefab, props?)` | 生成实体，返回实体数据 |
 | `w.destroy(e 或 id)` | 标记销毁，本步末尾生效 |
 | `w.get(id)` | 按 id 取实体 |
-| `w.query(filter?)`、`w.count(filter?)` | 按标签或预制件查找、计数 |
+| `w.query(filter?)`、`w.count(filter?)` | 按 `tags` 或预制件名查找、计数 |
 | `w.matches(e, filter)` | 判断实体是否匹配过滤器 |
-| `w.move(e, mover, options?)` | 按 `body` 做带碰撞的移动 |
-| `w.raycast(from, dir, max?, { layers, ignore, solid })` | 射线检测 |
-| `w.overlap(shape, at, options?)` | 区域检测 |
+| `w.move(e, mover, options?)` | 按 `body` 做带碰撞的移动，见下文 |
+| `w.raycast(from, dir, max?, { layers, ignore, solid })` | 射线检测，打中返回 `{ point, normal, dist, entity }`，没打中返回 `null` |
+| `w.overlap(shape, at, options?)` | 区域检测，`shape` 是 `{ kind: 'sphere', radius }` 或 `{ kind: 'box', size }`，返回重叠的实体 |
 | `w.on(event, filter?, fn)` | 注册事件处理，返回取消函数 |
 | `w.emit(name, payload?)` | 发事件，本步处理 |
 | `w.emitUI(name, payload?)` | 从界面或表现层发事件，下一步处理 |
 | `w.goto(name, params?)` | 切换流程状态，见 3.6 |
+
+`w.move` 是给角色用的移动：`mover` 是 `{ vel: [x, y, z], grounded }`，函数按 `vel` 和步长移动 `e.pos`，撞墙、落地时会顺带改 `vel` 和 `grounded`，所以 `mover` 要跨步保存，一般放在积木的 `state` 里。`options` 可以写 `radius`、`height`（角色的碰撞大小）、`stepUp`（能直接迈上去的台阶高度）、`dt`、`layers`（只和哪些层的 `body` 碰撞）、`ground: { y, maxX? }`（一块无限大的水平地面，写了 `maxX` 就只在 `x <= maxX` 处存在）。返回 `{ grounded, landed, hitWall, hitCeiling }`，`landed` 表示这一步刚落地。
 
 实体数据 `EntityData` 的字段：`id`、`prefab`、`name`、`tags`、`pos`、`rot`、`scale`、`b`（各积木的数据，`e.b.health.hp` 这样取），以及框架内部使用的 `mount`、`path`、`spawn`、`scope`。`pos`、`rot` 可以直接改，levels-tsx 踩到地砖时就是 `p.pos = [0, 0.5, -5]` 把玩家送回起点。
 
@@ -1047,6 +1069,8 @@ actions: { jump: ['space'], fire: ['mouse0'] }
 ```
 
 动作的值可以写一个键名，也可以写一个数组表示多个键都行，比如 levels-tsx 第三关的 `left: ['a', 'left']`。在代码里用 `w.cmd().down('left')` 判断是否按住，用 `pressed` 判断是否刚按下；轴用 `w.cmd().axis('move')`，返回 `{ x, y }`。
+
+键名沿用 Unity KeyCode 的名字，不区分大小写，习惯写小写：字母就是 `'a'`；数字是 `'alpha1'`，直接写 `'1'` 也行；常用的有 `'space'`、`'escape'`、`'return'`（回车，写 `'enter'` 也行）、`'tab'`、`'leftshift'`；方向键是 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`。鼠标键是 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）。注意方向键不能简写成 `'left'`，上面 levels-tsx 例子里的 `'left'` 并不对应方向键。
 
 映射按层合并：默认值、套件、游戏、链上各状态，最后是叠加状态。后面的覆盖前面的同名项。
 
@@ -1260,6 +1284,8 @@ fps 套件在 `@pot/kit/fps/hud` 里提供了现成的 `drawCrosshair`、`drawCo
 按钮有两种响应方式：`emit` 加 `payload` 发事件给模拟，`onPress` 直接执行一个函数（通常是改 `ui.local`，或者自己调 `ui.emit`）。`onHover` 在鼠标移上去时调用，saltline 用它放一声轻响。
 
 `ui.local` 存放界面自己的状态：输入框里的文字、当前打开的面板之类。它保存在状态服务里，热重载时保留，但不进录像，也不影响模拟。焦点和滚动位置也存在这里，键以 `$` 开头。
+
+`ui.local` 和 `w.vars` 怎么选：只影响界面怎么显示、回放时不需要复现的，放 `ui.local`；会影响玩法的（分数、选的地图、设置里的灵敏度），放 `w.vars`，而且要通过发事件在模拟里改，不要在界面代码里直接赋值。
 
 quiz-tsx 的输入框是一个典型的受控组件，值放在 `ui.local.name`：
 
