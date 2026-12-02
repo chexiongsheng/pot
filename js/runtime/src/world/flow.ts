@@ -11,7 +11,7 @@ import type { GameUI, GameWorld, SceneArgs } from './game'
 export interface FlowStateDef<V = Record<string, any>> {
   /** 事件名 → 目标状态（从本状态出发解析） */
   on?: Record<string, string>
-  /** 叠加状态：进出都不重建场景，模拟暂停 */
+  /** 暂停状态：进出都不重建场景，模拟暂停 */
   pause?: boolean
   /** 进入后调用（场景已重建） */
   enter?: (w: GameWorld<V & Record<string, any>>) => void
@@ -27,7 +27,7 @@ export interface FlowStateDef<V = Record<string, any>> {
   vars?: Record<string, any>
   /** 子状态 */
   states?: Record<string, FlowStateDef<V>>
-  /** 初始子状态，缺省为第一个非叠加子状态 */
+  /** 初始子状态，缺省为第一个非暂停子状态 */
   start?: string
 }
 
@@ -38,11 +38,11 @@ export interface FlowDef<V = Record<string, any>> {
 
 /** 存在 World 数据里的流程状态 */
 export interface FlowData {
-  /** 当前状态（可能是叠加状态）的路径 */
+  /** 当前状态（可能是暂停状态）的路径 */
   state: string
   /** 当前状态自己的参数 */
   params: Record<string, any>
-  /** 最近一个非叠加状态（总是叶子），scene 按它求值 */
+  /** 最近一个非暂停状态（总是叶子），scene 按它求值 */
   base: string
   /** base 自己的参数 */
   baseParams: Record<string, any>
@@ -99,7 +99,7 @@ export function indexFlow(def: FlowDef<any>): FlowIndex {
   return { states, top, start: def.start }
 }
 
-/** 保留目标：叠加状态回到底下的状态（base），属于恢复（23.4） */
+/** 保留目标：暂停状态回到底下的状态（base），属于恢复（23.4） */
 export const BACK = '^'
 
 /** 解析状态名：from 为出发状态路径（null 为顶层）；找不到返回 null */
@@ -152,26 +152,26 @@ export function checkFlow<V>(flow: unknown): FlowDef<V> {
     if (s.controls !== undefined && (!s.controls || typeof s.controls !== 'object')) fail(`的状态 ${p} 的 controls 必须是对象`)
     if (s.pause) {
       for (const key of ['states', 'scene', 'vars'] as const) {
-        if (s[key] !== undefined) fail(`的叠加状态 ${p} 不能有 ${key}`)
+        if (s[key] !== undefined) fail(`的暂停状态 ${p} 不能有 ${key}`)
       }
     }
     if (s.states !== undefined) {
       checkStates(s.states, `的状态 ${p} `)
       if (s.start !== undefined && (typeof s.start !== 'string' || !(s.start in s.states))) fail(`的状态 ${p} 的 start ${JSON.stringify(s.start)} 不是它的子状态`)
-      if (!node.start) fail(`的状态 ${p} 至少要有一个非叠加子状态`)
-      if (index.states.get(node.start!)!.def.pause) fail(`的状态 ${p} 的 start 不能是叠加状态（pause）`)
+      if (!node.start) fail(`的状态 ${p} 至少要有一个非暂停子状态`)
+      if (index.states.get(node.start!)!.def.pause) fail(`的状态 ${p} 的 start 不能是暂停状态（pause）`)
     } else if (s.start !== undefined) fail(`的状态 ${p} 没有 states，不能写 start`)
     for (const [event, target] of Object.entries(s.on ?? {})) {
       if (!NAME.test(event)) fail(`的状态 ${p} 的事件名 ${JSON.stringify(event)} 必须是标识符`)
       if (target === BACK) {
-        if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有叠加状态（pause）才能回到底下的状态`)
+        if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有暂停状态（pause）才能回到底下的状态`)
         continue
       }
       if (typeof target !== 'string' || !resolveState(index, p, target)) fail(`的状态 ${p} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`)
     }
   }
   if (typeof def.start !== 'string' || !index.top.includes(def.start)) fail(`的 start ${JSON.stringify(def.start)} 不是已定义的状态`)
-  if (def.states[def.start].pause) fail(`的 start 不能是叠加状态（pause）`)
+  if (def.states[def.start].pause) fail(`的 start 不能是暂停状态（pause）`)
   return def
 }
 

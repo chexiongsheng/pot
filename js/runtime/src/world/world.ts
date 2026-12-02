@@ -128,7 +128,7 @@ export interface StepCommand {
   events: { name: string; payload?: any }[]
 }
 
-/** 接管第 1 步的指令采样：每个固定步调用一次（叠加状态下也调用），tick 为当前 World 的步数；返回 null 时照常从 ctx.input 采样 */
+/** 接管第 1 步的指令采样：每个固定步调用一次（暂停状态下也调用），tick 为当前 World 的步数；返回 null 时照常从 ctx.input 采样 */
 export type CommandSource = (tick: number) => StepCommand | null
 
 export interface Controls {
@@ -180,7 +180,7 @@ interface FlowOwner {
 interface GotoRequest {
   name: string
   params: Record<string, any> | undefined
-  /** 不论叠加与恢复，一律按“进入”处理 */
+  /** 不论进入暂停状态还是恢复，一律按“进入”处理 */
   force?: boolean
 }
 
@@ -215,9 +215,9 @@ export interface World {
   /** tick * dt */
   readonly time: number
   readonly vars: VarsOf
-  /** 当前流程状态；没有 flow 时 state 为 play。path 为当前链（从顶层到 base，叠加状态激活时末尾加上它） */
+  /** 当前流程状态；没有 flow 时 state 为 play。path 为当前链（从顶层到 base，暂停状态激活时末尾加上它） */
   readonly flow: { state: string; params: Record<string, any>; base: string; path: string[] }
-  /** 当前处于叠加状态（如暂停） */
+  /** 当前处于暂停状态（如暂停） */
   readonly overlayActive: boolean
   /** 积木与预制体登记表；也是表现层缓存的键（各处拿到的 w 是不同的代理，只有它是同一个对象） */
   readonly registry: Registry
@@ -494,7 +494,7 @@ export class WorldService extends Service implements World {
 
   // ---------------------------------------------------------------- 流程（16.2、23）
 
-  /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（叠加状态时为它自己的） */
+  /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的） */
   get flow(): { state: string; params: Record<string, any>; base: string; path: string[] } {
     const f = raw(this).data.flow ?? initialFlow()
     const chain = chainOf(f.base)
@@ -515,7 +515,7 @@ export class WorldService extends Service implements World {
     }
   }
 
-  /** flow 里定义的全部状态路径（含子状态与叠加状态；没有 flow 时为空）；pot check 用它逐个求值 */
+  /** flow 里定义的全部状态路径（含子状态与暂停状态；没有 flow 时为空）；pot check 用它逐个求值 */
   get flowStates(): string[] {
     return this._flowOwner ? [...this._flowOwner.index.states.keys()] : []
   }
@@ -553,12 +553,12 @@ export class WorldService extends Service implements World {
     }
   }
 
-  /** 请求切换流程状态（名字从当前状态出发解析，23.4；叠加状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+  /** 请求切换流程状态（名字从当前状态出发解析，23.4；暂停状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
   goto(name: string, params?: Record<string, any>) {
     const owner = this._flowOwner
     if (!owner) throw new Error('w.goto：游戏没有定义 flow')
     if (name === BACK) {
-      if (!this._overlay()) throw new Error("w.goto('^')：只有叠加状态激活时才能回到底下的状态")
+      if (!this._overlay()) throw new Error("w.goto('^')：只有暂停状态激活时才能回到底下的状态")
       if (params !== undefined) throw new Error("w.goto('^') 是恢复，不能带参数")
       this._goto = { name: this.data.flow!.base, params: undefined }
       return
@@ -581,14 +581,14 @@ export class WorldService extends Service implements World {
     }, 'world.onFlowEnter')
   }
 
-  /** 当前是否处于叠加状态（模拟暂停） */
+  /** 当前是否处于暂停状态（模拟暂停） */
   private _overlay() {
     const owner = this._flowOwner
     const f = this.data.flow
     return !!owner && !!f && !!owner.index.states.get(f.state)?.def.pause
   }
 
-  /** 自定义事件触发的流程切换：非叠加状态从叶子往上找声明了它的状态，叠加状态只看自己（23.4） */
+  /** 自定义事件触发的流程切换：非暂停状态从叶子往上找声明了它的状态，暂停状态只看自己（23.4） */
   private _flowEvent(name: string, payload: any) {
     const owner = this._flowOwner
     const f = this.data.flow
@@ -878,7 +878,7 @@ export class WorldService extends Service implements World {
     return this._source
   }
 
-  /** 是否处于叠加状态（模拟不走） */
+  /** 是否处于暂停状态（模拟不走） */
   get overlayActive(): boolean {
     return !!raw(this)._overlay()
   }
@@ -1223,7 +1223,7 @@ export class WorldService extends Service implements World {
     }
   }
 
-  /** 开始录制：从下一个固定步起记下每一步的指令（叠加状态下的步也记） */
+  /** 开始录制：从下一个固定步起记下每一步的指令（暂停状态下的步也记） */
   startRecording() {
     this._recording = { start: this.data.tick, steps: [] }
   }
@@ -1410,7 +1410,7 @@ export class WorldService extends Service implements World {
           events: this._cmdEvents.map((e) => (e.args[0] === undefined ? { name: e.name } : { name: e.name, payload: clone(e.args[0]) })),
         })
       }
-      // 叠加状态：只处理事件与延迟销毁，tick 不走；插值的上一步等于当前
+      // 暂停状态：只处理事件与延迟销毁，tick 不走；插值的上一步等于当前
       if (this._overlay()) {
         this.prev.clear()
         this._queue.unshift(...this._cmdEvents)

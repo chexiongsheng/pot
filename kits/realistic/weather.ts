@@ -39,7 +39,7 @@ const WEATHER_STATE = { active: true, next: -1, t: 99, power: 0, strikes: 0, del
 
 export type WeatherProps = typeof WEATHER_PROPS
 
-/** 暂停（叠加状态）时雨声的比例：saltline 原来 0.35 压到 0.08 */
+/** 暂停状态时雨声的比例：saltline 原来 0.35 压到 0.08 */
 const PAUSED_RAIN = 0.23
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
@@ -197,7 +197,7 @@ export const weather = defineBlock({
         h.painted = paint
         applyScene(ctx, me, h.drops, h.painted)
       }
-      // 雨声：暂停（叠加状态）时压低
+      // 雨声：暂停状态时压低
       if (h.rain) {
         const v = rainVolume(me, w)
         if (v !== h.volume) {

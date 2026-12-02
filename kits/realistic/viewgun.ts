@@ -385,7 +385,7 @@ function update(ctx: Context, w: World, r: Rig, R: Res, e: EntityData, dt: numbe
     r.visible = visible
     r.gun.active(visible)
   }
-  // 叠加状态（暂停）：只设可见，其余冻结
+  // 暂停状态：只设可见，其余冻结
   if (w.overlayActive) return
   updateWetness(r, env(w).shelter(ctx.scene.camera.position), dt)
 

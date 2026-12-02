@@ -54,7 +54,7 @@ test('expandScript 与 compressRecording：轴保持、动作按下抬起、emit
   assert.throws(() => next(1), /按步号递增/)
 })
 
-test('录制：World 记下每一步的指令（含界面事件与叠加状态下的步）；pot record 经 devtools 返回脚本', async () => {
+test('录制：World 记下每一步的指令（含界面事件与暂停状态下的步）；pot record 经 devtools 返回脚本', async () => {
   const ctx = await startGame(new Map([
     ['manifest.json', JSON.stringify({ id: 'rec', plugins: ['game'] })],
     ['src/plugins/game.tsx', GAME],

@@ -1,7 +1,7 @@
 /**
  * pot block verify（004 第 18.8 节）：同一段输入分别用 TS 与原生实现跑，逐步比较。
  *
- * 1. 叠加状态下模拟不走，拒绝。
+ * 1. 暂停状态下模拟不走，拒绝。
  * 2. 记下 World 数据、指令来源与 w.native。
  * 3. 两遍：先 off 后 auto。每遍把 World 数据换成快照的副本，设指令来源（脚本的输入，at 相对于当前步；没有脚本时零输入），
  *    连续执行 steps 步，逐步记下 World 哈希与这个积木的字段、实体变换，并累计这个积木 step 阶段的耗时。
@@ -95,7 +95,7 @@ interface Pass {
 export function verifyNative(w: WorldService, state: { set(key: string, value: any): void }, block: string, options: VerifyOptions = {}): VerifyResult {
   const reason = w.nativeBlocks.reason(block)
   if (reason) throw new Error(reason)
-  if (w.overlayActive) throw new Error('当前处于叠加状态（模拟不走），先恢复再 verify')
+  if (w.overlayActive) throw new Error('当前处于暂停状态（模拟不走），先恢复再 verify')
   const steps = options.steps ?? options.script?.steps ?? 600
   if (!Number.isInteger(steps) || steps <= 0) throw new Error(`steps 必须是正整数，收到 ${JSON.stringify(steps)}`)
   const tolerance = options.tolerance ?? 1e-9

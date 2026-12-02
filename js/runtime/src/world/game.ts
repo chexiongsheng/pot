@@ -54,7 +54,7 @@ export interface GameDef<V extends Record<string, any> = Record<string, any>> {
   kits?: Kit[]
   /** 键位到指令的映射，不写用默认映射 */
   controls?: Controls
-  /** 流程：状态、事件到状态的映射、叠加状态（16.2）；状态可带 scene、ui、controls、vars 与子状态（23） */
+  /** 流程：状态、事件到状态的映射、暂停状态（16.2）；状态可带 scene、ui、controls、vars 与子状态（23） */
   flow?: FlowDef<V>
   /** 游戏自写的、只在运行时才按名字用到的积木 */
   blocks?: BlockDef<any, any>[]
@@ -216,7 +216,7 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
             }
             lastError = ''
           } else {
-            // 23.8：游戏级、链上各状态、叠加状态依次画，各层包在以路径为 key 的片段里，某层出错只跳过它
+            // 23.8：游戏级、链上各状态、暂停状态依次画，各层包在以路径为 key 的片段里，某层出错只跳过它
             const layers: PotChild[] = []
             const errors: string[] = []
             const layer = (key: string, fn: () => PotChild) => {

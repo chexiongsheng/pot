@@ -47,7 +47,7 @@ async function runScript(dir, script, load = loadGame) {
     if (failures.length) return { failures }
     const w = runtime.root.world
     const next = pot.expandScript(script)
-    // 步号按固定步计（叠加状态下 tick 不走，但仍算一步），与录制一致
+    // 步号按固定步计（暂停状态下 tick 不走，但仍算一步），与录制一致
     let steps = 0
     w.setCommandSource(() => next(steps++))
     const fixed = runtime.root.clock.fixedStep

@@ -1,6 +1,6 @@
 /**
  * saltline 敌人回归（004 第 17.7 节）：敌人迁移后的行为与旧版只是近似一致，这里在真实关卡上锁定当前行为（第 5 步起积木在 mech 套件）：
- * 同样的输入两次结果逐步相同；鸥在视野内会交战、开火、打掉玩家血量；暂停（flow 叠加状态）时冻结；玩家死后不再开火；
+ * 同样的输入两次结果逐步相同；鸥在视野内会交战、开火、打掉玩家血量；暂停（flow 暂停状态）时冻结；玩家死后不再开火；
  * mechClear 清空敌人、弹道与爆炸。
  */
 const test = require('node:test')
@@ -10,7 +10,7 @@ const { startGame, readGameFiles } = require('./helpers')
 
 const GAME_DIR = path.resolve(__dirname, '../../games/saltline')
 
-/** 测试入口：flow 为 play（子状态 playing、dead）与叠加的 paused；引入 fps、mech 套件，用 harbor 的港口碰撞（HarborColliders）与 src/parts 的玩家组装，导出几个探针 */
+/** 测试入口：flow 为 play（子状态 playing、dead）与暂停状态 paused；引入 fps、mech 套件，用 harbor 的港口碰撞（HarborColliders）与 src/parts 的玩家组装，导出几个探针 */
 function files() {
   const f = readGameFiles(GAME_DIR)
   f.set('manifest.json', JSON.stringify({ id: 'saltline.enemies', plugins: ['probe'] }))

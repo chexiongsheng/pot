@@ -131,7 +131,7 @@ test('嵌套流程：重开本关（goto 父状态）全部重新进入；换关
   assert.deepEqual(w(runtime).flow.params, { seed: 3 }, '保留的祖先沿用原来的参数')
 })
 
-test('嵌套流程：事件从叶子往上冒泡；叠加状态只看自己的 on；名字按作用域解析到本关', async () => {
+test('嵌套流程：事件从叶子往上冒泡；暂停状态只看自己的 on；名字按作用域解析到本关', async () => {
   const { runtime } = await start()
   w(runtime).goto('level1.play')
   step(runtime)
@@ -142,7 +142,7 @@ test('嵌套流程：事件从叶子往上冒泡；叠加状态只看自己的 o
   assert.ok(w(runtime).overlayActive)
   w(runtime).emit('retry')
   step(runtime)
-  assert.equal(w(runtime).flow.state, 'level1.clear', '叠加状态不冒泡到父状态')
+  assert.equal(w(runtime).flow.state, 'level1.clear', '暂停状态不冒泡到父状态')
   w(runtime).emit('next')
   step(runtime)
   assert.equal(w(runtime).flow.state, 'level2.intro')
@@ -199,7 +199,7 @@ test('嵌套流程：动作映射为空数组时屏蔽，对应的触屏按钮�
   assert.deepEqual(Object.keys(w(runtime).controls.touch.buttons), ['dash'], 'play 里恢复')
 })
 
-test('嵌套流程：ui 按层叠加（游戏级、链上各状态、叠加状态）', async () => {
+test('嵌套流程：ui 按层叠加（游戏级、链上各状态、暂停状态）', async () => {
   const { runtime, engine } = await start()
   step(runtime)
   assert.deepEqual(texts(engine), ['总 0', '标题'])
@@ -236,13 +236,13 @@ test('嵌套流程：定义校验', async () => {
     const ctx = await startGame(files(source(extra)))
     assert.match(JSON.stringify(ctx.runtime.failures), re)
   }
-  await bad(`p: { pause: true, scene: () => null },`, /叠加状态/)
+  await bad(`p: { pause: true, scene: () => null },`, /暂停状态/)
   await bad(`q: { vars: { total: 1 } },`, /与游戏或套件的变量同名/)
   await bad(`r: { states: { a: { on: { x: 'zzz' } } } },`, /zzz/)
-  await bad(`s: { on: { back: '^' } },`, /只有叠加状态（pause）才能回到底下的状态/)
+  await bad(`s: { on: { back: '^' } },`, /只有暂停状态（pause）才能回到底下的状态/)
 })
 
-test("嵌套流程：顶层叠加状态用 '^' 回到任意 base（恢复，不重新进入）", async () => {
+test("嵌套流程：顶层暂停状态用 '^' 回到任意 base（恢复，不重新进入）", async () => {
   const menu = `menu: { pause: true, ui: () => <text>菜单</text>, on: { back: '^', quit: 'title' } },`
   const { runtime, engine } = await start(source(menu).replace("on: { goal: 'clear', pause: 'paused' }", "on: { goal: 'clear', pause: 'paused', menu: 'menu' }"))
   w(runtime).goto('level1.play')
@@ -259,7 +259,7 @@ test("嵌套流程：顶层叠加状态用 '^' 回到任意 base（恢复，不�
   assert.deepEqual(w(runtime).flow.params, {}, '载荷忽略')
   assert.deepEqual(w(runtime).vars.log, [], '恢复，不调 enter/exit')
   assert.equal(player(runtime).id, p, '不重建')
-  assert.throws(() => w(runtime).goto('^'), /只有叠加状态激活时才能回到底下的状态/)
+  assert.throws(() => w(runtime).goto('^'), /只有暂停状态激活时才能回到底下的状态/)
   w(runtime).goto('level2')
   step(runtime)
   w(runtime).goto('menu')

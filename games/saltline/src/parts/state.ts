@@ -1,6 +1,6 @@
 /**
  * saltline 的持久状态（w.vars）与事件（004 第 19.5 节第 6 步）。
- * 阶段：flow 的 title、play、paused（叠加）；intro、playing、dead、complete 是 play 的子状态（play.intro 等），phaseOf 合成。
+ * 阶段：flow 的 title、play、paused（暂停状态）；intro、playing、dead、complete 是 play 的子状态（play.intro 等），phaseOf 合成。
  * 这里的东西都进存档、热重载保留：玩到一半改代码，切断了几处中继、打掉了几只敌人都还在。
  */
 import type { EntityData, World } from '@pot/core'

@@ -31,7 +31,7 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
 
 export const viewFeedback = defineBlock({
   name: 'viewFeedback',
-  about: '第一人称反馈（写实样子，只有表现）：读同一实体的 feedbackFps 计数放脚步（蹲轻、冲刺响）、落地、受伤声；第一人称相机在用（cameraFps.active）时，把受伤红边（feedbackFps.hurt）、低血量（health 低于 lowFrom 起、到 lowTo 最重，平滑过渡，叠加状态如暂停时保持）、开镜（gunFps.ads）写进 atmosphere 的后处理链',
+  about: '第一人称反馈（写实样子，只有表现）：读同一实体的 feedbackFps 计数放脚步（蹲轻、冲刺响）、落地、受伤声；第一人称相机在用（cameraFps.active）时，把受伤红边（feedbackFps.hurt）、低血量（health 低于 lowFrom 起、到 lowTo 最重，平滑过渡，暂停状态（如暂停菜单）时保持）、开镜（gunFps.ads）写进 atmosphere 的后处理链',
   props: PROPS,
   view: {
     enter(_me, e, ctx, w) {

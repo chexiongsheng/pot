@@ -143,10 +143,10 @@ flow: {
 
 | 字段 | 说明 |
 | --- | --- |
-| `on` | 事件到目标状态的映射。目标写 `'^'` 表示回到叠加之前的状态（见 3.7） |
+| `on` | 事件到目标状态的映射。目标写 `'^'` 表示回到暂停之前的状态（见 3.7） |
 | `enter(w)` | 进入时调用 |
 | `exit(w)` | 离开时调用 |
-| `pause` | 设为 `true` 表示这是叠加状态（见 3.7） |
+| `pause` | 设为 `true` 表示这是暂停状态（见 3.7） |
 | `scene(s)` | 这个状态自己的场景，进入时挂上，离开时整个删掉 |
 | `ui(w, ui)` | 这个状态自己的界面，画在游戏级界面之上 |
 | `controls` | 这个状态下的按键调整，叠在游戏的按键之上 |
@@ -174,7 +174,7 @@ play: {
 
 所以父状态的 `on` 对所有子状态都有效，子状态写了同名事件就会盖过父状态。链上谁都没写这个事件，就什么也不做，事件照常交给规则处理，只是流程不动。
 
-叠加状态是个例外：处于叠加状态时，只看叠加状态自己的 `on`，不往下面的链上找。
+暂停状态是个例外：处于暂停状态时，只看暂停状态自己的 `on`，不往下面的链上找。
 
 ### 3.4 状态名怎么解析
 
@@ -206,7 +206,7 @@ room: {
 
 ### 3.5 子状态与 start
 
-带 `states` 的状态叫父状态。进入父状态时，会沿着 `start` 一路往下走，直到一个没有子状态的叶子。`start` 不写时，默认取第一个不是叠加状态的子状态。
+带 `states` 的状态叫父状态。进入父状态时，会沿着 `start` 一路往下走，直到一个没有子状态的叶子。`start` 不写时，默认取第一个不是暂停状态的子状态。
 
 saltline 的 `play` 写了 `start: 'intro'`，所以 `slStart: 'play'` 实际落到 `play.intro`。lobby-tsx 里 `lobby` 的 `start: 'maps'`，进入 `lobby` 就到 `lobby.maps`。
 
@@ -248,9 +248,9 @@ hello-tsx 的 `pauseKey` 积木也是直接 `w.goto('paused')`，并没有走 `p
 
 `w.goto` 不会立刻生效。在一步之内调用（积木的 `step`、规则、`enter`）时，要等这一步结束才切换；在步外调用时，在下一步开始时切换。同一步里调用多次，以最后一次为准。所以调用 `w.goto` 之后，这一步剩下的代码看到的仍是旧状态。
 
-### 3.7 叠加状态：pause: true
+### 3.7 暂停状态：pause: true
 
-写了 `pause: true` 的状态叫叠加状态。它盖在当前状态上面，下面的状态不退出，场景也不重建，只是整个模拟冻结：
+写了 `pause: true` 的状态叫暂停状态。它盖在当前状态上面，下面的状态不退出，场景也不重建，只是整个模拟冻结：
 
 - 积木的 `step` 不执行，`tick` 不增加；
 - 不做触发检测，所以没有 `touch`；
@@ -258,17 +258,19 @@ hello-tsx 的 `pauseKey` 积木也是直接 `w.goto('paused')`，并没有走 `p
 - 事件照常处理，包括界面发来的事件。规则也照常响应，saltline 在暂停菜单里调设置，发的 `slSet` 事件会被规则接住，立刻生效；
 - 延迟销毁照常处理。
 
-叠加状态有几条限制：不能有子状态，不能有 `scene` 和 `vars`，也不能被任何 `start` 选中。它能用的是 `ui`、`controls`、`on`。`enter`、`exit` 写了也不会被调用，因为进出叠加状态都不走 3.12 那套进入、离开的流程。
+"暂停"指的是模拟停住，不只是暂停菜单。过关结算（levels-tsx 的 `clear`）、对局记分板（lobby-tsx 的 `match.over`）也是暂停状态：世界停在那一刻，上面盖一层界面，等玩家选择下一步。字段名 `pause` 和 `w.overlayActive` 说的都是这件事。
 
-从叠加状态回去有两种写法。
+暂停状态有几条限制：不能有子状态，不能有 `scene` 和 `vars`，也不能被任何 `start` 选中。它能用的是 `ui`、`controls`、`on`。`enter`、`exit` 写了也不会被调用，因为进出暂停状态都不走 3.12 那套进入、离开的流程。
 
-一种是写 `'^'`，意思是"回到叠加之前的那个状态"：
+从暂停状态回去有两种写法。
+
+一种是写 `'^'`，意思是"回到暂停之前的那个状态"：
 
 ```tsx
 paused: { pause: true, on: { slResume: '^', slRestart: 'play', slTitle: 'title' } },
 ```
 
-saltline 的暂停可能发生在 `play.intro`、`play.playing` 等任何一个子状态上，写 `'^'` 就能回到原来那个。`w.goto('^')` 效果相同，只能在叠加状态中用，而且不能带参数。
+saltline 的暂停可能发生在 `play.intro`、`play.playing` 等任何一个子状态上，写 `'^'` 就能回到原来那个。`w.goto('^')` 效果相同，只能在暂停状态中用，而且不能带参数。
 
 另一种是直接写下面那个状态的名字。hello-tsx 写的是 `resume: 'play'`：
 
@@ -276,13 +278,13 @@ saltline 的暂停可能发生在 `play.intro`、`play.playing` 等任何一个�
 paused: { pause: true, on: { resume: 'play', quit: 'title' } },
 ```
 
-框架有一条规则：当前在叠加状态，目标正好是下面那个状态，而且没带参数，就当作恢复处理，不重建场景。hello-tsx 的 `play` 没有子状态，暂停时下面就是 `play`，所以 `resume: 'play'` 和 `'^'` 效果一样，金币和分数都还在。
+框架有一条规则：当前在暂停状态，目标正好是下面那个状态，而且没带参数，就当作恢复处理，不重建场景。hello-tsx 的 `play` 没有子状态，暂停时下面就是 `play`，所以 `resume: 'play'` 和 `'^'` 效果一样，金币和分数都还在。
 
 但在 saltline 里不能这么写。暂停时下面是 `play.playing`，目标 `play` 和它不相等，就会变成重新进入 `play`，整局重开。这也是 saltline 的 `slRestart: 'play'` 能用来"重新开始任务"的原因。
 
-在叠加状态里也可以直接切到另一个叠加状态，这时只换掉当前的叠加，下面的状态和场景都不动，不会重建。
+在暂停状态里也可以直接切到另一个暂停状态，这时只换掉当前的暂停状态，下面的状态和场景都不动，不会重建。
 
-levels-tsx 每关有两个叠加：`clear`（过关结算）和 `paused`。lobby-tsx 的 `match.over` 是记分板，顶层的 `paused` 是暂停。叠加放在哪一层，决定了它的名字能从哪里解析到。lobby-tsx 把 `paused` 放在顶层，`match.live` 的 `pause: 'paused'` 向外一路找到它。
+levels-tsx 每关有两个暂停状态：`clear`（过关结算）和 `paused`。lobby-tsx 的 `match.over` 是记分板，顶层的 `paused` 是暂停。暂停状态放在哪一层，决定了它的名字能从哪里解析到。lobby-tsx 把 `paused` 放在顶层，`match.live` 的 `pause: 'paused'` 向外一路找到它。
 
 ### 3.8 状态参数
 
@@ -327,7 +329,7 @@ match: {
 },
 ```
 
-`w.flow.params` 是链上各层参数合在一起的结果，内层的同名键会覆盖外层。叠加状态激活时，`w.flow.params` 是叠加状态自己的参数。lobby-tsx 的记分板 `over` 因此不能从参数里拿地图，只能从 `w.vars` 取：
+`w.flow.params` 是链上各层参数合在一起的结果，内层的同名键会覆盖外层。暂停状态激活时，`w.flow.params` 是暂停状态自己的参数。lobby-tsx 的记分板 `over` 因此不能从参数里拿地图，只能从 `w.vars` 取：
 
 ```tsx
 <button emit="rematch" payload={{ map: w.vars.map, bots: w.vars.bots }}>再来一局</button>
@@ -344,7 +346,7 @@ if (f.path[0] === 'play' && f.params.mode === 'retry') {
 }
 ```
 
-注意前面说过的恢复规则只在"没带参数"时成立。如果从叠加状态发出的事件带了一个对象载荷，即使目标就是下面那个状态，也会变成重新进入。
+注意前面说过的恢复规则只在"没带参数"时成立。如果从暂停状态发出的事件带了一个对象载荷，即使目标就是下面那个状态，也会变成重新进入。
 
 ### 3.9 切换时场景怎么变
 
@@ -404,13 +406,13 @@ function level(L: LevelSpec): FlowStateDef {
 }
 ```
 
-`FlowStateDef` 是状态定义的类型，从 `@pot/core` 导入。这几个字段的叠加方式如下。
+`FlowStateDef` 是状态定义的类型，从 `@pot/core` 导入。这几个字段的合并方式如下。
 
 场景按层挂载：游戏级 `scene` 在最下面，然后是链上各个状态的 `scene`，从外到内。levels-tsx 的游戏级场景只放了一个 `<stage>`，在标题和结束这些没有场景的状态里起作用，进了关卡由关卡的 `<stage>` 覆盖。lobby-tsx 也是同样的做法。
 
-界面也按层画：游戏级 `ui` 在最底下，链上各状态的 `ui` 从外到内依次往上叠，叠加状态的 `ui` 在最上面。某一层出错只跳过那一层，其他层照画。levels-tsx 在 `level1.paused` 里看到的是：游戏级的"累计用时"、`level1` 的关卡 HUD，最上面是 `paused` 的暂停菜单。
+界面也按层画：游戏级 `ui` 在最底下，链上各状态的 `ui` 从外到内依次往上叠，暂停状态的 `ui` 在最上面。某一层出错只跳过那一层，其他层照画。levels-tsx 在 `level1.paused` 里看到的是：游戏级的"累计用时"、`level1` 的关卡 HUD，最上面是 `paused` 的暂停菜单。
 
-按键也按层合并：套件、游戏、链上各状态，最后是叠加状态。levels-tsx 的 `intro` 屏蔽了移动：
+按键也按层合并：套件、游戏、链上各状态，最后是暂停状态。levels-tsx 的 `intro` 屏蔽了移动：
 
 ```tsx
 intro: {
@@ -459,7 +461,7 @@ intro: {
 
 - 重开本关（`retry: 'level1'`）算重新进入 `level1`，`lvlTime`、`lvlMiss` 都会清零；
 - 从 `intro` 切到 `play` 只是换子状态，`level1` 没有重新进入，所以 `lvlTime` 不会被重置；
-- 进出叠加状态都不算进入或离开，暂停之后点"继续"，`lvlTime` 接着原来的值走。
+- 进出暂停状态都不算进入或离开，暂停之后点"继续"，`lvlTime` 接着原来的值走。
 
 不同状态之间可以重名，三关的 `lvlTime` 就是这样。进入哪一关，就按那一关写的初值重置。启动时还没进入任何一关，这时 `w.vars.lvlTime` 的值取第一个声明它的状态写的初值。
 
@@ -471,12 +473,12 @@ intro: {
 
 | 字段 | 含义 | saltline 暂停时的值 |
 | --- | --- | --- |
-| `state` | 当前状态（叠加时是叠加状态） | `'paused'` |
-| `base` | 叠加之下的状态 | `'play.playing'` |
-| `path` | 从顶层到 `base` 的链，叠加时末尾再加上叠加状态 | `['play', 'play.playing', 'paused']` |
+| `state` | 当前状态（暂停时是暂停状态） | `'paused'` |
+| `base` | 暂停状态下面的状态 | `'play.playing'` |
+| `path` | 从顶层到 `base` 的链，暂停时末尾再加上暂停状态 | `['play', 'play.playing', 'paused']` |
 | `params` | 参数，见 3.8 | `{}` |
 
-另外 `w.overlayActive` 表示当前是不是处于叠加状态。游戏没写 `flow` 时，`w.flow.state` 固定是 `'play'`。
+另外 `w.overlayActive` 表示当前是不是处于暂停状态。游戏没写 `flow` 时，`w.flow.state` 固定是 `'play'`。
 
 几个示例分别这样用它：
 
@@ -499,7 +501,7 @@ hello-tsx 和 quiz-tsx 的界面直接按 `w.flow.state` 分支，场景函数�
 
 ### 3.12 一次切换的完整顺序
 
-假设从 `A.x` 切到 `B.y`（不是叠加，也不是恢复）：
+假设从 `A.x` 切到 `B.y`（不是进入暂停状态，也不是恢复）：
 
 1. 按 3.9 的规则算出保留几层；
 2. 从深到浅调用要离开的状态的 `exit`，此时实体都还在；
@@ -508,7 +510,7 @@ hello-tsx 和 quiz-tsx 的界面直接按 `w.flow.state` 分支，场景函数�
 5. 场景按新链重新求值、挂载；
 6. 从浅到深调用被进入的状态的 `enter`。
 
-切到叠加状态时只改当前状态，以上步骤都不做。从叠加状态恢复时也什么都不做，回到原状态继续模拟。从叠加状态切到别处（比如暂停菜单里点"回标题"）时，按叠加之下的那条链走上面的流程，离开的是 `play.playing` 和 `play`。
+切到暂停状态时只改当前状态，以上步骤都不做。从暂停状态恢复时也什么都不做，回到原状态继续模拟。从暂停状态切到别处（比如暂停菜单里点"回标题"）时，按暂停状态下面的那条链走上面的流程，离开的是 `play.playing` 和 `play`。
 
 ---
 
@@ -619,7 +621,7 @@ scene: ({ data }) => <>
 
 这三项只在值变化时才应用一次，不是每帧都设。所以积木在运行中移动了相机，`<stage>` 不会每帧把它拽回去。相机跟随、第一人称相机这类会动的相机，就是由积木（`cameraFollow`、`cameraFps`）负责的，`<stage camera>` 只管初始机位。saltline 的写实画面（天空、雾、后处理）也不走 `<stage>`，而是用 realistic 套件的 `atmosphere` 积木。
 
-游戏级场景和状态场景里都可能写 `<stage>`，这时只有一个生效，而且是整个替换，不是按字段合并。规则是：如果当前链上有状态的场景里写了 `<stage>`，就用最深的那个；都没有的话，用游戏级场景里的。叠加状态没有场景，不影响这个选择。
+游戏级场景和状态场景里都可能写 `<stage>`，这时只有一个生效，而且是整个替换，不是按字段合并。规则是：如果当前链上有状态的场景里写了 `<stage>`，就用最深的那个；都没有的话，用游戏级场景里的。暂停状态没有场景，不影响这个选择。
 
 levels-tsx 和 lobby-tsx 都利用了这一点：游戏级场景里放一个 `<stage>` 当底子，标题、结束这些没有场景的状态就用它；进了关卡或对局，由状态场景里的 `<stage>` 接管；回到标题后，状态场景被删掉，又换回游戏级的那个。由于整个替换加上"不写就维持原样"，levels-tsx 关卡里的 `<stage>` 没写 `camera`，相机就停在游戏级 `<stage>` 设的位置上，再由玩家身上的 `cameraFollow` 带着走。
 
@@ -770,7 +772,7 @@ export function slEmit<K extends keyof SlEvents>(w: World, name: K, payload: SlE
 
 `seconds={1 / 60}` 在默认步长下就是每步执行。把按键翻译成事件，交给 `on` 去切换状态。lobby-tsx 的 `live` 也是这么处理 Esc 的。
 
-hello-tsx 换了一种做法：写一块 `pauseKey` 积木挂在玩家身上，在 `step` 里直接 `w.goto('paused')`。两种都行。注意叠加状态下 `step` 和 `every` 都不跑，所以暂停菜单里的"继续"只能靠界面按钮或界面代码发事件，saltline 就是在菜单代码里检测 Esc，再 `ui.emit('slResume')`。
+hello-tsx 换了一种做法：写一块 `pauseKey` 积木挂在玩家身上，在 `step` 里直接 `w.goto('paused')`。两种都行。注意暂停状态下 `step` 和 `every` 都不跑，所以暂停菜单里的"继续"只能靠界面按钮或界面代码发事件，saltline 就是在菜单代码里检测 Esc，再 `ui.emit('slResume')`。
 
 ### 5.6 事件处理的轮数上限
 
@@ -810,7 +812,7 @@ hello-tsx 换了一种做法：写一块 `pauseKey` 积木挂在玩家身上，�
 7. 执行延迟销毁，产生 `death`。6 和 7 交替进行，直到没有新事件，最多 8 轮；
 8. `tick` 加一，应用 `w.goto` 或事件请求的流程切换。
 
-叠加状态下只做第 1 步、第 6 步和第 7 步，然后应用切换，`tick` 不变。
+暂停状态下只做第 1 步、第 6 步和第 7 步，然后应用切换，`tick` 不变。
 
 `w.destroy` 只是标记，实体要等到第 7 步才真正删除，所以销毁后本步里还能读到它。hello-tsx 在 `touch` 规则里先 `w.destroy(c)` 再 `w.count('coin')`，计数时已经不算被标记的那一个了。`w.query`、`w.count` 都会跳过已标记销毁的实体。
 
@@ -1017,11 +1019,11 @@ return w.spawn(type, { at: [...pos], mechFoe: { pursuit, ...mechFoe }, ...rest }
 | 属性 | 说明 |
 | --- | --- |
 | `w.dt` | 固定步长（秒），默认 1/60 |
-| `w.tick` | 已走的步数，叠加状态下不增加 |
+| `w.tick` | 已走的步数，暂停状态下不增加 |
 | `w.time` | `tick * dt` |
 | `w.vars` | 游戏变量、套件变量、状态变量 |
 | `w.flow` | 当前流程状态，见 3.11 |
-| `w.overlayActive` | 是否处于叠加状态 |
+| `w.overlayActive` | 是否处于暂停状态 |
 | `w.registry` | 积木和预制件的登记表，也是表现层缓存的键 |
 | `w.prev` | 上一步每个实体的 `{ pos, rot }`，插值用 |
 | `w.view` | 表现层的部件登记（`bindPart`、`partOf`），让射线命中的模型部件能找回所属实体，套件用，一般游戏用不到 |
@@ -1072,7 +1074,7 @@ actions: { jump: ['space'], fire: ['mouse0'] }
 
 键名沿用 Unity KeyCode 的名字，不区分大小写，习惯写小写：字母就是 `'a'`；数字是 `'alpha1'`，直接写 `'1'` 也行；常用的有 `'space'`、`'escape'`、`'return'`（回车）、`'tab'`、`'leftshift'`；方向键是 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`，不能简写成 `'left'`、`'up'`。鼠标键是 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）。写错的键名不会报错，只是永远按不下。
 
-映射按层合并：默认值、套件、游戏、链上各状态，最后是叠加状态。后面的覆盖前面的同名项。
+映射按层合并：默认值、套件、游戏、链上各状态，最后是暂停状态。后面的覆盖前面的同名项。
 
 屏蔽的写法：轴映射成空字符串 `''`，这个轴就一直是 0；动作映射成空数组 `[]`，这个动作就永远不算按下。levels-tsx 和 lobby-tsx 的开场倒计时都靠它禁止移动：
 
@@ -1513,7 +1515,7 @@ hello-tsx 的 `play: { on: { pause: 'paused', allCoins: 'over' }, enter: ... }` 
 
 `pause: true` 有什么用？
 
-把这个状态变成叠加状态：它盖在原状态上，原状态不退出、场景不重建，整个模拟冻结，只处理事件。从它回去时可以写 `'^'` 回到原状态。hello-tsx 写的是 `resume: 'play'`，因为下面正好就是 `play`，而且没带参数，框架也按恢复处理。详见 3.7。
+把这个状态变成暂停状态：它盖在原状态上，原状态不退出、场景不重建，整个模拟冻结，只处理事件。从它回去时可以写 `'^'` 回到原状态。hello-tsx 写的是 `resume: 'play'`，因为下面正好就是 `play`，而且没带参数，框架也按恢复处理。详见 3.7。
 
 `<rule on="touch" a={Player} b={Coin}>` 里的 `Player` 和 `Coin` 是用来校验类型的吗？
 
@@ -1537,9 +1539,9 @@ saltline 的 `playing: {}` 是空的，父级的 `on` 对所有子状态都有�
 
 hello-tsx：`defineGame` 的 `kits`、`vars`、`blocks`、`controls`、`flow`、`scene`、`ui`（2）；`on`、`enter`（3.1、3.2）；`pause: true` 和 `resume: 'play'` 的恢复（3.7）；`definePrefab`（8）；`defineBlock` 加 `w.cmd().pressed`、`w.goto`（3.6、7.1、9）；`<Player pauseKey />` 给实例加积木（4.1）；`s.state` 条件场景（4.2）；`s.data.load` 和 `key={i}`（4.3、4.5）；`<stage>` 的 `sun`、`camera`（4.4）；`<rule on="touch">`、`w.destroy`、`w.count`、`w.emit`（5、6）；`Menu` 函数组件、`<panel at="center">`、`<button emit bg>`、`<row at="top-left">`（11）；topdown 的 `moveTopdown`（12.2）；系统积木 `shape`、`trigger`、`spin`（7.5）。
 
-levels-tsx：`tank` 积木的 `props`、`w.cmd(e).down`、改 `e.rot`（7.1、9）；`trigger: { box }`（7.5）；`cameraFollow`（12.2）；`level()` 模板与 `FlowStateDef`、`PotChild` 类型（3.10）；状态自带 `vars`、`controls`、`scene`、`ui`，以及状态变量和游戏变量的区别（3.10）；`on: { retry: 'level1' }` 的重新进入（3.9）；三关同名子状态的就近解析（3.4）；`intro` 的按键屏蔽（10.1）；`every` 计时与轮询按键（5.2、5.5）；`clear`、`paused` 两个叠加和 `'^'`（3.7）；`{...L.mover}` 展开积木（4.1）；`extra()` 里带坐标 key 的地砖和改 `p.pos` 的规则（4.3、9）；游戏级 `<stage>` 当常驻层（4.4）；`w.flow.path` 判断（3.11）；`<text at="top-right">`（11.3）；`title` 的 `enter` 和跳关事件（3.2）；第三关的触屏配置（10.2）。
+levels-tsx：`tank` 积木的 `props`、`w.cmd(e).down`、改 `e.rot`（7.1、9）；`trigger: { box }`（7.5）；`cameraFollow`（12.2）；`level()` 模板与 `FlowStateDef`、`PotChild` 类型（3.10）；状态自带 `vars`、`controls`、`scene`、`ui`，以及状态变量和游戏变量的区别（3.10）；`on: { retry: 'level1' }` 的重新进入（3.9）；三关同名子状态的就近解析（3.4）；`intro` 的按键屏蔽（10.1）；`every` 计时与轮询按键（5.2、5.5）；`clear`、`paused` 两个暂停状态和 `'^'`（3.7）；`{...L.mover}` 展开积木（4.1）；`extra()` 里带坐标 key 的地砖和改 `p.pos` 的规则（4.3、9）；游戏级 `<stage>` 当常驻层（4.4）；`w.flow.path` 判断（3.11）；`<text at="top-right">`（11.3）；`title` 的 `enter` 和跳关事件（3.2）；第三关的触屏配置（10.2）。
 
-lobby-tsx：模块级缓存读数据（11.1）；`botRun` 积木里的 `w.flow.path.includes` 和 `w.query('flag')[0]`（3.11、9）；`<button emit payload>` 载荷变参数（3.8）；父状态 `lobby` 的 `start`、常驻规则和顶栏（3.5）；`room` 里 `start: 'match'` 向外解析（3.4）；`match` 的 `enter` 读参数、`scene(s)` 用 `s.params`（3.8）；`Array.from` 生成 bot 与 key（4.3）；`warmup` 的状态变量、屏蔽移动、每秒 `every`（3.10、10.1）；`live` 的两条 `touch` 规则（5.3）；`over` 叠加和它的参数（3.8）；顶层 `paused` 的 `'^'` 和 `leave: 'lobby.room'`（3.4、3.7）；`cylinder` 形状与数组缩放（7.5）。
+lobby-tsx：模块级缓存读数据（11.1）；`botRun` 积木里的 `w.flow.path.includes` 和 `w.query('flag')[0]`（3.11、9）；`<button emit payload>` 载荷变参数（3.8）；父状态 `lobby` 的 `start`、常驻规则和顶栏（3.5）；`room` 里 `start: 'match'` 向外解析（3.4）；`match` 的 `enter` 读参数、`scene(s)` 用 `s.params`（3.8）；`Array.from` 生成 bot 与 key（4.3）；`warmup` 的状态变量、屏蔽移动、每秒 `every`（3.10、10.1）；`live` 的两条 `touch` 规则（5.3）；`over` 暂停状态和它的参数（3.8）；顶层 `paused` 的 `'^'` 和 `leave: 'lobby.room'`（3.4、3.7）；`cylinder` 形状与数组缩放（7.5）。
 
 quiz-tsx：只有界面、没有实体的游戏，`<stage sun={false}>`（4.4）；`<input>` 受控写法与 `ui.local`（11.5）；`onSubmit` 里 `ui.emit` 带载荷（5.4、11.5）；`button disabled`、`w="100%"`（11.2、11.3）；`quiz` 的 `enter` 读 `w.flow.params.name`（3.8）；条件规则 `<rule on="answer">` 与规则里 `w.goto`（4.2、3.6）；`<bar>`、`<text wrap>`、`row justify="between"`、`column align="stretch"`、`<scroll h>`、带 key 的面板列表（11.2、11.3）；键盘操作（11.5）。
 

@@ -206,7 +206,7 @@ test('weather：lightning 缺省按 delay 放雷声（强度大于 0.6 为近雷
   assert.deepEqual(engine.played.filter((p) => p.name.startsWith('saltline.thunder')).map((p) => p.name), ['saltline.thunderNear'])
 })
 
-test('weather：雨声音量为 sound × 雨量，叠加状态（暂停）时压低；不下雨或 sound 为 0 不放', async () => {
+test('weather：雨声音量为 sound × 雨量，暂停状态时压低；不下雨或 sound 为 0 不放', async () => {
   const head = `\n  flow: { start: 'play', states: { play: { on: { pause: 'paused' } }, paused: { pause: true, on: { resume: 'play' } } } },`
   const g = await start(null, weatherEntity(`{ rain: 0.45 }`), { head })
   let [v] = loopsNamed(g.engine, 'saltline.rain')

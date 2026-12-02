@@ -4,8 +4,8 @@
  * - 对应 CS 这类“先选图开房间，开始后进入那张图”的组织方式：
  *   lobby 是父状态（顶栏常驻），子状态 maps、room 只换界面；
  *   match 以参数接收地图名与 bot 数（goto('match', { map, bots })），场景按参数从 data/maps.json 搭；
- *   对局内 warmup（倒计时、屏蔽移动）→ live（先摸到旗子的赢）→ over（叠加记分板）；
- *   paused 是顶层的叠加暂停，resume 用 '^' 回到底下的状态。
+ *   对局内 warmup（倒计时、屏蔽移动）→ live（先摸到旗子的赢）→ over（记分板，暂停状态）；
+ *   paused 是顶层的暂停状态，resume 用 '^' 回到底下的状态。
  * - 选过的地图、bot 数和战绩存在游戏级 vars 里（相当于 UE 的 GameInstance），切状态不丢；
  *   状态 vars（warmup 的倒计时）进入时重置。
  * - 本示例不追求可玩性：bot 只会直线走向旗子，墙只是布景。
@@ -176,7 +176,7 @@ export default defineGame({
               <button emit="rematch" payload={{ map: w.vars.map, bots: w.vars.bots }}>再来一局</button>
               <button emit="room" bg={GREY}>回房间</button>
             </Menu>,
-            // 叠加状态的 w.flow.params 是它自己的，所以“再来一局”的参数从游戏级 vars 取
+            // 暂停状态的 w.flow.params 是它自己的，所以“再来一局”的参数从游戏级 vars 取
             on: { rematch: 'match', room: 'lobby.room' },
           },
         },

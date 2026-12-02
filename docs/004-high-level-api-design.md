@@ -199,7 +199,7 @@ const Row = ({ z, n }: { z: number; n: number }) =>
 | 新树里有，实体在玩法中已被销毁 | 保持销毁，不重建 |
 | 新树里没有，实体还活着 | 销毁 |
 
-第三行取代了 hello 手写的“已拾取列表”：热重载后吃掉的金币不会回来。进入一个流程状态时记录清空，场景从头建立；标了 `pause: true` 的叠加状态（暂停菜单）进出都不重建。
+第三行取代了 hello 手写的“已拾取列表”：热重载后吃掉的金币不会回来。进入一个流程状态时记录清空，场景从头建立；标了 `pause: true` 的暂停状态（暂停菜单）进出都不重建。
 
 属性是初值，不是受控值。`at` 这类会被模拟改写的属性，只有当它在新旧两棵树之间变了才重新应用。改了源码里金币的坐标，金币会移过去；没改玩家的 `at`，玩家留在走到的位置。
 
@@ -1135,22 +1135,22 @@ flow?: {
   start: string
   states: Record<string, {
     on?: Record<string, string>      // 事件名 → 目标状态
-    pause?: boolean                  // 叠加状态：进出都不重建场景，模拟暂停
+    pause?: boolean                  // 暂停状态：进出都不重建场景，模拟暂停
     enter?: (w: World) => void       // 进入后调用（场景已重建），可在这里重置 vars
   }>
 }
 ```
 
-- World 数据加一项 `flow: { state, params, base }`，存在 `state` 里，热重载、冷重启都保留。`base` 是最近一个非叠加状态，`scene` 按它求值；不写 `flow` 时 `state` 与 `base` 都是 `'play'`，与 M1 相同。
+- World 数据加一项 `flow: { state, params, base }`，存在 `state` 里，热重载、冷重启都保留。`base` 是最近一个非暂停状态，`scene` 按它求值；不写 `flow` 时 `state` 与 `base` 都是 `'play'`，与 M1 相同。
 - `w.flow` 只读，给出 `state`、`params`、`base`。`w.goto(name, params?)` 请求切换；名字不在 `states` 里时报错。
 - 事件触发切换：自定义事件（`w.emit`、界面事件）在规则和 `w.on` 处理完之后，查当前状态的 `on`，有映射就 `goto`。事件的 `payload` 是普通对象时作为 `params`，否则不带 `params`。`touch`、`death`、`every` 不参与。
 - 切换在当前步的第 7 步之后统一应用；不在步内调用时（例如普通单元里）到下一步开始时应用。一步里多次 `goto` 以最后一次为准。
 - 应用规则：
-  - 目标是叠加状态：只改 `state`、`params`，不动场景。
-  - 当前是叠加状态、目标是 `base`、且没带 `params`：恢复，不动场景。
+  - 目标是暂停状态：只改 `state`、`params`，不动场景。
+  - 当前是暂停状态、目标是 `base`、且没带 `params`：恢复，不动场景。
   - 其他情况都是“进入”：`state`、`base` 设为目标，`params` 设为传入值（缺省 `{}`）；销毁 `w.spawn` 生成的实体，清空接触表；游戏挂载的 key 记录清空、实体销毁（不标 `dead`），再以新状态求值 `scene` 并挂载；最后调用 `enter`。其他单元用 `ctx.world.mount` 挂的子树不受影响。
   - 例外：标签上写了 `keep` 的实体（M3.5 第 8 步加）保留记录与实体，重新挂载时照常按 key 对比：新状态的场景里还有它就只更新变了的属性（状态不动），没有了才删。用于每个状态都有、重建又贵的布景（关卡几何、环境、后处理链），以及大量静态碰撞盒。
-- 叠加状态下每一步只做第 1 步（采样指令）和第 6、7 步（事件、延迟销毁），积木 `step`、触发检测、`every` 都不跑，`tick` 不加一。表现照常画，插值的上一步变换等于当前值。
+- 暂停状态下每一步只做第 1 步（采样指令）和第 6、7 步（事件、延迟销毁），积木 `step`、触发检测、`every` 都不跑，`tick` 不加一。表现照常画，插值的上一步变换等于当前值。
 - 热重载后 `flow` 定义变了、当前状态不存在时，记一条警告并进入 `start`。
 - `flow` 由 `defineGame` 交给 `WorldService.setFlow`，撤销规则与 `controls` 相同。一个 World 同时只能有一个 `flow`，第二个设置者报错。
 
@@ -1308,7 +1308,7 @@ export {}
 
 | 文件 | 覆盖 |
 |---|---|
-| `world-flow.test.js` | 进入状态时场景重建、`spawn` 的实体被清、`enter` 被调用；叠加状态不重建、模拟暂停、`tick` 不走；恢复与“带参数进入”的区别；事件映射切换；一步多次 `goto` 取最后一次；热重载与冷重启保留流程状态；当前状态被删掉时回到 `start` |
+| `world-flow.test.js` | 进入状态时场景重建、`spawn` 的实体被清、`enter` 被调用；暂停状态不重建、模拟暂停、`tick` 不走；恢复与“带参数进入”的区别；事件映射切换；一步多次 `goto` 取最后一次；热重载与冷重启保留流程状态；当前状态被删掉时回到 `start` |
 | `ui-layout.test.js` | 行列的内容尺寸、`gap`、`pad`、`grow`、`align`、`justify`、百分比、`hidden`；九宫格顶层定位；`wrap` 文字的高度 |
 | `ui-tags.test.js` | 各标签的绘制命令；按钮的按下抬起判定、`disabled`、`emit` 进入下一步并触发流程切换；焦点导航；输入框键入、退格、回车；滚动的裁剪与滚轮；`ui.local` 热重载后保留；放错树的报错 |
 | `world-tools.test.js` | 树视图；覆盖层与运行期补丁；对不上的路径告警；`map` 缺 `key` 告警；类型生成的内容；World 哈希对同一输入稳定 |
@@ -1330,7 +1330,7 @@ M2 验收：`npm test` 全部通过（原有的 pot_gfx 一致性用例除外，
 
 按实施顺序记录，与上文不一致的以这里为准。
 
-- 流程（第 1 步）：World 数据里的 `flow` 另存 `baseParams`（`base` 的参数），叠加状态的 `params` 不覆盖它；“进入”清理的是 `flow` 所属单元的挂载（挂载 id 即单元名）。同一单元实例重复挂载（流程切换时）沿用已注册的回收，不重复登记。
+- 流程（第 1 步）：World 数据里的 `flow` 另存 `baseParams`（`base` 的参数），暂停状态的 `params` 不覆盖它；“进入”清理的是 `flow` 所属单元的挂载（挂载 id 即单元名）。同一单元实例重复挂载（流程切换时）沿用已注册的回收，不重复登记。
 - 低层（第 2 步）：`unclip` 的命令是 `C` 加一个空字段（C# 跳过长度小于 2 的记录）。裁剪内部 C# 用“减去裁剪原点”保持屏幕坐标，不改 `GUI.matrix`，线和弧的旋转支点因此正确。开发工具加了 `pot input text <文字>`（MCP `pot_input` 的 `text`），注入的文字在下一次 JS tick 由 `ctx.input.text()` 读到一次，AI 不碰键盘也能测输入框。实测：嵌套裁剪取交集、圆角贴图、uv 子图方向、退格都正确。
 - 界面（第 3 步）：
   - 有焦点控件时 World 第 1 步不采样键盘和轴（全部屏蔽，按单元记），焦点取消后恢复；没有焦点时界面不占用任何键。
@@ -1353,7 +1353,7 @@ M2 验收：`npm test` 全部通过（原有的 pot_gfx 一致性用例除外，
   - 生成的类型只含游戏自写的积木（与系统积木同名的覆盖不生成，类型沿用系统的）；实体标签的索引签名保留，所以拼错的积木名 tsc 仍不报，靠求值校验报“未知的积木”。
   - `definePrefab` 的定义里可写 `about`（保留字段，不当积木名）。`pot blocks` 的层只有 `system`、`game`；不在用 `defineGame` 的游戏目录下时只列系统级。
 - `pot test` 与录制（第 6 步）：
-  - 脚本的步号按“固定步”计，叠加状态（暂停）下 World 的 `tick` 不走，但仍算一步，否则脚本没法在暂停中发 `resume`。指令源因此不用 `tick`，每个固定步调用一次。录制同样逐固定步记录，两边一致。
+  - 脚本的步号按“固定步”计，暂停状态下 World 的 `tick` 不走，但仍算一步，否则脚本没法在暂停中发 `resume`。指令源因此不用 `tick`，每个固定步调用一次。录制同样逐固定步记录，两边一致。
   - 指令源接管后，没给值的轴为 0、没按的动作为假，键盘、鼠标与界面事件队列都不读；脚本的 `emit` 直接成为那一步的指令事件。
   - `expect.vars` 按子集比较（只比写出来的字段）；运行中任何 error 日志都算失败。
   - 录制结果的 `expect` 填停止时的 `vars`（整份）、`flow` 和 `hash`。回放要与录制一致，录制必须从空存档开始：`pot record start --reset` 先冷重启清档。Runner 帧率低时一帧会补多步，指令仍是逐步记的，回放不受影响。
@@ -1548,7 +1548,7 @@ M3.5 第 13 步改（19.4）：天气从 `atmosphere` 拆成 `weather` 积木，
 
 - 属性：`rain`（0 到 1，缺省 0）；`wetness`、`puddles`（缺省 null，按雨量取 `min(1, rain × 2)` 与 `rain`，即原来的简写规则）；`rainColor`、`wind`（null 时用 Runner 的缺省）；`sound`（雨声在雨量为 1 时的音量，缺省 0.78，0 不放）；`lightning`（同原来，`sound` 的缺省改为 true：天气自己管雷声）；`shaderRain`（同原来）。
 - 状态与模拟：闪电的 `active`、`next`、`t`、`power`、`strikes`、`delay`，排期、`w.rand` 的用法与 `lightning` 事件不变。
-- 表现：enter 时 `scene.weather`（雨量、湿度、积水、雨色、风）。内置雨滴数取 `atmosphere` 当前画质档的 `drops`（`shaderRain` 且着色器可用时为 0），档位变化时重下。雨量与 `sound` 都大于 0 时放雨声循环，音量 `sound × rain`，叠加状态（`w.overlayActive`，暂停）时乘 0.23。闪电后按 `delay` 放雷声，强度大于 0.6 为近雷。exit 时雨量、湿度、积水归零，雨声随之停。
+- 表现：enter 时 `scene.weather`（雨量、湿度、积水、雨色、风）。内置雨滴数取 `atmosphere` 当前画质档的 `drops`（`shaderRain` 且着色器可用时为 0），档位变化时重下。雨量与 `sound` 都大于 0 时放雨声循环，音量 `sound × rain`，暂停状态（`w.overlayActive`）时乘 0.23。闪电后按 `delay` 放雷声，强度大于 0.6 为近雷。exit 时雨量、湿度、积水归零，雨声随之停。
 - 读天气：`currentWeather(w)` 返回 `{ rain, wetness, puddles }`，场景里没有 `weather` 时为 undefined。给地图自己画的雨幕、积水用（harbor）。按 `w.registry` 登记，积木与界面拿到的 World 代理都读得到。
 - 与 `atmosphere` 的交点只有闪电：`atmosphere` 每帧读 `weather` 的闪电状态，自己按固定步插值算闪光值，有后处理链时写 `uThunder` 与新闪电的 `uFlashDir`，没有链时提亮环境光与雾。两个实体谁先谁后都没有一帧的延迟。`atmosphere` 在画质档变化时登记当前档的 `drops`，给 `weather` 读。
 - `lightningValue` 移到 `weather.ts`，仍从 `@pot/kit/realistic` 导出。
@@ -1862,7 +1862,7 @@ pot block verify <积木> [--test tests/x.json] [--steps 600] [--tolerance 1e-9]
 
 只能在 Runner 里跑（Node 没有原生实现）。devtools 命令 `verify`：
 
-1. 当前不能处于叠加状态（模拟不走），否则报错。
+1. 当前不能处于暂停状态（模拟不走），否则报错。
 2. 记下 World 数据的快照、指令来源与 `w.native`。
 3. 两遍：先 `'off'` 后 `'auto'`。每遍把 World 数据换回快照的副本，设指令来源（有 `--test` 时用脚本的输入，`at` 相对于当前步；没有时零输入），连续执行 `steps` 步，逐步记下 World 哈希、这个积木的全部字段与实体变换，并累计这个积木 `step` 阶段的耗时。
 4. 恢复快照、指令来源与 `w.native`。
@@ -2097,7 +2097,7 @@ A. 套件资源。套件除代码外还能带数据文件（着色器、JSON）�
 
 B. 积木的宿主能力。模拟侧（`init`、`step`）只读写实体与 World，不拿 `ctx`；音效、震屏、特效等表现由 `w.emit` 发事件，表现侧（积木的 `view`、套件或游戏的表现积木）处理。不再用模块级的 `host` 变量（现在 `player.tsx` 的写法）。需要新增的 World 能力在实施时补，记在 19.5。
 
-C. 导演逻辑。开局、中继、增援、撤离、结算写成积木，挂在一个单例实体上；阶段走 `flow`（暂停用叠加状态）；`GameState` 改放 `w.vars`；`lib/bus` 的事件改用 `w.emit` 与 `rules`，事件名与载荷在 `src/parts` 里声明类型。
+C. 导演逻辑。开局、中继、增援、撤离、结算写成积木，挂在一个单例实体上；阶段走 `flow`（暂停用 `pause: true` 的暂停状态）；`GameState` 改放 `w.vars`；`lib/bus` 的事件改用 `w.emit` 与 `rules`，事件名与载荷在 `src/parts` 里声明类型。
 
 D. 界面。`hud`、`menu` 从即时模式 `ctx.ui` 改为 `ui` 树；罗盘、准星等自绘部分用 `ui.draw`。
 
@@ -2124,7 +2124,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
 13. 天气单独成积木（规格见 17.8 末段）：玩家说“黄昏下暴雨”，黄昏是时段与画面，暴雨是天气。realistic 的 `atmosphere` 只管主光、天空、环境光、雾、后处理（链）、画质档位、反射；新增 `weather` 积木管雨（雨量、湿度、积水、雨色、风、雨声）与闪电（排期、事件、雷声）。闪光提亮画面是两者唯一的交点，由 `atmosphere` 读 `weather` 的闪电状态。`<Harbor>` 放两个实体：`atmosphere`（黄昏）与 `weather`（暴雨）。saltline 的 `parts/audio.ts` 去掉雨声，只剩配乐（低鸣、交战紧张感）与提示音。顺带的修正：港口的雨幕与积水地坪原来写死雨量 0.6、全湿，不跟 `<Harbor weather>` 走；改为每帧读 `weather`。分两次提交：先拆 `weather`（realistic、harbor 的 `place.tsx`、saltline），再港口跟随天气。
 14. 地图与关卡分开（名词见 19.2 末）：港口是地图，不该替游戏决定黄昏还是正午、下不下雨。`<Harbor>` 只放碰撞盒与港区模型，去掉 `weather`、`exposure`、`quality`、`lightning` 属性，`place.tsx` 改名 `map.tsx`。时段与天气由游戏的关卡配：saltline 新增 `parts/level.tsx`，`<Level>` 放 `<Harbor>`、`atmosphere`、`weather`；时段与天气写进 `level.json`（`atmosphere`、`weather` 两节），画质档与贴图档仍在 `tuning.json`，删去没人读的 `tuning.look`。`LevelData` 与 `levelPoints` 从 harbor 移到 `parts/level.tsx`（布置属于关卡；harbor 只留原版坐标换算 `P`、`R`）。`weather` 的 `shaderRain` 属性改为地图声明：雨幕真的建出来时 harbor 调 realistic 的 `paintRain(w, owner, true)`，weather 据此不撒内置雨滴，游戏不必知道哪张地图自己画雨。
 15. harbor 内部去掉 `level`：`scene.ts` 改名 `look.ts`，`harborLevel` 改名 `harborLook`；`level.ts` 改名 `quay.ts`，`buildLevel` 改名 `buildQuay`；`origlevel.ts` 改名 `origmap.ts`，`origLevel` 改名 `origMap`；渲染层 `LEVEL_LAYER` 改名 `MAP_LAYER`（realistic 的 `layers.ts`）；碰撞盒的标签 `level` 改为 `map`。
-16. 玩家反馈下沉：saltline 的 `slFeedback` 里大半是任何第一人称游戏都要的。受伤红屏的累积与衰减、重落地震屏、落地与脚步计数进 fps 的新积木 `feedbackFps`（受伤由套件的 `on.damaged` 累加，取代游戏里的 `<rule on="damaged">`）；脚步、落地、受伤的音效与受伤红边、低血量、开镜的后处理是写实风格的，进 realistic 的新积木 `viewFeedback`（读 `feedbackFps`、`health`、`gunFps`；第一人称相机在用时才显示，叠加状态时低血量不再过渡）。地面平面（码头地面与海面，子弹求交用）、海面高度、码头边界与空气墙范围是港口地图的，harbor 导出 `harborGround()`，saltline 的玩家与敌人都从它取，`tuning.json` 去掉 `player.seaY`。游戏留下按阶段开关的 `slControl` 与落水救援 `slRescue`（掉进海里拉回码头、扣血、发提示，是本游戏的规矩）。`moveFps` 不动（有 C# 原生实现，要逐位一致）。
+16. 玩家反馈下沉：saltline 的 `slFeedback` 里大半是任何第一人称游戏都要的。受伤红屏的累积与衰减、重落地震屏、落地与脚步计数进 fps 的新积木 `feedbackFps`（受伤由套件的 `on.damaged` 累加，取代游戏里的 `<rule on="damaged">`）；脚步、落地、受伤的音效与受伤红边、低血量、开镜的后处理是写实风格的，进 realistic 的新积木 `viewFeedback`（读 `feedbackFps`、`health`、`gunFps`；第一人称相机在用时才显示，暂停状态时低血量不再过渡）。地面平面（码头地面与海面，子弹求交用）、海面高度、码头边界与空气墙范围是港口地图的，harbor 导出 `harborGround()`，saltline 的玩家与敌人都从它取，`tuning.json` 去掉 `player.seaY`。游戏留下按阶段开关的 `slControl` 与落水救援 `slRescue`（掉进海里拉回码头、扣血、发提示，是本游戏的规矩）。`moveFps` 不动（有 C# 原生实现，要逐位一致）。
 
 ### 19.5 实施记录
 
@@ -2161,7 +2161,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
 第 5 步（敌人行为进 mech）：
 
 - 设计。mech 的积木改名 `mechFoe`、`mechGull`、`mechHound`、`mechBolt`，预制件 `gull`、`hound`、`bolt`、`boom` 随套件登记。套件不知道 saltline 的阶段和事件，靠下面几样东西接上：
-  - 套件 `vars`（17.2）：`mechFrozen`（为 true 时敌人、弹道整体不动，表现也停）、`mechHostile`（为 false 时不感知目标、不开新的连发、不造成伤害）、`mechTokenGap`（攻击令牌间隔，原游戏的 `tokenGap`）。saltline 的 `slControl`（order -1，每步最先）按阶段写前两个：paused、title 时冻结，只有 playing 时敌对。暂停改为 flow 叠加状态是第 6 步的事。
+  - 套件 `vars`（17.2）：`mechFrozen`（为 true 时敌人、弹道整体不动，表现也停）、`mechHostile`（为 false 时不感知目标、不开新的连发、不造成伤害）、`mechTokenGap`（攻击令牌间隔，原游戏的 `tokenGap`）。saltline 的 `slControl`（order -1，每步最先）按阶段写前两个：paused、title 时冻结，只有 playing 时敌对。暂停改为 flow 暂停状态是第 6 步的事。
   - 目标：`mechFoe.target`（标签，缺省 `player`），取第一个匹配的实体。眼高、胸高取目标的 `moveFps.curEye` 与 `moveFps.curHeight × 0.6`（没有 moveFps 时为 1.6 与 1.08），生命取 `health.hp`。
   - 伤害：弹道、扑击、爆炸都直接调 fps 的 `damage(w, 目标, n, 来源)`；爆炸另给目标的 `cameraFps.shake` 加值。玩家的受伤反馈（红屏、震屏、受伤音效）由游戏 `w.on('damaged')` 处理；落水救援仍走游戏自己的 `saltline/damage-player`。
   - 事件：转入交战时 `w.emit('mechAlert', { entity, pos })`，导演用 `w.on` 监听。
@@ -2184,7 +2184,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
 
 第 6 步（导演逻辑）：
 
-- 阶段。`game.tsx` 的 `flow` 只有三个状态：`title`、`play`、`paused`（`pause: true` 的叠加状态）。intro、playing、dead、complete 是 `play` 里的子阶段，放在 `w.vars.sl.phase`。dead、complete 不做成叠加状态：原版阵亡后敌人照常移动、已发出的弹道飞完，敌人回归测试也依赖这一点。`phaseOf(w)` 合成旧的六个阶段名（flow 为 `play` 时取 `sl.phase`，否则取 flow 状态名），hud、menu、world 和积木都用它。（第 23 章有了子状态后，这四个子阶段迁成了 `play` 的子状态，`sl.phase` 删除，见 23.12。）
+- 阶段。`game.tsx` 的 `flow` 只有三个状态：`title`、`play`、`paused`（`pause: true` 的暂停状态）。intro、playing、dead、complete 是 `play` 里的子阶段，放在 `w.vars.sl.phase`。dead、complete 不做成暂停状态：原版阵亡后敌人照常移动、已发出的弹道飞完，敌人回归测试也依赖这一点。`phaseOf(w)` 合成旧的六个阶段名（flow 为 `play` 时取 `sl.phase`，否则取 flow 状态名），hud、menu、world 和积木都用它。（第 23 章有了子状态后，这四个子阶段迁成了 `play` 的子状态，`sl.phase` 删除，见 23.12。）
 
   ```ts
   flow: { start: 'title', states: {
@@ -2203,11 +2203,11 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
   - `view`：标题镜头（从 `ctx.data` 读关卡的镜头路径）、切断音效与切断中的滴答声、渐黑值（导出 `directorFade(w)` 给 hud）。这些是表现，用模块级 store 记，不进存档。
   - `Director` 组件返回导演实体和两条规则：`<rule on="mechAlert">`（playing 时首次交战发无线电，并发方向警告）、`<rule on="slKill">`（记战绩、发击杀信息）。
 - 敌人：`src/parts/enemies.ts` 只剩两个函数：`foeSpawns(tuning, level)` 把 tuning.json 映射成鸥与犬的生成覆盖，`spawnFoe(w, spawns, type, pos, pursuit)` 生成。`wireEnemies` 删除；武器开枪时直接调 `mechHear`，命中时直接调 `mechHit`，击杀发 `slKill`。
-- 玩家：`slControl` 从 `vars.slSettings` 读灵敏度、反转、视野，属性给回血速度与缺省视野；按 `phaseOf` 写 `mechFrozen`（只在 title）、`mechHostile`（只在 playing）。暂停冻结改由叠加状态完成，mech 的表现在 `mechFrozen || w.overlayActive` 时停。`slFeedback` 的 `step` 只计数（脚步、落地、受伤）并写震屏，音效由它的 `view` 按计数变化播；落水救援直接调 `damage`（playing 时）并发 `slMessage`。受伤反馈是 `Player` 组件里的 `<rule on="damaged">`。`wirePlayer` 与模块级 `host` 删除，瞄准程度与相机后坐由武器每帧写进玩家实体。
+- 玩家：`slControl` 从 `vars.slSettings` 读灵敏度、反转、视野，属性给回血速度与缺省视野；按 `phaseOf` 写 `mechFrozen`（只在 title）、`mechHostile`（只在 playing）。暂停冻结改由暂停状态完成，mech 的表现在 `mechFrozen || w.overlayActive` 时停。`slFeedback` 的 `step` 只计数（脚步、落地、受伤）并写震屏，音效由它的 `view` 按计数变化播；落水救援直接调 `damage`（playing 时）并发 `slMessage`。受伤反馈是 `Player` 组件里的 `<rule on="damaged">`。`wirePlayer` 与模块级 `host` 删除，瞄准程度与相机后坐由武器每帧写进玩家实体。
 - 过渡期的低层单元（第 7、9 步再改）：menu 接管鼠标锁定、Esc 与失焦暂停、界面音效，面板与设置读写 `vars`；weapon 用 `onFlowEnter` 在进入 `play` 时重置（重试保留弹药）；hud 用 `w.on` 收 `slRadio` 等事件，`onFlowEnter` 时清空提示；world 改用 `phase`、`settings` 辅助函数。`lib/bus` 只剩 `debug`、`hitmarker`、`post` 三个单元间事件。
 - 预计的差异：每次进入 `play` 都重建 559 个关卡碰撞盒；中继交互、intro 与渐黑按模拟步计时；暂停期间子阶段时间不再累计（修正了原版暂停后 intro 立即结束的问题）；暂停中有面板时按 Esc 只关面板（原版同时恢复）；没锁定鼠标时不再屏蔽视角输入（由菜单保证游戏中总是锁定）。
-- 实施：框架没有改动，flow 叠加状态、`emitUI`、`w.on`、`onFlowEnter`、`overlayActive` 都是 M2、M3 已有的能力，够用。`lib/types` 只剩读取函数：`game(ctx)` 取 `vars.sl`，`settings(ctx)` 取 `vars.slSettings`，`phase(ctx)` 即 `phaseOf`，外加玩家、武器、敌人的读法，第 10 步删除。武器每帧在 `tick` 之前写 `cameraFps.kick`、之后写 `moveFps.aim`，保持与 `wirePlayer` 时相同的读写时机。mech 的 `look.ts` 三个 view 在 `w.overlayActive` 时也停。
-- 回归测试：玩家金标准的入口去掉 `GAME` 与 `wirePlayer`，直接给 `vars.sl.phase = 'playing'` 与 `vars.slSettings`，不带 flow（`w.flow.state` 视为 `play`），840 步结果不变。敌人回归的探针改用 `spawnFoe`、`mechClear`，flow 只有 `play` 与叠加的 `paused`；暂停用例改为 `goto('paused')`、`goto('play')`，阵亡用例直接写 `vars.sl.phase = 'dead'`。
+- 实施：框架没有改动，flow 暂停状态、`emitUI`、`w.on`、`onFlowEnter`、`overlayActive` 都是 M2、M3 已有的能力，够用。`lib/types` 只剩读取函数：`game(ctx)` 取 `vars.sl`，`settings(ctx)` 取 `vars.slSettings`，`phase(ctx)` 即 `phaseOf`，外加玩家、武器、敌人的读法，第 10 步删除。武器每帧在 `tick` 之前写 `cameraFps.kick`、之后写 `moveFps.aim`，保持与 `wirePlayer` 时相同的读写时机。mech 的 `look.ts` 三个 view 在 `w.overlayActive` 时也停。
+- 回归测试：玩家金标准的入口去掉 `GAME` 与 `wirePlayer`，直接给 `vars.sl.phase = 'playing'` 与 `vars.slSettings`，不带 flow（`w.flow.state` 视为 `play`），840 步结果不变。敌人回归的探针改用 `spawnFoe`、`mechClear`，flow 只有 `play` 与暂停状态 `paused`；暂停用例改为 `goto('paused')`、`goto('play')`，阵亡用例直接写 `vars.sl.phase = 'dead'`。
 - 流程验证（临时探针单元暴露 world，用 `emitUI` 驱动全流程，未提交）：标题按开始进入 intro，待生成 8 个，鼠标锁定；6 秒后 playing，场上 3 个敌人；暂停后 flow 为 `paused`、敌人位置不变、鼠标解锁；继续回到 `play`，`t` 接着走；生命归零进入 dead，鼠标解锁；重试后重试次数为 1、已切断的中继保留；重新开始后重试次数归零、中继全部 live；返回标题。全程无错误与警告。
 - 验收：`npm test` 279/280（仅 pot_gfx 一致性），玩家金标准与敌人回归 6 例通过；`tsc`、saltline 的 `tsc`、`pot check`、`pot test`（冒烟 300 步，hash 9cc30054）通过。`git grep` 确认游戏与套件里没有 `GameState`、`wirePlayer`、`wireEnemies`、`GAME`、`phaseTime` 与旧的 `saltline/*` 导演事件。Runner 实机留到第 8 步一起做。
 - 字节数：游戏 `plugins` + `parts` 共 103992 字节（第 5 步 99061），其中 `parts` 22219（`director.tsx` 11660、`player.tsx` 5198、`state.ts` 3119、`enemies.ts` 1352、`level.tsx` 890），`plugins` 81773（`game.tsx` 1826，仍是低层单元的 weapon 27439、world 22866、menu 17443、hud 12199）；`lib` 5275。略涨是因为 `state.ts` 的类型声明与事件表，以及导演拆出 step、view 与两条规则后的样板；导演逻辑本身没有变短，主要收获是状态进了 `w.vars`、阶段进了 flow、单元间事件改成带类型的 World 事件。mech 套件 88514 字节。
@@ -2225,7 +2225,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
   - 命中判定两种模式：`'world'` 在模拟里用 `w.raycast` 打碰撞体，命中实体就当步发 `gunHit`，用于命中体就是碰撞体的游戏。`'view'` 用于命中体只存在于表现里的游戏（saltline 的敌人命中体挂在动画骨骼上，模拟侧没有）：`gunFps.view` 对每个新的发序号做一次场景射线，打中登记过的部件就 `w.emitUI('gunReport', { entity, shot, target, weak, point, normal })`；套件的 `on.gunReport` 校验射手还活着、`shot` 在环里且没报告过、目标还在、距离不超过 `range`，然后发 `gunHit`。回写走 `emitUI`，进下一步的指令与录像，回放时不需要表现也能重现命中；无画面运行时没有表现，也就没有命中。
   - `gunHit` 的载荷：`{ entity: 射手, target, weak, point, normal, dir, damage: damage × (weak ? weakMultiplier : 1), shot }`。fps 只报告命中，不扣血：扣谁的血、怎么换算交给接收方（有 `health` 的普通目标可以由游戏一条规则调 `damage`）。
 - mech：`mechHit(w, target, n, dir?, weak?)` 的第二个参数改为敌人实体，`n` 已含弱点倍率。套件 `on.gunHit`：目标带 `mechFoe` 时调 `mechHit`，再发 `mechHurt { ...MechHit, by: 射手 }`；`on.gunFired`：调 `mechHear(w, origin)`。`look.ts` 的命中体改用 `w.view.bindPart(part, e.id, weak ? 'weak' : 'body')`。
-- realistic 的 `viewGun`（只有 view，order 3，排在 `cameraFps` 之后，相机先摆好再算枪口位置）：从 weapon.ts 原样迁来视图模型（pac9 各部件与湿润材质）、双手与换弹动作、镜片与红点、枪口火焰与闪光、8 条曳光、5 组弹簧、开镜 fov 与姿态公式，以及弹孔与命中特效（`createDecals`、`createFx`）。它只按结构读同一实体的 `gunFps`、`moveFps`、`cameraFps`（type-only 引入 fps 的类型，不引入实现），按计数驱动：`shots` 变化时对环里每个新的发序号放枪口火焰、火光、弹簧冲量、枪声、曳光与命中效果；`dry` 变化放空仓声；`reloads` 变化放换弹声并重置换弹动作的时间点。换弹动作的时间用 `reloadT + fixedAlpha × dt` 插值；子弹可见为 `!boltLocked || (reloading && t > 0.86)`；枪机锁定读 `boltLocked`；扳机手指读 `trigger`，收枪读 `sprintT`。命中效果自己再打一次场景射线（复用 `gunFps` 的 `viewMask`、`viewPlanes`、`range`，不另设属性）：`partOf` 有结果就是打中目标（光点与火花），否则按表面放弹孔、碎屑或水花。可见条件为 `cameraFps.active` 且生命大于 0；叠加状态下只设可见，其余冻结；`gunFps.active` 为假时（intro、阵亡）特效照常衰减，姿态不更新（与原版相同）。场景相关的查询由游戏注入：`setGunEnv(w, { surface(point, normal, tag), shelter(camPos) })`，前者返回表面种类（金属、木头、混凝土、水），后者给雨淋程度（0 到 1）；缺省 `surface` 在 tag 为 `'water'` 时返回 `'water'`、否则 `'concrete'`，`shelter` 返回 1（露天）。harbor 提供实现 `harborGunEnv()`（碰撞盒材质、积水遮罩、室内盒），saltline 在 `load` 里设置。
+- realistic 的 `viewGun`（只有 view，order 3，排在 `cameraFps` 之后，相机先摆好再算枪口位置）：从 weapon.ts 原样迁来视图模型（pac9 各部件与湿润材质）、双手与换弹动作、镜片与红点、枪口火焰与闪光、8 条曳光、5 组弹簧、开镜 fov 与姿态公式，以及弹孔与命中特效（`createDecals`、`createFx`）。它只按结构读同一实体的 `gunFps`、`moveFps`、`cameraFps`（type-only 引入 fps 的类型，不引入实现），按计数驱动：`shots` 变化时对环里每个新的发序号放枪口火焰、火光、弹簧冲量、枪声、曳光与命中效果；`dry` 变化放空仓声；`reloads` 变化放换弹声并重置换弹动作的时间点。换弹动作的时间用 `reloadT + fixedAlpha × dt` 插值；子弹可见为 `!boltLocked || (reloading && t > 0.86)`；枪机锁定读 `boltLocked`；扳机手指读 `trigger`，收枪读 `sprintT`。命中效果自己再打一次场景射线（复用 `gunFps` 的 `viewMask`、`viewPlanes`、`range`，不另设属性）：`partOf` 有结果就是打中目标（光点与火花），否则按表面放弹孔、碎屑或水花。可见条件为 `cameraFps.active` 且生命大于 0；暂停状态下只设可见，其余冻结；`gunFps.active` 为假时（intro、阵亡）特效照常衰减，姿态不更新（与原版相同）。场景相关的查询由游戏注入：`setGunEnv(w, { surface(point, normal, tag), shelter(camPos) })`，前者返回表面种类（金属、木头、混凝土、水），后者给雨淋程度（0 到 1）；缺省 `surface` 在 tag 为 `'water'` 时返回 `'water'`、否则 `'concrete'`，`shelter` 返回 1（露天）。harbor 提供实现 `harborGunEnv()`（碰撞盒材质、积水遮罩、室内盒），saltline 在 `load` 里设置。
 - `viewGun` 的资源与回收：重试时场景重建，玩家实体的表现会 exit 再 enter；而 `gfx.shader`、`gfx.standard` 每次调用都重新编译，贴图生成也慢。所以分两层。按 World 缓存（WeakMap，表现缓存，不进存档）：pac9 材质、枪口火焰着色器、手套与刻字贴图、网格注册、枪与手的几何、弹孔池与粒子池；enter 时 `clear()` 清掉上一局的弹孔与粒子，不给二者补 `destroy`（World 没有销毁钩子，这些随 World 一直存在，与 mech 的材质相同）。按实体建：全部场景对象（相机下的 fov 节点、枪身各部件、双手、刻字、镜片、红点、枪口、火焰、火光、8 条曳光），enter 不返回对象（挂在相机下，变换自己管），exit 时倒序逐个 destroy（先子后父，JS 侧的对象登记也一并清掉）。
 - saltline：`Player` 加 `gunFps={{ ...tuning.weapon, hitscan: 'view', viewMask, viewPlanes }}` 与 `viewGun`；`slControl` 写 `gunFps.active`（playing 且活着）；`Director` 加 `<rule on="gunFired">`（战绩开枪数）与 `<rule on="mechHurt">`（命中数，击杀时发 `slKill`）。hud 的命中标记与命中、击杀音效改听 `mechHurt`；`weapon(ctx)` 改读玩家的 `gunFps`。删除 `weapon.ts`、`WEAPON` 状态与 `saltline/debug`、`saltline/hitmarker` 两个事件，`load` 不再挂 weapon。
 - 预计的差异：
@@ -2354,7 +2354,7 @@ F. 积木钩子的类型。`init`、`step` 的参数是 `(me, e, w)`，`view` �
 - 起因：saltline 的 `parts/audio.ts` 自己放雨声，固定 0.35、暂停时 0.08，和港口下多大的雨无关；雨量、湿度、闪电又都是 `atmosphere` 的属性。玩家说“黄昏下暴雨”，黄昏和暴雨是两样东西，雨声应跟着雨走。
 - realistic：新增 `weather.ts`，`weather` 积木按 17.8 末段的规格实现（雨、雨声、闪电排期与雷声，`currentWeather`、`resolveWeather` 导出）。`atmosphere` 去掉 `weather`、`rain`、`lightning`、`shaderRain` 属性和全部状态（不再有 `step`），三个预设去掉干燥的 `weather` 节；画质档的 `drops` 用 `setWeatherDrops` 交给 weather，闪光用 `lightningNow(w, alpha)` 读 weather 的闪电状态（链上 `uFlashDir`、`uThunder`，没有链时提亮环境光与雾，算法不变）。`lightningValue` 移到 `weather.ts`，`index.ts` 转导出。发布与缓存都按 `w.registry` 作键。
 - harbor：`<Harbor>` 放两个实体，`atmosphere`（黄昏、链、画质档）和紧随其后的 `weather`（缺省黄昏暴雨 `DUSK_STORM`，`lightning` 开时为 `{}`，`shaderRain: true`）。`weather` 属性的类型改为 `Partial<WeatherProps>`。weather 实体占原来 atmosphere 的位置，消耗 `w.rand` 的先后不变。
-- saltline：`audio.ts` 只剩配乐（低鸣、交战紧张感）与提示音，去掉雨声循环；`game.tsx` 的注释由“环境声”改为“配乐与提示音”。雨声音量由 0.35 变为 `0.78 × 0.45` = 0.351，暂停时由 0.08 变为约 0.081（`× 0.23`）；暂停判断由 `phaseOf(w) === 'paused'` 改为 `w.overlayActive`，saltline 的暂停就是叠加状态。
+- saltline：`audio.ts` 只剩配乐（低鸣、交战紧张感）与提示音，去掉雨声循环；`game.tsx` 的注释由“环境声”改为“配乐与提示音”。雨声音量由 0.35 变为 `0.78 × 0.45` = 0.351，暂停时由 0.08 变为约 0.081（`× 0.23`）；暂停判断由 `phaseOf(w) === 'paused'` 改为 `w.overlayActive`，saltline 的暂停就是 flow 的暂停状态。
 - 测试：`helpers.js` 的测试宿主记下循环音音量（`loopVolumes`）。`kit-realistic.test.js` 改为 atmosphere 与 weather 分开写，新增“雨滴数跟画质档”“雨声音量与暂停压低”两例。
 - 验证：`npm test` 305/306（仅 pot_gfx 一致性），玩家 840 步金标准、敌人回归、harbor 套件测试不变；`tsc`、saltline 的 `tsc`、`pot check` 通过；冒烟 hash 由 f404422a 变为 d304293d（多了 weather 实体，闪电状态从 `atmosphere` 搬到 `weather`）。与 HEAD 对比开局后 1500 步：随机种子、vars、其余 580 个实体全同；闪电状态（`next` 3.07163、`t` 124.5、`strikes` 0）原样出现在 weather 实体上，atmosphere 实体只剩画面属性。没有做 Runner 实机验证。
 - 遗留：港口的雨幕与积水地坪写死雨量 0.6，不跟 `<Harbor weather>`，下一步改为读 `currentWeather(w)`。
@@ -2778,7 +2778,7 @@ Runner（IL2CPP、D3D11、多线程渲染）跑 saltline，在仓库里只有 27
 
 ### 23.1 现状与问题
 
-16.2 的流程是扁平状态机 `{ start, states: { 名字: { on, pause, enter } } }`，整个游戏只有一个 `scene` 和一个 `ui`。能做到的：用 `w.goto(状态, 参数)` 带参数进入状态，scene 按 `s.state`、`s.params` 求值（参数化关卡）；叠加状态做暂停、结算。
+16.2 的流程是扁平状态机 `{ start, states: { 名字: { on, pause, enter } } }`，整个游戏只有一个 `scene` 和一个 `ui`。能做到的：用 `w.goto(状态, 参数)` 带参数进入状态，scene 按 `s.state`、`s.params` 求值（参数化关卡）；暂停状态做暂停菜单、结算。
 
 做不到或很别扭的：
 
@@ -2833,7 +2833,7 @@ defineGame({
         controls: { actions: { dash: 'leftshift' } },
         vars: { lvlTime: 0 },         // 进入 level1 时重置
         on: { retry: 'level1' },
-        start: 'intro',               // 缺省为第一个非叠加子状态
+        start: 'intro',               // 缺省为第一个非暂停子状态
         states: {
           intro: { controls: { axes: { move: '' } }, ui: (w) => <Banner />, on: { go: 'play' } },
           play: { on: { goal: 'clear' } },
@@ -2856,24 +2856,24 @@ defineGame({
 - `exit(w)`：离开前调用（实体还在）。
 - `states`、`start`：子状态与初始子状态。
 
-叠加状态（`pause: true`）可以有 `on`、`ui`、`controls`，不能有 `states`、`scene`、`vars`；它的 `enter`、`exit` 不调用（同 16.2）。叠加状态可以写在别的状态的 `states` 里。
+暂停状态（`pause: true`）可以有 `on`、`ui`、`controls`，不能有 `states`、`scene`、`vars`；它的 `enter`、`exit` 不调用（同 16.2）。暂停状态可以写在别的状态的 `states` 里。
 
 ### 23.4 状态路径与名字解析
 
 - 状态的身份是从顶层开始的点号路径：顶层的 `title`，子状态 `level1.play`。`w.flow.state`、`base`、pot test 的 `expect.flow`、`pot check` 逐个访问的都是路径。
 - 名字按作用域解析：不带点的名字，先找出发状态的子状态，再找它父状态的子状态（兄弟），依次往上直到顶层。带点的名字是从顶层开始的完整路径。
-- `on` 里的目标从声明它的状态出发解析；`w.goto` 从当前状态（含叠加状态）出发解析。所以每关都可以有同名的 `intro`、`play`、`clear`，`on: { goal: 'clear' }` 找到的是本关的 clear；用函数生成每关的子状态（关卡模板）即可复用。
-- 进入一个有子状态的状态时，按 `start` 一路下降到叶子状态。当前非叠加状态（base）总是叶子。
-- 事件冒泡：非叠加状态时从叶子往上找第一个声明了这个事件的状态；叠加状态时只看叠加状态自己的 `on`（暂停菜单不会触发底下状态的事件，同 16.2）。
-- 保留目标 `'^'`（回到底下的状态）：只能写在叠加状态的 `on` 里（`on: { resume: '^' }`），或在叠加状态激活时 `w.goto('^')`。效果是回到 base，属于恢复（23.5 第 1 条）：不重建、不调 `enter`，事件载荷忽略，`w.goto('^', 参数)` 报错。回到的是 base，不是上一个叠加状态。有了它，暂停菜单可以放在顶层：任意关卡、任意子状态里 `on: { pause: 'paused' }` 往外解析到顶层的 paused，`resume: '^'` 回到原处。非叠加状态激活时调 `w.goto('^')` 报错“只有叠加状态激活时才能回到底下的状态”。
-- `checkFlow` 递归校验：状态名是标识符；`on` 的目标能解析到（`'^'` 只允许出现在叠加状态里）；`start` 是自己的非叠加子状态；顶层 `start` 不能是叠加状态；叠加状态没有 `states`、`scene`、`vars`；`scene`、`ui`、`enter`、`exit` 是函数。
+- `on` 里的目标从声明它的状态出发解析；`w.goto` 从当前状态（含暂停状态）出发解析。所以每关都可以有同名的 `intro`、`play`、`clear`，`on: { goal: 'clear' }` 找到的是本关的 clear；用函数生成每关的子状态（关卡模板）即可复用。
+- 进入一个有子状态的状态时，按 `start` 一路下降到叶子状态。当前非暂停状态（base）总是叶子。
+- 事件冒泡：非暂停状态时从叶子往上找第一个声明了这个事件的状态；暂停状态时只看暂停状态自己的 `on`（暂停菜单不会触发底下状态的事件，同 16.2）。
+- 保留目标 `'^'`（回到底下的状态）：只能写在暂停状态的 `on` 里（`on: { resume: '^' }`），或在暂停状态激活时 `w.goto('^')`。效果是回到 base，属于恢复（23.5 第 1 条）：不重建、不调 `enter`，事件载荷忽略，`w.goto('^', 参数)` 报错。回到的是 base，不是上一个暂停状态。有了它，暂停菜单可以放在顶层：任意关卡、任意子状态里 `on: { pause: 'paused' }` 往外解析到顶层的 paused，`resume: '^'` 回到原处。非暂停状态激活时调 `w.goto('^')` 报错“只有暂停状态激活时才能回到底下的状态”。
+- `checkFlow` 递归校验：状态名是标识符；`on` 的目标能解析到（`'^'` 只允许出现在暂停状态里）；`start` 是自己的非暂停子状态；顶层 `start` 不能是暂停状态；暂停状态没有 `states`、`scene`、`vars`；`scene`、`ui`、`enter`、`exit` 是函数。
 
 ### 23.5 切换
 
 请求切到状态 T（`w.goto` 或事件）时：
 
-1. T 是叠加状态：只改 `state` 与 `params`，不重建，同 16.2。当前在叠加状态、T 正是 base 且不带参数：恢复，同 16.2。`'^'` 就是“T 取 base、不带参数”的简写，所以总是恢复。
-2. 否则按 `start` 从 T 下降到叶子 L，得到新链（从顶层到 L 的路径）。旧链是旧 base 的链（叠加状态不算）。
+1. T 是暂停状态：只改 `state` 与 `params`，不重建，同 16.2。当前在暂停状态、T 正是 base 且不带参数：恢复，同 16.2。`'^'` 就是“T 取 base、不带参数”的简写，所以总是恢复。
+2. 否则按 `start` 从 T 下降到叶子 L，得到新链（从顶层到 L 的路径）。旧链是旧 base 的链（暂停状态不算）。
 3. 保留层数 k = min(新旧链的公共前缀长度, T 在新链里的下标)。也就是说 T 本身与它下面的状态一定重新进入（`goto('level1')` 是重开本关，play 里 `retry: 'play'` 是重开 play），T 的祖先如果本来就在链上则保留。冷启动校正（状态已不在 flow 里时的强制切换）k 为 0。
 4. 离开的状态是旧链第 k 层起的部分，进入的状态是新链第 k 层起的部分。按顺序：
    - 离开的状态自下而上调 `exit`。
@@ -2895,14 +2895,14 @@ defineGame({
 
 ### 23.7 controls 分层
 
-- 生效的键位 = 缺省映射、kits、游戏的 controls（这三层同 17.2，合成后由 `setControls` 交给 World），再依次叠上当前链上各状态的 controls，叠加状态激活时最后叠上它的。轴、动作按名字覆盖，触屏布局用 `mergeTouch`（按钮按名字覆盖，写 null 删掉）。
+- 生效的键位 = 缺省映射、kits、游戏的 controls（这三层同 17.2，合成后由 `setControls` 交给 World），再依次叠上当前链上各状态的 controls，暂停状态激活时最后叠上它的。轴、动作按名字覆盖，触屏布局用 `mergeTouch`（按钮按名字覆盖，写 null 删掉）。
 - 轴映射为空串表示屏蔽：`controls: { axes: { move: '' } }` 时本步 move 轴恒为零；动作映射为空数组表示屏蔽。屏蔽对 pot test、录像注入的指令同样生效（录下的指令本来就是零），这样“开场横幅期间不能动”可以测。
 - 屏蔽的动作，其触屏按钮在合成时一并去掉（不用在状态里再写 `buttons: { fwd: null }`），离开该状态后按钮恢复；`pot check` 因此也不会报“触屏按钮没有可用的键”。
 - World 在设置 controls、设置 flow、状态变化后重新合成，只在动作或触屏布局变化时调 `ctx.input.touchControls`。`w.controls` 是合成结果，`controlsBase` 是游戏设的那层（defineGame 撤销时按它判断是不是自己设的）。
 
 ### 23.8 ui 叠加
 
-每帧依次画：游戏级 ui、当前链上各状态的 ui（自上而下）、叠加状态的 ui。各层包在以状态路径为 key 的片段里，焦点、滚动位置按层分开记，某层出错只跳过这一层。没有任何状态写 ui 时直接画游戏级 ui，key 路径与原来相同。
+每帧依次画：游戏级 ui、当前链上各状态的 ui（自上而下）、暂停状态的 ui。各层包在以状态路径为 key 的片段里，焦点、滚动位置按层分开记，某层出错只跳过这一层。没有任何状态写 ui 时直接画游戏级 ui，key 路径与原来相同。
 
 ### 23.9 vars 作用域
 
@@ -2913,10 +2913,10 @@ defineGame({
 
 ### 23.10 w.flow 与 scene 的参数
 
-- `w.flow` 增加 `path`：当前链（从顶层到 base），叠加状态激活时末尾再加上它，例如 `['level1', 'level1.play', 'level1.clear']`。判断“是否在第 1 关”写 `w.flow.path.includes('level1')`。
-- `w.flow.params`：非叠加状态时为链上各层参数从上到下合并的结果（`goto('match', { map })` 之后在 `match.live` 里也读得到 `map`）；叠加状态时为它自己的参数，同 16.2。
+- `w.flow` 增加 `path`：当前链（从顶层到 base），暂停状态激活时末尾再加上它，例如 `['level1', 'level1.play', 'level1.clear']`。判断“是否在第 1 关”写 `w.flow.path.includes('level1')`。
+- `w.flow.params`：非暂停状态时为链上各层参数从上到下合并的结果（`goto('match', { map })` 之后在 `match.live` 里也读得到 `map`）；暂停状态时为它自己的参数，同 16.2。
 - 游戏级 scene 的 `s.params` 为整条链合并的参数；状态的 scene 的 `s.params` 为从顶层合并到该状态的参数。`s.state` 都是叶子路径。
-- `flowStates` 返回所有状态的路径（含子状态与叠加状态），`pot check` 逐个求值；不带参数也要能求值（参数给缺省值）。
+- `flowStates` 返回所有状态的路径（含子状态与暂停状态），`pot check` 逐个求值；不带参数也要能求值（参数给缺省值）。
 
 ### 23.11 兼容性
 
@@ -2924,8 +2924,8 @@ defineGame({
 
 ### 23.12 示例游戏
 
-- `games/levels-tsx`（闯关）：标题，三关，结束。每关用同一个关卡模板生成子状态 intro（横幅，屏蔽移动）、play、clear（叠加结算）、paused（叠加暂停，`resume: '^'`）。草地关用 topdown 移动；迷宫关有危险地砖，踩到回起点、失误加一；第三关换成坦克式操控（左右转向、前后移动，带自己的触屏按钮）。关卡变量（本关用时、失误）进入时重置，游戏级变量（总用时、总失误）跨关累计，结束界面显示汇总。过关条件都是走到终点。
-- `games/lobby-tsx`（房间对战）：标题，大厅（父状态带顶栏；子状态 maps 选地图、room 调 bot 数后开始），对局 `match` 以参数接收地图名和 bot 数，地图来自 `data/maps.json`；对局内 warmup（倒计时，不能动）、live（先到旗子的赢）、over（叠加记分板，回房间或再来一局）。暂停 paused 放在顶层：`match.live` 的 `pause: 'paused'` 往外解析到它，`resume: '^'` 回到 live，`leave: 'lobby.room'` 回房间。选过的地图、bot 数存在游戏级 vars（GameInstance）里，回到房间时还在。
+- `games/levels-tsx`（闯关）：标题，三关，结束。每关用同一个关卡模板生成子状态 intro（横幅，屏蔽移动）、play、clear（结算，暂停状态）、paused（暂停菜单，暂停状态，`resume: '^'`）。草地关用 topdown 移动；迷宫关有危险地砖，踩到回起点、失误加一；第三关换成坦克式操控（左右转向、前后移动，带自己的触屏按钮）。关卡变量（本关用时、失误）进入时重置，游戏级变量（总用时、总失误）跨关累计，结束界面显示汇总。过关条件都是走到终点。
+- `games/lobby-tsx`（房间对战）：标题，大厅（父状态带顶栏；子状态 maps 选地图、room 调 bot 数后开始），对局 `match` 以参数接收地图名和 bot 数，地图来自 `data/maps.json`；对局内 warmup（倒计时，不能动）、live（先到旗子的赢）、over（记分板，暂停状态，回房间或再来一局）。暂停 paused 放在顶层：`match.live` 的 `pause: 'paused'` 往外解析到它，`resume: '^'` 回到 live，`leave: 'lobby.room'` 回房间。选过的地图、bot 数存在游戏级 vars（GameInstance）里，回到房间时还在。
 - saltline 的阶段迁成 `play` 的子状态（原为 `vars.sl.phase`，19 章第 6 步）：
 
   ```ts
@@ -2937,7 +2937,7 @@ defineGame({
   } }
   ```
 
-  - 子状态都不带 scene：游戏级 scene 在子状态之间切换时只按参数对比，玩家、敌人、弹道都不动，导演的 `init` 也不重跑，与原来改 `sl.phase` 的效果相同。dead、complete 仍然不是叠加状态（敌人照常移动、弹道飞完）。
+  - 子状态都不带 scene：游戏级 scene 在子状态之间切换时只按参数对比，玩家、敌人、弹道都不动，导演的 `init` 也不重跑，与原来改 `sl.phase` 的效果相同。dead、complete 仍然不是暂停状态（敌人照常移动、弹道飞完）。
   - 导演切阶段改为 `w.goto('play.playing')` 等，同时把 `sl.t` 清零。`goto` 在步末应用，原来改完 `sl.phase` 也是本步直接 return，所以下一步看到的阶段与原来一致。导演的 `init` 只在进入 `play`（自动下降到 `play.intro`）或 `title` 时跑，判断用 `w.flow.path[0]`，重试读 `w.flow.params.mode`（链上合并的参数）。
   - `phaseOf(w)`：flow 状态为 title、paused 时就是它；否则取 base 的第二段（`play.dead` → dead），没有 flow 时为 playing。hud、menu、audio、玩家积木照旧用它，不用改。
   - 继续游戏必须用 `'^'`：base 是 `play.playing` 这类叶子，写 `slResume: 'play'` 会被当成重新进入 play。`slRestart` 从暂停发出时目标是 `play`，与 base 不同，所以带不带载荷都是重新进入（原来必须带载荷）。

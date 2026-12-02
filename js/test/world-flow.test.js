@@ -69,7 +69,7 @@ test('flow：从 start 开始；事件切换状态时场景重建、enter 被调
   assert.equal(w(runtime).vars.enters, 1)
 })
 
-test('flow：叠加状态不重建场景、模拟暂停、tick 不走；恢复后接着玩', async () => {
+test('flow：暂停状态不重建场景、模拟暂停、tick 不走；恢复后接着玩', async () => {
   const { runtime, engine } = await start()
   w(runtime).goto('play')
   step(runtime)
@@ -85,7 +85,7 @@ test('flow：叠加状态不重建场景、模拟暂停、tick 不走；恢复�
   step(runtime, 20)
   assert.equal(player(runtime).pos[0], x, '暂停时不动')
   assert.equal(w(runtime).tick, tick, 'tick 不走')
-  assert.ok(w(runtime).get(spawned.id), '叠加状态不清 spawn 的实体')
+  assert.ok(w(runtime).get(spawned.id), '暂停状态不清 spawn 的实体')
   w(runtime).emit('resume')
   step(runtime, 5)
   assert.equal(w(runtime).flow.state, 'play')
@@ -94,7 +94,7 @@ test('flow：叠加状态不重建场景、模拟暂停、tick 不走；恢复�
   assert.ok(w(runtime).get(spawned.id))
 })
 
-test('flow：从叠加状态进入别的状态会重建，spawn 的实体被清', async () => {
+test('flow：从暂停状态进入别的状态会重建，spawn 的实体被清', async () => {
   const { runtime } = await start()
   w(runtime).goto('play')
   step(runtime)
@@ -127,7 +127,7 @@ test('flow：事件的普通对象 payload 作为 params；带参数再进入同
   step(runtime)
   w(runtime).goto('play', { level: 2 })
   step(runtime)
-  assert.equal(w(runtime).vars.enters, 3, '叠加状态下带参数回到 base 是进入')
+  assert.equal(w(runtime).vars.enters, 3, '暂停状态下带参数回到 base 是进入')
 })
 
 test('flow：一步里多次 goto 以最后一次为准；未知状态与无 flow 时报错', async () => {

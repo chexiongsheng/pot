@@ -75,7 +75,7 @@ controls: {
 ```
 
 - `atmosphere.preset`：`dusk`（缺省，黄昏）、`overcast`（阴天）、`night`（夜）。`sun`、`sky`、`ambient`、`fog`、`post` 五节按字段覆盖预设；`reflection`（0..1）开平面反射。预设里没有雨，不放 `weather` 就是干的。
-- `weather`：`rain`（0..1）为雨量，`wetness`、`puddles` 缺省跟雨量走（湿度 `min(1, rain × 2)`、积水等于雨量），显式写的优先；`rainColor`、`wind`；`sound` 为雨量 1 时的雨声音量（缺省 0.78，叠加状态如暂停时压低）；`lightning` 为 null 时不打雷，有值时按 `w.rand` 排期，到点发 `lightning` 事件并按 `delay` 放雷声（`lightning.sound` 缺省 true），积木状态 `active` 设为 false 可暂停。地图自己画的雨幕、积水用 `currentWeather(w)` 读雨量与湿度（没有天气时为 undefined）。一个场景只放一个。
+- `weather`：`rain`（0..1）为雨量，`wetness`、`puddles` 缺省跟雨量走（湿度 `min(1, rain × 2)`、积水等于雨量），显式写的优先；`rainColor`、`wind`；`sound` 为雨量 1 时的雨声音量（缺省 0.78，暂停状态时压低）；`lightning` 为 null 时不打雷，有值时按 `w.rand` 排期，到点发 `lightning` 事件并按 `delay` 放雷声（`lightning.sound` 缺省 true），积木状态 `active` 设为 false 可暂停。地图自己画的雨幕、积水用 `currentWeather(w)` 读雨量与湿度（没有天气时为 undefined）。一个场景只放一个。
 - `surface`：`kind`、`scale` 同 `shape`；`material` 为预设名（`wetGround`、`metal`、`concrete`）或材质参数对象；`color` 为 null 时取预设颜色。
 - 想按关卡或天气切换：`scene` 不能读 `w.vars`，用流程状态决定写哪个预设，并让 `key` 随之变化（如 `key={'env-' + s.state}`），旧环境会先还原再建新的。
 - 预设与材质是 `presets`、`materials` 导出，可以读来做自己的组合；名字写错时报“未知的预设 X，可用 …”。
@@ -130,15 +130,15 @@ flow: {
   states: {
     title:  { on: { start: 'play' } },                       // 事件名 → 目标状态
     play:   { on: { pause: 'paused', allCoins: 'over' }, enter: (w) => { w.vars.score = 0 } },
-    paused: { pause: true, on: { resume: 'play', quit: 'title' } }, // 叠加状态：不重建场景，模拟暂停
+    paused: { pause: true, on: { resume: 'play', quit: 'title' } }, // 暂停状态：不重建场景，模拟暂停
     over:   { on: { again: 'play', quit: 'title' } },
   },
 }
 ```
 
 - 自定义事件先交给规则，再查当前状态的 `on`；payload 是普通对象时成为新状态的 `params`（`w.flow.params`、`s.params`）。
-- “进入”一个非叠加状态会清掉 `w.spawn` 的实体、按新状态重新求值 `scene`，然后调 `enter`。从叠加状态回到原状态（不带参数）是“恢复”，场景不动。
-- `w.flow.state` 是当前状态（含叠加），`w.flow.base` 是场景所按的状态，`w.flow.path` 是从顶层到当前的状态链。
+- “进入”一个非暂停状态会清掉 `w.spawn` 的实体、按新状态重新求值 `scene`，然后调 `enter`。从暂停状态回到原状态（不带参数）是“恢复”，场景不动。
+- `w.flow.state` 是当前状态（含暂停状态），`w.flow.base` 是场景所按的状态，`w.flow.path` 是从顶层到当前的状态链。
 - `w.goto` 在步末应用，一步里多次以最后一次为准。流程状态存在 state 里，热重载保留。
 - 标了 `keep` 的实体在“进入”时保留：新状态的场景里还有同一 key 就只更新变了的属性（积木状态不动），没有了才删。每个状态都有、重建又贵的东西（地图几何、环境、大量静态碰撞盒）标上它，开局和重试就不会卡一两秒。
 - 一局的进度、要跨“进入”保留的东西放 `vars`；“进入”时要重置的放积木状态或在 `init` 里重置（`init` 在实体创建时调用，场景重建时自然执行）。
@@ -157,7 +157,7 @@ const level = (n: number, next: string): FlowStateDef => ({
   states: {
     intro: { controls: { axes: { move: '' } }, on: { go: 'play' } }, // 空串/空数组 = 屏蔽
     play:  { on: { goal: 'clear', pause: 'paused' } },
-    clear: { pause: true, on: { next } },                  // 叠加结算
+    clear: { pause: true, on: { next } },                  // 暂停状态：结算
     paused: { pause: true, on: { resume: '^' } },          // '^'：回到底下的状态（恢复）
   },
 })
@@ -165,14 +165,14 @@ flow: { start: 'title', states: { title: {...}, level1: level(1, 'level2'), leve
 ```
 
 - 路径用点号：`level1.play`。`on` 的目标从声明它的状态往外按作用域找（模板里写 `'play'` 解析到本关的），`w.goto` 从当前状态往外找；写全路径（`'lobby.room'`）则直接用。
-- 进入父状态自动下降到 `start` 子状态。事件从叶子往上冒泡到第一个声明它的状态；叠加状态只看自己的 `on`。
+- 进入父状态自动下降到 `start` 子状态。事件从叶子往上冒泡到第一个声明它的状态；暂停状态只看自己的 `on`。
 - 切换只重建变了的那部分：兄弟子状态之间切换，父状态的场景、vars 不动，不调父的 `enter`/`exit`；`goto` 父状态本身（重开本关）则整条重新进入。`exit` 自下而上，`enter` 自上而下。
-- 键位、界面按链分层：游戏 → 链上各状态 → 叠加状态。轴映射 `''`、动作映射 `[]` 屏蔽该输入（`pot test` 注入的也屏蔽），屏蔽的动作其触屏按钮自动隐藏。
+- 键位、界面按链分层：游戏 → 链上各状态 → 暂停状态。轴映射 `''`、动作映射 `[]` 屏蔽该输入（`pot test` 注入的也屏蔽），屏蔽的动作其触屏按钮自动隐藏。
 - `w.spawn` 的实体归属到链上最深的、带 `scene` 的状态，离开它时删除。
-- `w.flow.path` 是当前链（如 `['level1', 'level1.play']`）；`w.flow.params` 是链上各层参数合并的结果（`goto('match', { map })` 后在 `match.live` 也读得到），叠加状态时只有它自己的。
+- `w.flow.path` 是当前链（如 `['level1', 'level1.play']`）；`w.flow.params` 是链上各层参数合并的结果（`goto('match', { map })` 后在 `match.live` 也读得到），暂停状态时只有它自己的。
 - 状态 scene 不带参数也要能求值（`pot check` 逐个状态求值），参数给缺省值。
 - 跨状态保留的选择（选的地图、bot 数、累计成绩）放游戏级 `vars`。
-- 叠加状态的 `on` 里写 `'^'`（或叠加状态激活时 `w.goto('^')`）表示回到底下的状态（base），是恢复，载荷忽略。所以暂停菜单可以放在顶层，任意关卡、子状态里 `pause: 'paused'` 都往外解析到它。`'^'` 只能写在叠加状态里；非叠加状态时 `w.goto('^')` 或带参数都报错。子状态多的游戏（base 是 `play.intro` 这类叶子）恢复必须用 `'^'`：写 `resume: 'play'` 会被当成重新进入 play。
+- 暂停状态的 `on` 里写 `'^'`（或暂停状态激活时 `w.goto('^')`）表示回到底下的状态（base），是恢复，载荷忽略。所以暂停菜单可以放在顶层，任意关卡、子状态里 `pause: 'paused'` 都往外解析到它。`'^'` 只能写在暂停状态里；非暂停状态时 `w.goto('^')` 或带参数都报错。子状态多的游戏（base 是 `play.intro` 这类叶子）恢复必须用 `'^'`：写 `resume: 'play'` 会被当成重新进入 play。
 - 示例：`games/levels-tsx`（关卡模板、坦克式操控换键位）、`games/lobby-tsx`（大厅父状态 + 选图/房间子状态，对局 warmup/live/over，顶层 paused 用 `'^'`）。
 
 ## 界面

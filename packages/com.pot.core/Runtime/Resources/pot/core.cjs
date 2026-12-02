@@ -10839,7 +10839,7 @@ TS：${r.layout.text}
   function verifyNative(w, state, block, options = {}) {
     const reason = w.nativeBlocks.reason(block);
     if (reason) throw new Error(reason);
-    if (w.overlayActive) throw new Error("当前处于叠加状态（模拟不走），先恢复再 verify");
+    if (w.overlayActive) throw new Error("当前处于暂停状态（模拟不走），先恢复再 verify");
     const steps = options.steps ?? options.script?.steps ?? 600;
     if (!Number.isInteger(steps) || steps <= 0) throw new Error(`steps 必须是正整数，收到 ${JSON.stringify(steps)}`);
     const tolerance = options.tolerance ?? 1e-9;
@@ -11028,26 +11028,26 @@ TS：${r.layout.text}
       if (s.controls !== void 0 && (!s.controls || typeof s.controls !== "object")) fail(`的状态 ${p} 的 controls 必须是对象`);
       if (s.pause) {
         for (const key of ["states", "scene", "vars"]) {
-          if (s[key] !== void 0) fail(`的叠加状态 ${p} 不能有 ${key}`);
+          if (s[key] !== void 0) fail(`的暂停状态 ${p} 不能有 ${key}`);
         }
       }
       if (s.states !== void 0) {
         checkStates(s.states, `的状态 ${p} `);
         if (s.start !== void 0 && (typeof s.start !== "string" || !(s.start in s.states))) fail(`的状态 ${p} 的 start ${JSON.stringify(s.start)} 不是它的子状态`);
-        if (!node.start) fail(`的状态 ${p} 至少要有一个非叠加子状态`);
-        if (index.states.get(node.start).def.pause) fail(`的状态 ${p} 的 start 不能是叠加状态（pause）`);
+        if (!node.start) fail(`的状态 ${p} 至少要有一个非暂停子状态`);
+        if (index.states.get(node.start).def.pause) fail(`的状态 ${p} 的 start 不能是暂停状态（pause）`);
       } else if (s.start !== void 0) fail(`的状态 ${p} 没有 states，不能写 start`);
       for (const [event, target] of Object.entries(s.on ?? {})) {
         if (!NAME.test(event)) fail(`的状态 ${p} 的事件名 ${JSON.stringify(event)} 必须是标识符`);
         if (target === BACK) {
-          if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有叠加状态（pause）才能回到底下的状态`);
+          if (!s.pause) fail(`的状态 ${p} 在 ${event} 时写了 '^'：只有暂停状态（pause）才能回到底下的状态`);
           continue;
         }
         if (typeof target !== "string" || !resolveState(index, p, target)) fail(`的状态 ${p} 在 ${event} 时切到不存在的状态 ${JSON.stringify(target)}`);
       }
     }
     if (typeof def.start !== "string" || !index.top.includes(def.start)) fail(`的 start ${JSON.stringify(def.start)} 不是已定义的状态`);
-    if (def.states[def.start].pause) fail(`的 start 不能是叠加状态（pause）`);
+    if (def.states[def.start].pause) fail(`的 start 不能是暂停状态（pause）`);
     return def;
   }
   function initialFlow(state = "play") {
@@ -11314,7 +11314,7 @@ ${f.base}` : "";
       this._root.input.touchControls(touch, actions);
     }
     // ---------------------------------------------------------------- 流程（16.2、23）
-    /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（叠加状态时为它自己的） */
+    /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的） */
     get flow() {
       const f = raw(this).data.flow ?? initialFlow();
       const chain = chainOf(f.base);
@@ -11333,7 +11333,7 @@ ${f.base}` : "";
         chain: chain.map((path, i) => ({ path, params: clone(mergedParams(f, i + 1)) }))
       };
     }
-    /** flow 里定义的全部状态路径（含子状态与叠加状态；没有 flow 时为空）；pot check 用它逐个求值 */
+    /** flow 里定义的全部状态路径（含子状态与暂停状态；没有 flow 时为空）；pot check 用它逐个求值 */
     get flowStates() {
       return this._flowOwner ? [...this._flowOwner.index.states.keys()] : [];
     }
@@ -11368,12 +11368,12 @@ ${f.base}` : "";
         this._refreshControls(false);
       };
     }
-    /** 请求切换流程状态（名字从当前状态出发解析，23.4；叠加状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
+    /** 请求切换流程状态（名字从当前状态出发解析，23.4；暂停状态激活时 '^' 回到底下的状态）：步内调用时在本步末尾应用，否则在下一步开始时应用；一步里多次调用以最后一次为准 */
     goto(name, params) {
       const owner = this._flowOwner;
       if (!owner) throw new Error("w.goto：游戏没有定义 flow");
       if (name === BACK) {
-        if (!this._overlay()) throw new Error("w.goto('^')：只有叠加状态激活时才能回到底下的状态");
+        if (!this._overlay()) throw new Error("w.goto('^')：只有暂停状态激活时才能回到底下的状态");
         if (params !== void 0) throw new Error("w.goto('^') 是恢复，不能带参数");
         this._goto = { name: this.data.flow.base, params: void 0 };
         return;
@@ -11394,13 +11394,13 @@ ${f.base}` : "";
         };
       }, "world.onFlowEnter");
     }
-    /** 当前是否处于叠加状态（模拟暂停） */
+    /** 当前是否处于暂停状态（模拟暂停） */
     _overlay() {
       const owner = this._flowOwner;
       const f = this.data.flow;
       return !!owner && !!f && !!owner.index.states.get(f.state)?.def.pause;
     }
-    /** 自定义事件触发的流程切换：非叠加状态从叶子往上找声明了它的状态，叠加状态只看自己（23.4） */
+    /** 自定义事件触发的流程切换：非暂停状态从叶子往上找声明了它的状态，暂停状态只看自己（23.4） */
     _flowEvent(name, payload) {
       const owner = this._flowOwner;
       const f = this.data.flow;
@@ -11661,7 +11661,7 @@ ${f.base}` : "";
     get commandSource() {
       return this._source;
     }
-    /** 是否处于叠加状态（模拟不走） */
+    /** 是否处于暂停状态（模拟不走） */
     get overlayActive() {
       return !!raw(this)._overlay();
     }
@@ -11975,7 +11975,7 @@ ${f.base}` : "";
         if (this._source === source) this._source = null;
       };
     }
-    /** 开始录制：从下一个固定步起记下每一步的指令（叠加状态下的步也记） */
+    /** 开始录制：从下一个固定步起记下每一步的指令（暂停状态下的步也记） */
     startRecording() {
       this._recording = { start: this.data.tick, steps: [] };
     }

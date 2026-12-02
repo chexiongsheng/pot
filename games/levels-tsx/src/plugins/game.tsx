@@ -2,7 +2,7 @@
  * 闯关示例（004 第 23.12 节）：标题 → 三关 → 结束。
  *
  * - 每关是一个带 scene、ui、controls、vars 的状态，用 level() 模板生成同样的子状态：
- *   intro（横幅，屏蔽移动，1 秒后自动开始）、play、clear（叠加结算）、paused（叠加暂停）。
+ *   intro（横幅，屏蔽移动，1 秒后自动开始）、play、clear（结算）、paused（暂停菜单），这两个都是暂停状态。
  * - 子状态里的 'play'、'clear' 按作用域解析到本关的，所以三关共用一个模板。
  * - 关卡变量 lvlTime、lvlMiss 进入本关时重置；游戏变量 totalTime、totalMiss 跨关累计。
  * - 第三关换成坦克式操控：屏蔽 move 轴，改用 left/right/fwd/back 四个动作，带自己的触屏按钮。
