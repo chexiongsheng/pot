@@ -36,7 +36,8 @@ interface Active {
 }
 
 export class NativeBlocks {
-  mode: NativeMode = 'auto'
+  /** 默认 off：所有积木都跑 TS 实现，两宿主一致。要用宿主的原生实现时设 w.native = 'auto'；verify 不受影响，仍对比两种实现 */
+  mode: NativeMode = 'off'
   private _impls: Map<string, NativeImpl> | null = null
   private _version = -1
   private _active = new Map<string, Active>()

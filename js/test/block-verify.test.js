@@ -45,6 +45,8 @@ async function start(setupHost) {
     [GAME, SOURCE],
   ]), setupHost ? { setupHost } : {})
   assert.deepEqual(g.runtime.failures, [])
+  // 缺省是 off（用 TS）；有假原生实现时打开，便于测恢复后仍走原生
+  if (setupHost) g.runtime.root.world.native = 'auto'
   for (let i = 0; i < 5; i++) g.runtime.tick(1 / 60)
   return g
 }
@@ -76,6 +78,22 @@ test('verify：两种实现逐位一致时 identical，World 数据、指令来�
   // 恢复后照常运行，仍走原生实现
   g.runtime.tick(1 / 60)
   assert.deepEqual(w.inspect().native, ['moveTopdown'])
+})
+
+test('verify：缺省 off 时照样对比两种实现，结束后恢复 off', async () => {
+  const setup = fake()
+  const g = await startGame(new Map([
+    ['manifest.json', JSON.stringify({ id: 'verify.test', plugins: ['game'] })],
+    [GAME, SOURCE],
+  ]), { setupHost: setup })
+  const w = g.runtime.root.world
+  assert.equal(w.native, 'off')
+  const r = w.verifyNative('moveTopdown', { script: SCRIPT })
+  assert.equal(r.identical, true, JSON.stringify(r))
+  assert.equal(r.changedSteps, 100)
+  assert.equal(w.native, 'off')
+  g.runtime.tick(1 / 60)
+  assert.deepEqual(w.inspect().native, [])
 })
 
 test('verify：有偏差时给出第一个不同的步、实体与字段，以及各字段最大偏差', async () => {

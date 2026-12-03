@@ -10913,7 +10913,8 @@ ${lines.join("\n")}
     constructor(_env, _host) {
       __publicField(this, "_env", _env);
       __publicField(this, "_host", _host);
-      __publicField(this, "mode", "auto");
+      /** 默认 off：所有积木都跑 TS 实现，两宿主一致。要用宿主的原生实现时设 w.native = 'auto'；verify 不受影响，仍对比两种实现 */
+      __publicField(this, "mode", "off");
       __publicField(this, "_impls", null);
       __publicField(this, "_version", -1);
       __publicField(this, "_active", /* @__PURE__ */ new Map());

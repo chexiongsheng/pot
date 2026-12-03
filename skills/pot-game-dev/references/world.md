@@ -219,9 +219,9 @@ const Menu = (p: { title: string; children?: any }) =>
 
 ## 原生积木（C#）
 
-官方积木可以另有 C# 实现，Runner 自动换用，写标签的人不需要知道；结果与 TS 逐位一致。现有：`moveTopdown`（topdown）、`moveFps`（fps）。
+官方积木可以另有 C# 实现，结果与 TS 逐位一致。现有：`moveTopdown`（topdown）、`moveFps`（fps）。缺省不用：`w.native` 缺省为 `'off'`，Unity 与网页都跑 TS 实现；要在 Runner 里换用 C# 实现时设 `w.native = 'auto'`。
 
-- `pot query world` 的 `native` 列出当前走 C# 的积木；`w.native = 'off'` 一律用 TS。游戏覆盖或 eject 了同名积木时用游戏的 TS。
+- `pot query world` 的 `native` 列出当前走 C# 的积木（`off` 时为空）。`auto` 下游戏覆盖或 eject 了同名积木时仍用游戏的 TS。
 - `pot block verify <积木> [--test tests/x.json] [--steps 600]`：在 Runner 里用同一段输入分别跑两种实现，逐步比较，给出第一个不同的步与字段、两种实现的耗时。`changedSteps` 为 0 说明这个积木在这段输入下什么都没做（例如 `active` 为 false、角色已死），要换输入。
 - 有 JIT 的平台上，`moveFps` 这类积木 TS 已经够快（每实体每步约 1 µs），C# 版因为每步要打包、拷贝数据并不更快；它主要为没有 JIT 的平台（iOS）准备。是否用以 verify 的实测为准。
 - `pot blocks --name <积木>` 的 `layout` 是 C# 实现要对上的布局字符串，`layoutError` 说明为什么没有布局。游戏自写的积木目前不能有 C# 实现。

@@ -56,6 +56,8 @@ async function play(native, src = source(), steps = 90) {
     [GAME, src],
   ]), native ? { setupHost: (h) => native.setup(h) } : {})
   assert.deepEqual(g.runtime.failures, [])
+  // 缺省是 off（用 TS），这里要测原生调度，显式打开
+  if (native) g.runtime.root.world.native = 'auto'
   for (let i = 0; i < steps; i++) {
     g.engine.axes.move = i < 40 ? [0.6, 0.8] : i < 70 ? [-1, 0.3] : [0, 0]
     g.runtime.tick(1 / 60)
@@ -75,6 +77,20 @@ test('原生积木：布局与来源都对时按批调用，结果与 TS 逐位�
   assert.deepEqual(nat.pos, ts.pos)
   assert.equal(nat.hash, ts.hash)
   assert.deepEqual(nat.warns, [])
+})
+
+test('原生积木：缺省 off，即使宿主有原生实现也用 TS', async () => {
+  const fake = nativeHost()
+  const g = await startGame(new Map([
+    ['manifest.json', JSON.stringify({ id: 'native.test', plugins: ['game'] })],
+    [GAME, source()],
+  ]), { setupHost: (h) => fake.setup(h) })
+  const w = g.runtime.root.world
+  assert.equal(w.native, 'off')
+  for (let i = 0; i < 10; i++) g.runtime.tick(1 / 60)
+  assert.equal(fake.calls.length, 0)
+  assert.deepEqual(w.inspect().native, [])
+  assert.equal(w.nativeBlocks.reason('moveTopdown'), null, '实现可用，只是没打开')
 })
 
 test('原生积木：w.native = off 时不调用', async () => {

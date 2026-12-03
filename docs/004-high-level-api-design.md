@@ -1827,7 +1827,7 @@ public sealed class MoveTopdownNative : IPotNativeBlock
 - `PotNative`（`[Preserve]` 静态类）在首次调用时用反射收集带 `[PotBlock]` 的类型；`PotNative.Blocks()` 返回 JSON：`[{ name, kit, layout, collision }]`。`Kit` 为空表示系统积木。
 - JS 侧 `Host` 增加可选的 `nativeBlocks?(): string`、`nativeStep?(name, buf: ArrayBuffer): ArrayBuffer`、`nativeBodies?(buf: ArrayBuffer): void`。没有这些方法的宿主（Node、测试）就没有原生实现；测试宿主可以注入 JS 写的“假原生实现”，用来测打包、选择与 verify 的流程。
 - 选择：World 在积木登记表变化后重新计算。一个积木用原生实现，要同时满足：宿主有同名实现；登记表栈顶的来源与实现的 `Kit` 对应（`kit:<名字>`，系统为 `system`），游戏自己覆盖或 eject 了的不用；TS 有布局且与 C# 的布局字符串相同。宿主有同名实现但布局不同时，告警一次，给出两边的字符串，改用 TS。
-- `w.native`：`'auto'`（缺省）或 `'off'`；devtools 与 verify 用它切换。`pot query world` 列出当前使用原生实现的积木。
+- `w.native`：`'auto'` 或 `'off'`（缺省；2026-12-03 起由 `'auto'` 改为 `'off'`，两宿主默认都跑 TS 实现，C# 实现保留，供 verify 与手动开启）；devtools 与 verify 用它切换。`pot query world` 列出当前使用原生实现的积木。
 
 ### 18.5 每步的批量执行
 
