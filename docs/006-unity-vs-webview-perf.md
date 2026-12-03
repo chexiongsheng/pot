@@ -272,3 +272,24 @@ jitless 让 JS 放大约 3 倍。改前的 profile 里，自身耗时前几名�
 - 剩下的 JS 大头是 UI 求值与绘制（hud 每帧重建、`ui.text` / `rect` 的字符串拼接）和 world `_step`，这是下一步可以继续压的地方。
 
 待真机验证：改动一 + 改动二后 iPhone 上的 fps；若仍落后，再看 GPU 帧时间（Xcode GPU 报告），决定是否先做第 5 项。
+
+### 6.4 移动端画质上限与可观测性
+
+上一节的像素比上限与这次的三项画质调整都挂在同一个开关 `MobileCaps` 下：缺省取 `Application.isMobilePlatform`，`-potMobileCaps=1` / `=0` 可在 Mac 上强制打开或关闭，便于对照组测量。
+
+| 项 | 桌面 / Web | 移动端 | 覆盖命令行 |
+|---|---|---|---|
+| SSAO | 按画质档位 | 关 | `-potMobileSsao=1` |
+| 平面反射缩放 | 档位值（0.35 / 0.5 / 0.75） | 夹到 0.25，0 表示不开 | `-potMobilePlanar=` |
+| 阴影级联 | 4 | 2 | `-potMobileCascades=` |
+
+压级联除了夹住游戏下发的 `cascades`，启动时还会把 URP 资源里的默认值（`m_ShadowCascadeCount: 4`）一起压到上限，否则游戏不下发 cascades 的关卡仍是 4 级。平面反射的缩放夹在 `EffectivePlanarScale` 一处，`Configure` 的开关判断与倒影贴图尺寸都用它，因此移动端上报 `scale: 0` 时整条反射路径会关掉，连接口都不再建。
+
+是否真的生效不必只看画面：`PotRender.RenderStats()` 返回当前渲染配置的 JSON（`mobileCaps`、`ssao`、`renderScale`、`shadowCascades`、`planarScale`、`planarRT`），已接进 `pot perf` 的宿主快照 `render` 字段，在运行中的会话里也可以直接 `pot eval "CS.Pot.PotRender.RenderStats()"` 读到。
+
+Mac 上强制移动端开关后实测（960×540 视口，saltline 默认档）：
+
+- 级联：`-potMobileCaps=1` 时 `shadowCascades` 为 2，`=0` 时为 4。
+- 平面反射：手动 `Configure('reflection','{"height":0,"scale":0.5}')` 打开后，移动端 `planarScale` 0.25、`planarRT` 240×135，桌面 0.5、480×270。saltline 默认档 `reflection` 为 0，正常游玩时平面反射不开。
+
+三项都只压移动端，桌面与 Web 的画质路径没有变化，帧率对比仍需 iOS 真机（第 5.2 节的方法）。

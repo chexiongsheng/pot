@@ -91,6 +91,7 @@ namespace Pot
             sb.Append(",\"api\":").Append(Json.Quote(SystemInfo.graphicsDeviceType.ToString()));
             sb.Append(",\"multithreaded\":").Append(SystemInfo.graphicsMultiThreaded ? "true" : "false");
             sb.Append(",\"gfx\":").Append(Json.Quote(PotGfx.FrameStats() ?? ""));
+            sb.Append(",\"render\":").Append(PotRender.RenderStats());
             sb.Append(",\"jsDebugPort\":").Append(PotRuntime.JsDebugPort);
             sb.Append('}');
             return sb.ToString();

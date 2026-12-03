@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -556,6 +557,26 @@ namespace Pot
 
         /// <summary>级联数上限：移动端取 MobileCascades，桌面 4</summary>
         static int CascadeCap => MobileCaps ? Mathf.Min(MobileCascades, 4) : 4;
+
+        /// <summary>
+        /// 当前渲染配置的只读快照（JSON），用于 pot perf 与真机上确认画质上限是否真的生效：
+        /// 级联数、renderScale、移动端上限开关、SSAO、生效的平面反射缩放与倒影贴图尺寸
+        /// </summary>
+        public static string RenderStats()
+        {
+            var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+            var sb = new StringBuilder(256);
+            sb.Append("{\"mobileCaps\":").Append(MobileCaps ? "true" : "false");
+            sb.Append(",\"ssao\":").Append(MobileSsao ? "true" : "false");
+            sb.Append(",\"renderScale\":").Append(asset != null ? asset.renderScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "null");
+            sb.Append(",\"shadowCascades\":").Append(asset != null ? asset.shadowCascadeCount.ToString() : "null");
+            sb.Append(",\"planarScale\":").Append(EffectivePlanarScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            sb.Append(",\"planarRT\":");
+            if (planarRT != null) sb.Append('"').Append(planarRT.width).Append('x').Append(planarRT.height).Append('"');
+            else sb.Append("null");
+            sb.Append('}');
+            return sb.ToString();
+        }
 
         /// <summary>启动时把 URP 资源里的级联数（默认 4）也压到移动端上限，游戏不下发 cascades 时同样生效</summary>
         static void ApplyMobileShadowCaps()
