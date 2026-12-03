@@ -35,6 +35,7 @@ native/pot_gfx/cfg.txt
 native/pot_gfx/build.txt
 native/pot_gfx/build-android/
 native/pot_gfx/build-macos/
+native/pot_gfx/build-ios/
 games/*/.pot/
 runner/Assets/PotGame/
 runner/Builds/
@@ -52,6 +53,7 @@ shot.png
 packages/com.pot.core/Plugins/Windows/x86_64/*.dll
 packages/com.pot.core/Plugins/Android/arm64-v8a/*.so
 packages/com.pot.core/Plugins/macOS/*.bundle/
+packages/com.pot.core/Plugins/iOS/*.a
 
 /*.html
 

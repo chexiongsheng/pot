@@ -4,7 +4,7 @@
  * - stageGame：TS 编译为 bundle.cjs（buildRelease）→ <stage>/game/**，再写 <stage>/release.json 与图标
  * - findUnity：--unity / 环境变量 POT_UNITY / 按 player 工程的 Unity 版本在 Hub 安装目录里找
  * - releaseGame：检查原生库（native.js）→ 暂存 → Unity -batchmode -executeMethod Pot.Build.PotBuild.Build → 汇报产物与日志
- * - releaseRunner：检查原生库 → Unity -batchmode -executeMethod RunnerBuild.BuildWin64|BuildAndroid|BuildMacOS（runner/ 工程）
+ * - releaseRunner：检查原生库 → Unity -batchmode -executeMethod RunnerBuild.BuildWin64|BuildAndroid|BuildMacOS|BuildIOS（runner/ 工程）
  *
  * manifest.json 中与发布相关的字段（都可省略）：
  *   name / id / version          产品名 / 包名缺省来源 / 版本
@@ -35,6 +35,8 @@ const PLATFORMS = {
   android: { unity: 'Android', ext: '.apk' },
   webgl: { unity: 'WebGL', ext: '' },
   macos: { unity: 'OSXUniversal', ext: '.app' },
+  // iOS：Unity 产出 Xcode 工程（目录），签名与打 ipa 在 Xcode / xcodebuild 中完成
+  ios: { unity: 'iOS', ext: '' },
 }
 
 /** 不指定 --platform 时：macOS 主机为 macos，其他为 win64 */
@@ -44,10 +46,15 @@ function defaultPlatform() {
 
 function normalizePlatform(name) {
   const key = String(name ?? '').toLowerCase()
-  const alias = { windows: 'win64', win: 'win64', apk: 'android', web: 'webgl', mac: 'macos', osx: 'macos', darwin: 'macos' }
+  const alias = { windows: 'win64', win: 'win64', apk: 'android', web: 'webgl', mac: 'macos', osx: 'macos', darwin: 'macos', iphone: 'ios', ipad: 'ios' }
   const platform = alias[key] ?? key
-  if (!PLATFORMS[platform]) throw new Error(`不支持的平台：${name}（可选 win64 | android | webgl | macos）`)
+  if (!PLATFORMS[platform]) throw new Error(`不支持的平台：${name}（可选 win64 | android | webgl | macos | ios）`)
   return platform
+}
+
+/** iOS 产物是 Xcode 工程目录，以 Unity-iPhone.xcodeproj 判断是否生成 */
+function iosProjectExists(dir) {
+  return fs.existsSync(path.join(dir, 'Unity-iPhone.xcodeproj'))
 }
 
 /** Java 包名规则：至少两段，每段字母开头、只含字母数字下划线 */
@@ -174,7 +181,7 @@ function projectLocked(project) {
   }
 }
 
-/** 产物路径：win64 → <out>/<文件名>.exe；android → <out>/<文件名>-<版本>.apk；webgl → <out>/ */
+/** 产物路径：win64 → <out>/<文件名>.exe；android → <out>/<文件名>-<版本>.apk；macos → <out>/<文件名>.app；webgl / ios → <out>/（ios 为 Xcode 工程） */
 function outputPath(outDir, platform, config) {
   if (platform === 'win64') return path.join(outDir, `${config.fileName}.exe`)
   if (platform === 'android') return path.join(outDir, `${config.fileName}-${config.version}.apk`)
@@ -258,7 +265,9 @@ async function releaseGame(gameDir, options = {}) {
   })
 
   const seconds = Math.round((Date.now() - started) / 1000)
-  const exists = platform === 'webgl' ? fs.existsSync(path.join(output, 'index.html')) : fs.existsSync(output)
+  const exists = platform === 'webgl' ? fs.existsSync(path.join(output, 'index.html'))
+    : platform === 'ios' ? iosProjectExists(output)
+    : fs.existsSync(output)
   let ok = code === 0 && exists
   const result = { ok, platform, output, log, seconds, config }
   if (ok) {
@@ -295,17 +304,17 @@ async function runUnity({ unity, project, platform, args, log, say }) {
 }
 
 /** Runner 支持的平台 → RunnerBuild 入口 */
-const RUNNER_METHODS = { win64: 'RunnerBuild.BuildWin64', android: 'RunnerBuild.BuildAndroid', macos: 'RunnerBuild.BuildMacOS' }
+const RUNNER_METHODS = { win64: 'RunnerBuild.BuildWin64', android: 'RunnerBuild.BuildAndroid', macos: 'RunnerBuild.BuildMacOS', ios: 'RunnerBuild.BuildIOS' }
 
 /**
  * 构建 Runner（runner/ 工程）。options：{ platform, unity, out, quiet, log }
- * 产物：win64 → <out>/PotRunner.exe；android → <out>/PotRunner.apk；macos → <out>/PotRunner.app
+ * 产物：win64 → <out>/PotRunner.exe；android → <out>/PotRunner.apk；macos → <out>/PotRunner.app；ios → <out>/（Xcode 工程）
  * 返回 { ok, platform, output, log, seconds, errors? }
  */
 async function releaseRunner(options = {}) {
   const started = Date.now()
   const platform = normalizePlatform(options.platform ?? defaultPlatform())
-  if (!RUNNER_METHODS[platform]) throw new Error(`Runner 不支持平台 ${platform}（可选 win64 | android | macos）`)
+  if (!RUNNER_METHODS[platform]) throw new Error(`Runner 不支持平台 ${platform}（可选 win64 | android | macos | ios）`)
   const project = path.join(REPO, 'runner')
   const unity = findUnity(options.unity, project)
   if (projectLocked(project)) throw new Error(`工程 ${project} 正被 Unity 编辑器打开，请先关闭编辑器，或在编辑器里用菜单 pot/Build Runner`)
@@ -313,7 +322,7 @@ async function releaseRunner(options = {}) {
   ensureNative(platform, { unity, quiet: options.quiet })
 
   const outDir = path.resolve(options.out ?? path.join(REPO, 'release/runner', platform))
-  const output = path.join(outDir, `PotRunner${PLATFORMS[platform].ext}`)
+  const output = platform === 'ios' ? outDir : path.join(outDir, `PotRunner${PLATFORMS[platform].ext}`)
   fs.mkdirSync(outDir, { recursive: true })
   const log = path.resolve(options.log ?? path.join(REPO, 'release/runner', `unity-${platform}.log`))
   fs.mkdirSync(path.dirname(log), { recursive: true })
@@ -322,7 +331,7 @@ async function releaseRunner(options = {}) {
   say(`[1/2] Unity 构建 Runner（${PLATFORMS[platform].unity}），日志 ${log}`)
   const code = await runUnity({ unity, project, platform, log, say, args: ['-executeMethod', RUNNER_METHODS[platform], `-potOut=${output}`] })
   const seconds = Math.round((Date.now() - started) / 1000)
-  const ok = code === 0 && fs.existsSync(output)
+  const ok = code === 0 && (platform === 'ios' ? iosProjectExists(output) : fs.existsSync(output))
   const result = { ok, platform, output, log, seconds }
   if (ok) removeDoNotShip(outDir)
   else {

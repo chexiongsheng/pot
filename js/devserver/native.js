@@ -6,6 +6,8 @@
  *   webgl    Plugins/WebGL/pot_gfx/*.cpp|*.h           ← sync-webgl.js 从 native/pot_gfx/src 同步源码（Unity 用 emscripten 编译）
  *   android  Plugins/Android/arm64-v8a/libpot_gfx.so   ← CMake + Unity 自带 NDK + Ninja 精简构建（只有 GLES3 后端，不入库）
  *   macos    Plugins/macOS/pot_gfx.bundle              ← CMake + Xcode 命令行工具（clang）编译，arm64+x86_64 通用包，Metal 后端（不入库）
+ *   ios      Plugins/iOS/libpot_gfx.a                  ← CMake（CMAKE_SYSTEM_NAME=iOS）+ Xcode iPhoneOS SDK 编译 arm64 静态库，
+ *                                                        glslang/SPIRV-Cross 用 libtool 合并进同一个 .a，Metal 后端（不入库）
  *
  * 只检查是否存在，不比较新旧：改了 native/pot_gfx/src 后用 `pot native --platform win64 --force` 重建。
  */
@@ -19,6 +21,9 @@ const PLUGINS = path.join(REPO, 'packages/com.pot.core/Plugins')
 const WIN64_DLL = path.join(PLUGINS, 'Windows/x86_64/pot_gfx.dll')
 const ANDROID_SO = path.join(PLUGINS, 'Android/arm64-v8a/libpot_gfx.so')
 const MACOS_BUNDLE = path.join(PLUGINS, 'macOS/pot_gfx.bundle')
+const IOS_LIB = path.join(PLUGINS, 'iOS/libpot_gfx.a')
+/** iOS 最低版本：cache.cpp 用到 std::filesystem（iOS 13 起可用），与 PotBuild.ConfigureIosGfx 一致 */
+const IOS_MIN_VERSION = '13.0'
 /** 仓库内自带的 Unity PluginAPI 头文件（IUnityInterface.h / IUnityGraphics.h），找不到 Unity 时用它 */
 const BUNDLED_PLUGIN_API = path.join(PLUGINS, 'WebGL/pot_gfx')
 
@@ -33,6 +38,7 @@ function requiredFiles(platform) {
   if (platform === 'webgl') return webglFiles()
   if (platform === 'android') return [ANDROID_SO]
   if (platform === 'macos') return [MACOS_BUNDLE]
+  if (platform === 'ios') return [IOS_LIB]
   return []
 }
 
@@ -131,6 +137,39 @@ function buildMacos(unity, say) {
   fs.cpSync(bundle, MACOS_BUNDLE, { recursive: true })
 }
 
+/** 递归列出目录下的 .a 静态库 */
+function listArchives(dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) listArchives(p, out)
+    else if (e.isFile() && e.name.endsWith('.a')) out.push(p)
+  }
+  return out
+}
+
+/**
+ * iOS：CMake 交叉编译 arm64 静态库（iPhoneOS SDK，Metal 后端 + glslang/SPIRV-Cross 编译器），
+ * 再用 libtool 把 pot_gfx 与依赖的静态库合并成一个 libpot_gfx.a（Unity 只链接 Plugins/iOS 下的这一个文件）
+ */
+function buildIos(unity, say) {
+  if (process.platform !== 'darwin') throw new Error('libpot_gfx.a（iOS）只能在 macOS 上构建（需要 CMake 与 Xcode）')
+  const build = path.join(NATIVE, 'build-ios')
+  const api = pluginApiDir(unity, true)
+  run('cmake', [
+    '-S', NATIVE, '-B', build,
+    '-DCMAKE_SYSTEM_NAME=iOS', '-DCMAKE_OSX_SYSROOT=iphoneos', '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    `-DCMAKE_OSX_DEPLOYMENT_TARGET=${IOS_MIN_VERSION}`, '-DCMAKE_BUILD_TYPE=Release', `-DUNITY_PLUGIN_API=${api}`,
+  ], say)
+  run('cmake', ['--build', build, '--config', 'Release', '--target', 'pot_gfx', '--parallel'], say)
+  const merged = path.join(build, 'libpot_gfx_merged.a')
+  fs.rmSync(merged, { force: true })
+  const archives = listArchives(build)
+  if (!archives.some((f) => path.basename(f) === 'libpot_gfx.a')) throw new Error(`构建完成但没找到 libpot_gfx.a（${build}）`)
+  run('libtool', ['-static', '-no_warning_for_no_symbols', '-o', merged, ...archives], say)
+  fs.mkdirSync(path.dirname(IOS_LIB), { recursive: true })
+  fs.copyFileSync(merged, IOS_LIB)
+}
+
 function syncWebgl(unity) {
   const api = pluginApiDir(unity)
   require('../../native/pot_gfx/sync-webgl').sync(api === BUNDLED_PLUGIN_API ? [] : ['--plugin-api', api])
@@ -178,13 +217,14 @@ function ensureNative(platform, options = {}) {
   else if (platform === 'webgl') syncWebgl(options.unity)
   else if (platform === 'android') buildAndroid(options.unity, say)
   else if (platform === 'macos') buildMacos(options.unity, say)
+  else if (platform === 'ios') buildIos(options.unity, say)
   const still = missingFiles(platform)
   if (still.length) throw new Error(`原生库构建后仍缺少：${still.map(rel).join('、')}`)
   say(`[native] ${platform} 完成（${Math.round((Date.now() - started) / 1000)} 秒）`)
   return { platform, built: true, files: requiredFiles(platform) }
 }
 
-/** native 命令的平台名：release 的平台（win64 / android / webgl）之外再接受 macos（mac / osx） */
+/** native 命令的平台名：与 release 相同（win64 / android / webgl / macos / ios） */
 function normalizeNativePlatform(name) {
   const p = String(name).trim().toLowerCase()
   if (['macos', 'mac', 'osx', 'darwin'].includes(p)) return 'macos'
@@ -196,4 +236,4 @@ function hostPlatform() {
   return process.platform === 'darwin' ? 'macos' : 'win64'
 }
 
-module.exports = { ensureNative, requiredFiles, missingFiles, normalizeNativePlatform, hostPlatform, WIN64_DLL, ANDROID_SO, MACOS_BUNDLE }
+module.exports = { ensureNative, requiredFiles, missingFiles, normalizeNativePlatform, hostPlatform, WIN64_DLL, ANDROID_SO, MACOS_BUNDLE, IOS_LIB }

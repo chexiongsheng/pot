@@ -1,7 +1,8 @@
 // pot_gfx：Unity 原生渲染插件入口与 C 导出（C# 侧 Pot.PotGfx 调用）。
 //
 // 两种构建：
-// - 桌面（CMake）：带 glslang/SPIRV-Cross 编译器和编译缓存（D3D11 先转 HLSL，macOS Metal 先转 MSL）；
+// - 桌面与 iOS（CMake）：带 glslang/SPIRV-Cross 编译器和编译缓存（D3D11 先转 HLSL，macOS/iOS Metal 先转 MSL）；
+//   iOS 是静态库，同 WebGL 一样由 C# 先调 PotGfx_RegisterPlugin 注册渲染插件；
 // - WebGL（__EMSCRIPTEN__，由 Unity 的 emscripten 编译 Plugins/WebGL 下的源码）与 Android（NDK + CMake 精简构建）：
 //   不带编译器，GLES3 后端直接把游戏源码交给驱动编译。WebGL 没有动态库加载，C# 先调 PotGfx_RegisterPlugin 注册渲染插件。
 // Unity 头文件用引号：WebGL 版的头文件和源码在同一目录（桌面版由 CMake 按 UNITY_PLUGIN_API 提供）。
@@ -17,9 +18,26 @@
 #include "backend.h"
 #include "compiler.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+// iOS：静态库（Plugins/iOS/libpot_gfx.a）链进 Xcode 工程，与 WebGL 一样由 C# 调 PotGfx_RegisterPlugin 注册
+#define POT_GFX_IOS 1
+#endif
+#endif
+
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 #define POT_GFX_COMPILER 1
 #include "cache.h"
+#endif
+
+// iOS 所有原生插件静态链接进同一个可执行文件，UnityPluginLoad/Unload 会与其他插件重名，换成带前缀的名字
+#if defined(POT_GFX_IOS)
+#define POT_PLUGIN_LOAD PotGfx_UnityPluginLoad
+#define POT_PLUGIN_UNLOAD PotGfx_UnityPluginUnload
+#else
+#define POT_PLUGIN_LOAD UnityPluginLoad
+#define POT_PLUGIN_UNLOAD UnityPluginUnload
 #endif
 
 using namespace pot;
@@ -59,17 +77,30 @@ static void UNITY_INTERFACE_API OnDeviceEvent(UnityGfxDeviceEventType type) {
     }
 }
 
-extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unityInterfaces) {
+extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API POT_PLUGIN_LOAD(IUnityInterfaces* unityInterfaces) {
     g_unity = unityInterfaces;
     g_graphics = unityInterfaces->Get<IUnityGraphics>();
     g_graphics->RegisterDeviceEventCallback(OnDeviceEvent);
     OnDeviceEvent(kUnityGfxDeviceEventInitialize);
 }
 
-extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload() {
+extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API POT_PLUGIN_UNLOAD() {
     if (g_graphics) g_graphics->UnregisterDeviceEventCallback(OnDeviceEvent);
     OnDeviceEvent(kUnityGfxDeviceEventShutdown);
 }
+
+#if defined(POT_GFX_IOS)
+// Unity iOS 运行库（Trampoline 的 UnityInterface.h）导出的注册函数
+extern "C" void UnityRegisterRenderingPluginV5(void (*loadPlugin)(IUnityInterfaces*), void (*unloadPlugin)());
+
+// iOS：静态链接的插件要自己注册，Unity 随即回调 POT_PLUGIN_LOAD。重复调用无副作用。
+extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API PotGfx_RegisterPlugin() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    UnityRegisterRenderingPluginV5(POT_PLUGIN_LOAD, POT_PLUGIN_UNLOAD);
+}
+#endif
 
 #if defined(__EMSCRIPTEN__)
 typedef void(UNITY_INTERFACE_API* PluginLoadFunc)(IUnityInterfaces* unityInterfaces);

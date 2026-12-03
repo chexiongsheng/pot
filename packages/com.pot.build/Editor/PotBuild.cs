@@ -20,7 +20,7 @@ namespace Pot.Build
     /// 4. 按 release.json 设置 PlayerSettings（名称、公司、包名、版本、图标、方向、窗口）
     /// 5. BuildPipeline.BuildPlayer
     /// 命令行（推荐用 node js/devserver/cli.js release，它会先暂存再调用这里）：
-    ///   Unity -batchmode -quit -projectPath player -buildTarget Win64|Android|WebGL
+    ///   Unity -batchmode -quit -projectPath player -buildTarget Win64|Android|WebGL|OSXUniversal|iOS
     ///         -executeMethod Pot.Build.PotBuild.Build -potStage=暂存目录 | -potGame=游戏目录  [-potTarget=…] [-potOut=…]
     /// </summary>
     public static class PotBuild
@@ -65,7 +65,7 @@ namespace Pot.Build
                 var stage = Arg("potStage");
                 var game = Arg("potGame");
                 if (string.IsNullOrEmpty(stage) && string.IsNullOrEmpty(game))
-                    throw new Exception("用法：-executeMethod Pot.Build.PotBuild.Build -potStage=<暂存目录>|-potGame=<游戏目录> [-potOut=<输出路径>] [-potTarget=Win64|Android|WebGL|OSXUniversal]");
+                    throw new Exception("用法：-executeMethod Pot.Build.PotBuild.Build -potStage=<暂存目录>|-potGame=<游戏目录> [-potOut=<输出路径>] [-potTarget=Win64|Android|WebGL|OSXUniversal|iOS]");
                 var targetArg = Arg("potTarget");
                 var target = string.IsNullOrEmpty(targetArg) ? EditorUserBuildSettings.activeBuildTarget : ParseTarget(targetArg);
                 if (string.IsNullOrEmpty(stage)) stage = StageGame(game);
@@ -331,6 +331,11 @@ namespace Pot.Build
                 PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel24;
             ConfigureAndroidGfx();
 
+            // iOS：IL2CPP + ARM64（Unity 固定），Metal；版本号
+            PlayerSettings.iOS.buildNumber = Math.Max(1, config.versionCode).ToString();
+            PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.iOS, ManagedStrippingLevel.Minimal);
+            ConfigureIosGfx();
+
             // WebGL：gzip + 解压回退（任意静态服务器可直接托管）
             PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.WebGL, ManagedStrippingLevel.Minimal);
             PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
@@ -355,6 +360,8 @@ namespace Pot.Build
                 case BuildTarget.WebGL:
                 case BuildTarget.StandaloneOSX:
                     return null;
+                case BuildTarget.iOS:
+                    return "iOS 运行时着色器为 Metal 后端（arm64 静态库），未在真机上做过完整验证";
                 case BuildTarget.Android:
                     return "Android 运行时着色器只有 GLES3 后端（arm64-v8a），未在真机上做过完整验证";
                 default:
@@ -371,6 +378,25 @@ namespace Pot.Build
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { UnityEngine.Rendering.GraphicsDeviceType.OpenGLES3 });
             PlayerSettings.SetMobileMTRendering(BuildTargetGroup.Android, false);
+        }
+
+        /// <summary>iOS 最低版本：pot_gfx 的编译缓存用 std::filesystem（iOS 13 起可用），与 js/devserver/native.js 的 IOS_MIN_VERSION 一致</summary>
+        public const string IosMinVersion = "13.0";
+
+        /// <summary>
+        /// iOS 的 pot_gfx 后端是 Metal（Plugins/iOS/libpot_gfx.a 静态链接，C# 用 __Internal 调用）；
+        /// 图形 API 固定为 Metal，设备 SDK、ARM64，最低系统版本不低于 13.0
+        /// </summary>
+        public static void ConfigureIosGfx()
+        {
+            PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.iOS, false);
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.iOS, new[] { UnityEngine.Rendering.GraphicsDeviceType.Metal });
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.iOS, ScriptingImplementation.IL2CPP);
+            PlayerSettings.SetArchitecture(NamedBuildTarget.iOS, 1); // 1 = ARM64
+            PlayerSettings.iOS.sdkVersion = iOSSdkVersion.DeviceSDK;
+            Version current;
+            if (!Version.TryParse(PlayerSettings.iOS.targetOSVersionString ?? "", out current) || current < new Version(IosMinVersion))
+                PlayerSettings.iOS.targetOSVersionString = IosMinVersion;
         }
 
         /// <summary>macOS 的 pot_gfx 后端是 Metal；IL2CPP 出 arm64 + x86_64 通用包</summary>
@@ -451,11 +477,12 @@ namespace Pot.Build
                 case BuildTarget.Android: return "android";
                 case BuildTarget.WebGL: return "webgl";
                 case BuildTarget.StandaloneOSX: return "macos";
+                case BuildTarget.iOS: return "ios";
                 default: return target.ToString().ToLowerInvariant();
             }
         }
 
-        /// <summary>BuildPlayer 的输出：Win64 为 exe 文件、Android 为 apk 文件、WebGL 为目录</summary>
+        /// <summary>BuildPlayer 的输出：Win64 为 exe 文件、Android 为 apk 文件、macOS 为 .app、WebGL / iOS 为目录（iOS 是 Xcode 工程）</summary>
         static string OutputExtension(BuildTarget target)
         {
             switch (target)

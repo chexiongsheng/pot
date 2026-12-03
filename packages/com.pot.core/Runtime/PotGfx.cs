@@ -23,8 +23,8 @@ namespace Pot
     [Preserve]
     public static class PotGfx
     {
-#if UNITY_WEBGL && !UNITY_EDITOR
-        // WebGL 没有动态库：插件源码（Plugins/WebGL/pot_gfx）由 emscripten 静态链接，渲染插件要自己注册
+#if (UNITY_WEBGL || UNITY_IOS) && !UNITY_EDITOR
+        // WebGL / iOS 没有动态库：插件静态链接进可执行文件（WebGL 由 emscripten 编译源码，iOS 为 Plugins/iOS/libpot_gfx.a），渲染插件要自己注册
         const string Dll = "__Internal";
         [DllImport(Dll)] static extern void PotGfx_RegisterPlugin();
 #else
@@ -93,7 +93,7 @@ namespace Pot
             {
                 try
                 {
-#if UNITY_WEBGL && !UNITY_EDITOR
+#if (UNITY_WEBGL || UNITY_IOS) && !UNITY_EDITOR
                     PotGfx_RegisterPlugin();
 #endif
                     backendName = Str(PotGfx_Backend());

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 # macOS：默认出 Universal（Apple Silicon 编辑器与 OSXUniversal 播放器都能加载）；10.15 起才有 std::filesystem。
 # project() 之前 APPLE 尚未定义，用宿主判断；交叉编译（Android 工具链）时不设
-if(CMAKE_HOST_APPLE AND NOT CMAKE_TOOLCHAIN_FILE)
+if(CMAKE_HOST_APPLE AND NOT CMAKE_TOOLCHAIN_FILE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "")
 endif()
@@ -82,7 +82,10 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(spirv_cross)
 
-if(APPLE)
+if(IOS)
+    # iOS：Unity 原生插件只能静态链接；glslang/SPIRV-Cross 的静态库由 pot CLI（native.js）用 libtool 合并进 libpot_gfx.a
+    set(POT_GFX_LIB_TYPE STATIC)
+elseif(APPLE)
     set(POT_GFX_LIB_TYPE MODULE)
 else()
     set(POT_GFX_LIB_TYPE SHARED)
@@ -97,8 +100,10 @@ add_library(pot_gfx ${POT_GFX_LIB_TYPE}
     src/cache.h
 )
 if(APPLE)
-    # macOS：Unity 原生插件是 .bundle（MODULE），Metal 后端是 Objective-C++（Unity 的 Metal 接口头文件要求 ObjC）
-    set_target_properties(pot_gfx PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION bundle)
+    # macOS：Unity 原生插件是 .bundle（MODULE）；iOS 是 .a。Metal 后端是 Objective-C++（Unity 的 Metal 接口头文件要求 ObjC）
+    if(NOT IOS)
+        set_target_properties(pot_gfx PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION bundle)
+    endif()
     target_sources(pot_gfx PRIVATE src/backend_metal.mm)
     set_source_files_properties(src/backend_metal.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     target_link_libraries(pot_gfx PRIVATE "-framework Foundation" "-framework Metal")
@@ -115,6 +120,10 @@ if(WIN32)
 endif()
 if(MSVC)
     target_compile_options(pot_gfx PRIVATE /utf-8 /W3)
+endif()
+
+if(IOS)
+    return()
 endif()
 
 add_executable(pot_shaderc src/shaderc.cpp src/compiler.cpp src/reflect.cpp)
