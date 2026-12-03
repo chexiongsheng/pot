@@ -1,0 +1,6 @@
+<linker>
+  <!-- PotFpsOverlay 只通过 RuntimeInitializeOnLoadMethod 自举，没有代码引用它，防止 IL2CPP 高等级裁剪把它删掉 -->
+  <assembly fullname="Assembly-CSharp">
+    <type fullname="Pot.Player.PotFpsOverlay" preserve="all" />
+  </assembly>
+</linker>
