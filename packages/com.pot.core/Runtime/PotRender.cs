@@ -531,12 +531,39 @@ namespace Pot
             return !MobileCaps;
         }
 
+        /// <summary>
+        /// 移动端阴影级联上限：每多一级就多一遍带阴影的几何提交，4 级在高画质下是 App 比网页多画几遍场景的主要来源，
+        /// 移动端收到 2 级。命令行 -potMobileCascades=4 可在真机上放开对比。
+        /// </summary>
+        public static int MobileCascades = ReadMobileCascades();
+
+        static int ReadMobileCascades()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potMobileCascades=", StringComparison.Ordinal)
+                    && int.TryParse(arg.Substring("-potMobileCascades=".Length), out var v))
+                    return Mathf.Clamp(v, 1, 4);
+            return 2;
+        }
+
         /// <summary>按画质档位与像素比上限设置 URP renderScale</summary>
         internal static void ApplyRenderScale()
         {
             var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
             if (asset == null) return;
             asset.renderScale = Mathf.Clamp(baseRenderScale * PixelRatioScale(), 0.25f, 2f);
+        }
+
+        /// <summary>级联数上限：移动端取 MobileCascades，桌面 4</summary>
+        static int CascadeCap => MobileCaps ? Mathf.Min(MobileCascades, 4) : 4;
+
+        /// <summary>启动时把 URP 资源里的级联数（默认 4）也压到移动端上限，游戏不下发 cascades 时同样生效</summary>
+        static void ApplyMobileShadowCaps()
+        {
+            if (!MobileCaps) return;
+            var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+            if (asset == null) return;
+            if (asset.shadowCascadeCount > CascadeCap) asset.shadowCascadeCount = CascadeCap;
         }
 
         static void Quality(string json)
@@ -553,7 +580,7 @@ namespace Pot
             if (Has(cfg.shadowDistance)) asset.shadowDistance = Mathf.Max(0, cfg.shadowDistance);
             if (cfg.msaa >= 0) asset.msaaSampleCount = cfg.msaa >= 8 ? 8 : cfg.msaa >= 4 ? 4 : cfg.msaa >= 2 ? 2 : 1;
             if (cfg.hdr >= 0) asset.supportsHDR = cfg.hdr > 0;
-            if (cfg.cascades > 0) asset.shadowCascadeCount = Mathf.Clamp(cfg.cascades, 1, 4);
+            if (cfg.cascades > 0) asset.shadowCascadeCount = Mathf.Clamp(cfg.cascades, 1, CascadeCap);
             if (cfg.shadowResolution > 0)
             {
                 var prop = typeof(UniversalRenderPipelineAsset).GetProperty("mainLightShadowmapResolution", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -799,6 +826,7 @@ namespace Pot
         {
             baseRenderScale = 1f;
             ApplyRenderScale();
+            ApplyMobileShadowCaps();
             Shader.SetGlobalFloat("_PotFogHeight", 0);
             Shader.SetGlobalFloat("_PotFogBase", 0);
             Shader.SetGlobalFloat("_PotFogSun", 0);
