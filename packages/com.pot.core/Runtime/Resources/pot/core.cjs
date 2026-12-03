@@ -163,6 +163,7 @@ var pot = (() => {
     parseCssColor: () => parseCssColor,
     parseFont: () => parseFont,
     preprocess: () => preprocess,
+    raw: () => raw,
     rayPlane: () => rayPlane,
     resolveConfig: () => resolveConfig,
     runModule: () => runModule,
@@ -1995,6 +1996,10 @@ var pot = (() => {
     }
     return result;
   }
+
+  // runtime/src/proxy.ts
+  var ORIGINAL = /* @__PURE__ */ Symbol.for("cordis.original");
+  var raw = (o) => o?.[ORIGINAL] ?? o;
 
   // runtime/src/clock.ts
   var ClockService = class extends Service {
@@ -11333,8 +11338,6 @@ TS：${r.layout.text}
   }
 
   // runtime/src/world/world.ts
-  var ORIGINAL = /* @__PURE__ */ Symbol.for("cordis.original");
-  var raw = (o) => o[ORIGINAL] ?? o;
   var DEFAULT_CONTROLS = {
     axes: { move: "move", look: "look" },
     actions: { jump: ["space"], fire: ["mouse0"] },
@@ -12712,15 +12715,18 @@ ${f.base}` : "";
       const now = probe ? hostNow(this.host) : void 0;
       const t0 = now ? now() : 0;
       let uiMs = 0;
-      const clock = this.root.clock;
+      const root = this.root;
+      const clock = raw(root.clock);
+      const input = raw(root.input);
+      const ui = raw(root.ui);
       const frame = clock.frame;
-      this.root.loading.pump();
-      this.root.input.beginFrame();
+      raw(root.loading).pump();
+      input.beginFrame();
       clock.tick(dt);
       if (clock.frame !== frame) {
         const u0 = now ? now() : 0;
-        this.root.input.drawTouch(this.root.ui);
-        this.root.ui.flush();
+        input.drawTouch(ui);
+        ui.flush();
         if (now) uiMs = now() - u0;
       }
       if (probe && now) probe(now() - t0, uiMs);
@@ -13671,20 +13677,21 @@ ${f.base}` : "";
           let lastError = "";
           ctx.on("update", () => {
             const local = ctx.state.get(key) ?? {};
+            const screen = raw(ctx.ui);
             const gui = {
               get width() {
-                return ctx.ui.width;
+                return screen.width;
               },
               get height() {
-                return ctx.ui.height;
+                return screen.height;
               },
               local,
               emit,
               get focused() {
                 return local.$focus ?? null;
               },
-              draw: ctx.ui,
-              input: ctx.input,
+              draw: screen,
+              input: raw(ctx.input),
               audio: ctx.audio,
               data: ctx.data
             };
@@ -13719,7 +13726,7 @@ ${f.base}` : "";
               lastError = message;
               tree = makeNode(Fragment, { children: layers }, null, void 0, true);
             }
-            render(tree, { ui: ctx.ui, input: ctx.input, local, emit, capture: capture2 });
+            render(tree, { ui: screen, input: gui.input, local, emit, capture: capture2 });
           });
         };
         const warm = async () => {

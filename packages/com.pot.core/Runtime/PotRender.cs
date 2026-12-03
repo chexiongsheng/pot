@@ -438,13 +438,60 @@ namespace Pot
 
         // ---------------- 画质 ----------------
 
+        /// <summary>
+        /// 像素比上限，与网页宿主的 maxPixelRatio 默认值一致（006 第 6.3 节）：iPhone 原生 3x 时按 2x 渲染，
+        /// 像素数约为原来的 44%。命令行 -potMaxPixelRatio=3 可放开（0 或负数表示不限）。只对移动平台生效。
+        /// </summary>
+        public static float MaxPixelRatio = ReadMaxPixelRatio();
+
+        /// <summary>画质档位给的 renderScale（未乘像素比上限）</summary>
+        static float baseRenderScale = 1f;
+
+        static float ReadMaxPixelRatio()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potMaxPixelRatio=", StringComparison.Ordinal)
+                    && float.TryParse(arg.Substring("-potMaxPixelRatio=".Length), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v))
+                    return v;
+            return 2f;
+        }
+
+        /// <summary>设备像素比（对应网页 devicePixelRatio）：iOS 以 163dpi 为 1x，Android 以 160dpi 为 1x；桌面返回 1</summary>
+        public static float DevicePixelRatio()
+        {
+            if (!Application.isMobilePlatform) return 1f;
+            var dpi = Screen.dpi;
+            if (dpi <= 0) return 1f;
+            return Mathf.Max(1f, dpi / (Application.platform == RuntimePlatform.IPhonePlayer ? 163f : 160f));
+        }
+
+        /// <summary>像素比上限折算成的渲染缩放（≤1）</summary>
+        public static float PixelRatioScale()
+        {
+            if (MaxPixelRatio <= 0) return 1f;
+            var ratio = DevicePixelRatio();
+            return ratio > MaxPixelRatio ? MaxPixelRatio / ratio : 1f;
+        }
+
+        /// <summary>按画质档位与像素比上限设置 URP renderScale</summary>
+        internal static void ApplyRenderScale()
+        {
+            var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+            if (asset == null) return;
+            asset.renderScale = Mathf.Clamp(baseRenderScale * PixelRatioScale(), 0.25f, 2f);
+        }
+
         static void Quality(string json)
         {
             var cfg = new QualityCfg();
             JsonUtility.FromJsonOverwrite(json, cfg);
             var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
             if (asset == null) return;
-            if (Has(cfg.renderScale)) asset.renderScale = Mathf.Clamp(cfg.renderScale, 0.25f, 2f);
+            if (Has(cfg.renderScale))
+            {
+                baseRenderScale = Mathf.Clamp(cfg.renderScale, 0.25f, 2f);
+                ApplyRenderScale();
+            }
             if (Has(cfg.shadowDistance)) asset.shadowDistance = Mathf.Max(0, cfg.shadowDistance);
             if (cfg.msaa >= 0) asset.msaaSampleCount = cfg.msaa >= 8 ? 8 : cfg.msaa >= 4 ? 4 : cfg.msaa >= 2 ? 2 : 1;
             if (cfg.hdr >= 0) asset.supportsHDR = cfg.hdr > 0;
@@ -692,6 +739,8 @@ namespace Pot
 
         internal static void ResetGlobals()
         {
+            baseRenderScale = 1f;
+            ApplyRenderScale();
             Shader.SetGlobalFloat("_PotFogHeight", 0);
             Shader.SetGlobalFloat("_PotFogBase", 0);
             Shader.SetGlobalFloat("_PotFogSun", 0);

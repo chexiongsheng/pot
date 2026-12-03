@@ -39,7 +39,9 @@ declare module 'cordis' {
 }
 
 /** cordis 4 追踪代理上取原对象的键（symbols.original） */
-const ORIGINAL = Symbol.for('cordis.original')
+import { raw } from '../proxy'
+
+export { ORIGINAL, raw } from '../proxy'
 
 /**
  * 纯读的热点方法（query、matches 等）内部改用原对象。经 ctx.world 拿到的是追踪代理，方法里的 this 也是代理：
@@ -47,7 +49,6 @@ const ORIGINAL = Symbol.for('cordis.original')
  * saltline 的 582 个实体一次就要 6.6ms，改用原对象后 0.06ms（004 第 22.5 节）。
  * 只用于不看调用方 ctx 的方法；on、mount 等要随调用单元回收的方法仍走代理。
  */
-const raw = <T>(o: T): T => (o as any)[ORIGINAL] ?? o
 
 export interface EntityData {
   id: number

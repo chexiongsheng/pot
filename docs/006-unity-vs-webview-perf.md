@@ -244,3 +244,31 @@ saltline play.playing：10.32 / 9.84 / 14.26、10.72 / 10.9 / 12.01、10.21 / 10
 
 - saltline 本身量不出这第 1 项的收益（`objectCount` 为 0，World 实体全部不带 `view`），saltline 的 10ms 是玩法逻辑与射击、AI、雨、渲染提交，跟变换同步无关。要量这项必须用压测场景，或换成表现对象多的游戏。
 - 压测场景里 `view.frame` 的其余部分（enter 检查、`view.update`、`rev` 查询）约 4ms，那部分没在这次改动范围内，是下一步（第 2、3 项，或减少每帧对 World 的遍历）的目标。
+
+### 6.3 iOS 真机与 Mac jitless（saltline）
+
+iPhone 实测（第 1 项之后）：Web 原生约 16fps，Unity 宿主约 12fps。第 1 项对 saltline 没有作用（见 6.2），差距来自另外两处。
+
+Mac jitless 复现（M4 Pro，960×540，画质 Ultra，vSync 1）：
+
+| 状态 | fps | JS tick | tick 之外 |
+|---|---|---|---|
+| JIT，对局中 | 60（锁帧） | 2.5–3.5ms | 13–14ms |
+| jitless，对局中，改前 | 39.8 | 8.4ms | 16.7ms |
+| jitless，对局中，改后 | 40.1（锁帧） | 7.3ms | 17.6ms（含等 vSync） |
+| jitless，暂停，画质低 / 高 / 极高 | 60 / 55.5 / 46 | 5.2ms | 11.5 / 12.7 / 16.3ms |
+
+jitless 让 JS 放大约 3 倍。改前的 profile 里，自身耗时前几名都是 cordis 的追踪代理（`__name`、`createTraceable`、`getTraceable`、`createShadow`、`extend` 等），归到业务调用方后是 HUD 的 `drawCrosshair`、`ui.line`、`ui.rect`、`ui.hex`、`ui.flush` 与 `runtime.tick`：经 `ctx.ui` 拿到的是代理，每调用一次方法都要 `ctx.extend` 一个 shadow 再包一层 Proxy，方法里 `this.hex` 也一样。JIT 下这点开销看不出来，jitless 下占 JS 的四分之一以上。
+
+改动一：追踪代理解包（`js/runtime/src/proxy.ts` 的 `raw`，`@pot/core` 导出）。`defineGame` 的 ui 回调拿到的 `gui.draw`、`gui.input` 和 `render` 用的 ui、input 改成原服务；`runtime.tick` 里 loading、input、clock、ui 也用原服务。这些方法不看调用方 ctx（不注册需要随单元回收的东西），解包安全；`world.on`、`mount` 等仍走代理。改后 `--focus createTraceable` 的调用方从每帧约 5ms（profile 口径）降到约 0.6ms，剩下的是 `ageOf state.ts` 等游戏代码直接经 ctx 访问服务。实际 JS tick 降约 1.1ms（13%）。
+
+改动二：移动端像素比上限（`PotRender.MaxPixelRatio`，默认 2，命令行 `-potMaxPixelRatio=` 可改，0 表示不限）。网页宿主的 `maxPixelRatio` 默认 2，iPhone（3x）上按 2x 渲染；Unity 宿主之前按原生分辨率渲染，像素数是网页的 2.25 倍，saltline 的极高画质（MSAA 4 + SMAA + AO + 8000 雨滴）在 GPU 上对分辨率很敏感（上表暂停时画质低与极高差 5ms）。改后 URP `renderScale` = 画质档位的 renderScale × min(1, 2 / 设备像素比)，设备像素比用 `Screen.dpi / 163`（iOS）或 `/ 160`（Android）估算。只对移动平台生效，Mac 上量不出，需真机验证。
+
+对剩余几项的判断（针对 saltline）：
+
+- 第 2 项（声明式表现驱动）、第 3 项（粒子特效下沉）：saltline 的 World 实体不带 view，粒子量也不大，JS 里的 `view.frame` / `_enter` 合计约 2ms（profile 口径），收益有限。
+- 第 4 项（渲染提示）：对 GPU 侧有帮助，但比不上分辨率对齐。
+- 第 5 项（JS 移到子线程）：JS 与渲染并行，帧时间从"JS + 渲染"变成"取两者较大"，jitless 下这是让 Unity 宿主拉开差距的唯一结构性手段，改动最大。
+- 剩下的 JS 大头是 UI 求值与绘制（hud 每帧重建、`ui.text` / `rect` 的字符串拼接）和 world `_step`，这是下一步可以继续压的地方。
+
+待真机验证：改动一 + 改动二后 iPhone 上的 fps；若仍落后，再看 GPU 帧时间（Xcode GPU 报告），决定是否先做第 5 项。

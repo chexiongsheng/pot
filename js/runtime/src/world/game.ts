@@ -15,6 +15,7 @@ import type { Kit } from './kit'
 import { checkFlow, indexFlow } from './flow'
 import type { FlowDef } from './flow'
 import { unitOf } from '../units'
+import { raw } from '../proxy'
 import { createUIRenderer } from './ui-eval'
 import type { Controls, EntityData, World } from './world'
 
@@ -184,6 +185,8 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
         if (!ui && !hasStateUI) return
         const logger = ctx.logger('world')
         const render = createUIRenderer((message) => logger.error(message), (message) => logger.warn(message))
+        // ui 只画不回收，解包成原服务：每帧几百次 rect/line 都省掉 ctx.extend 与一层 Proxy（004 第 22.5 节）。
+        // 每帧重新取，state.restore 之外热重载也可能换掉服务实例。
         const key = `ui:${unit}`
         ctx.state.define<Record<string, any>>(key, { version: 1, init: () => ({}) })
         const emit = (name: string, payload?: any) => w.emitUI(name, payload)
@@ -193,14 +196,15 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
         ctx.on('update', () => {
           // state.restore 可能换掉对象：每帧重新取
           const local = ctx.state.get<Record<string, any>>(key) ?? {}
+          const screen = raw(ctx.ui)
           const gui: GameUI = {
-            get width() { return ctx.ui.width },
-            get height() { return ctx.ui.height },
+            get width() { return screen.width },
+            get height() { return screen.height },
             local,
             emit,
             get focused() { return local.$focus ?? null },
-            draw: ctx.ui,
-            input: ctx.input,
+            draw: screen,
+            input: raw(ctx.input),
             audio: ctx.audio,
             data: ctx.data,
           }
@@ -236,7 +240,7 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
             lastError = message
             tree = makeNode(Fragment, { children: layers }, null, undefined, true)
           }
-          render(tree, { ui: ctx.ui, input: ctx.input, local, emit, capture })
+          render(tree, { ui: screen, input: gui.input, local, emit, capture })
         })
       }
 

@@ -19,6 +19,7 @@ import { GfxService } from './gfx'
 import { EffectsService } from './effects'
 import { LoadingService } from './loading'
 import { WorldService } from './world/world'
+import { raw } from './proxy'
 import * as jsxRuntime from './jsx-runtime'
 import * as jsxDevRuntime from './jsx-dev-runtime'
 
@@ -187,18 +188,22 @@ export class Runtime {
     const now = probe ? hostNow(this.host) : undefined
     const t0 = now ? now() : 0
     let uiMs = 0
-    const clock = this.root.clock
+    // 帧循环只调不回收的方法：用原服务，省掉每次访问的 ctx.extend 与 Proxy（004 第 22.5 节）
+    const root = this.root
+    const clock = raw(root.clock)
+    const input = raw(root.input)
+    const ui = raw(root.ui)
     const frame = clock.frame
     // 先放行等帧的加载（热重载中 async 单元的 loading.step）
-    this.root.loading.pump()
+    raw(root.loading).pump()
     // 触点在帧开头读一次，本帧的游戏逻辑看到同一份摇杆、按钮与视角
-    this.root.input.beginFrame()
+    input.beginFrame()
     clock.tick(dt)
     // 只有游戏帧推进（update 执行过）才提交 UI；暂停/冻结时保留上一帧画面
     if (clock.frame !== frame) {
       const u0 = now ? now() : 0
-      this.root.input.drawTouch(this.root.ui)
-      this.root.ui.flush()
+      input.drawTouch(ui)
+      ui.flush()
       if (now) uiMs = now() - u0
     }
     if (probe && now) probe(now() - t0, uiMs)
