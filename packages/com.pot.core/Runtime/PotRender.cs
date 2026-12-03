@@ -351,6 +351,25 @@ namespace Pot
         static float planarScale = 0.5f;
         static int planarExclude;
 
+        /// <summary>
+        /// 移动端的平面反射缩放上限（MobileCaps）：倒影要再画一遍场景几何，是 iOS 上最贵的几项之一，
+        /// 因此把倒影贴图压到画面的 0.25 边长（像素数 1/16），湿地面看着仍然成立。
+        /// </summary>
+        static float MobilePlanarScale = ReadMobilePlanarScale();
+
+        /// <summary>读取 -potMobilePlanar（0 表示移动端不开平面反射），缺省 0.25</summary>
+        static float ReadMobilePlanarScale()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potMobilePlanar=", StringComparison.Ordinal)
+                    && float.TryParse(arg.Substring("-potMobilePlanar=".Length), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v))
+                    return Mathf.Clamp(v, 0f, 1f);
+            return 0.25f;
+        }
+
+        /// <summary>实际生效的平面反射缩放：桌面取配置值，移动端再夹到上限</summary>
+        static float EffectivePlanarScale => MobileCaps ? Mathf.Min(planarScale, MobilePlanarScale) : planarScale;
+
         /// <summary>给 PotGfx：平面反射贴图（未启用时为 null）、反射平面高度、镜像相机</summary>
         internal static Texture PlanarTexture => planarCam != null ? planarRT : null;
         internal static float PlanarHeight => planarHeight;
@@ -364,7 +383,7 @@ namespace Pot
             if (Has(cfg.scale)) planarScale = Mathf.Clamp(cfg.scale, 0.1f, 1f);
             if (cfg.exclude >= 0) planarExclude = cfg.exclude;
             Shader.SetGlobalFloat("_PotPlanarHeight", planarHeight);
-            if (cfg.enabled == 0 || (Has(cfg.scale) && cfg.scale <= 0))
+            if (cfg.enabled == 0 || (Has(cfg.scale) && cfg.scale <= 0) || EffectivePlanarScale <= 0f)
             {
                 DestroyPlanar();
                 return;
@@ -383,15 +402,16 @@ namespace Pot
                 d.renderShadows = false;
             }
             if (cfg.shadows >= 0) planarCam.GetUniversalAdditionalCameraData().renderShadows = cfg.shadows > 0;
-            planarRT = null;
+            if (planarRT != null) { planarCam.targetTexture = null; planarRT.Release(); Object.Destroy(planarRT); planarRT = null; }
             EnsurePlanarRT();
         }
 
         static void EnsurePlanarRT()
         {
             var main = PotScene.Camera;
-            var w = Mathf.Max(64, (int)(main.pixelWidth * planarScale));
-            var h = Mathf.Max(64, (int)(main.pixelHeight * planarScale));
+            var scale = EffectivePlanarScale;
+            var w = Mathf.Max(64, (int)(main.pixelWidth * scale));
+            var h = Mathf.Max(64, (int)(main.pixelHeight * scale));
             if (planarRT != null && planarRT.width == w && planarRT.height == h) return;
             if (planarRT != null) { planarCam.targetTexture = null; planarRT.Release(); Object.Destroy(planarRT); }
             planarRT = new RenderTexture(w, h, 24, RenderTextureFormat.DefaultHDR) { name = "PotPlanar", useMipMap = true, autoGenerateMips = true, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear };
@@ -402,10 +422,10 @@ namespace Pot
 
         static void DestroyPlanar()
         {
+            if (planarRT != null) { if (planarCam != null) planarCam.targetTexture = null; planarRT.Release(); Object.Destroy(planarRT); }
+            planarRT = null;
             if (planarCam != null) Object.Destroy(planarCam.gameObject);
             planarCam = null;
-            if (planarRT != null) { planarRT.Release(); Object.Destroy(planarRT); }
-            planarRT = null;
             Shader.SetGlobalFloat("_PotPlanarOn", 0);
         }
 
