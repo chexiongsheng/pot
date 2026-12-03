@@ -170,6 +170,25 @@ node js/scripts/view-timing.js 20 both   # 先测回退路径再测宿主插值�
 - 场景：saltline 固定机位（同 5.1），外加一个压力场景：几百到上千个移动实体（第 1 项的收益随动态实体数增长，saltline 的 World 实体不多）。
 - 关注点：B 相对 A 的 tickMs 下降；B 与 C 的 tickMs、fps、帧时间 p95；120Hz 设备（ProMotion）上的表现；发热后的稳定帧率。
 
+### 5.3 Mac 上用 jitless 模拟 iOS 的 JS 成本
+
+真机装机慢，先在 Mac 的 Runner 上关掉 V8 的 JIT，让 JS 成本接近 iOS：
+
+```bash
+node js/devserver/cli.js runner --platform macos            # 改了 js 运行时要重建：core.cjs 打在 Resources 里，pot restart 不会换
+"release/runner/macos/PotRunner.app/Contents/MacOS/pot Runner" -screen-width 960 -screen-height 540 -screen-fullscreen 0 \
+  -potJsDebug=9229 -potV8Flags=--jitless -logFile /tmp/potrunner-jitless.log
+node js/devserver/cli.js open games/saltline
+node js/devserver/cli.js eval "ctx.world.emitUI('slStart')"  # 进对局（play.playing）
+node js/devserver/cli.js perf 4
+node js/devserver/cli.js profile 4 --focus createTraceable    # 看追踪代理开销归到谁
+```
+
+- `-potV8Flags`（或环境变量 `POT_V8_FLAGS`）在第一个 ScriptEnv 创建前调用 `BackendV8.SetFlags`；生效与否用 `pot eval "typeof WebAssembly"` 判断（jitless 下是 `undefined`）。
+- Mac 上 `PapiV8.bundle` 依赖 `@rpath/libPuertsCore.dylib`，`SetFlags` 之前要先让 PuertsCore 加载（`PotRuntime.ApplyV8Flags` 里已处理）。
+- 屏幕开了垂直同步，Puerts 里改 `QualitySettings.vSyncCount` 不生效，帧率会被量化（120Hz 屏上是 60 / 40 / 30），看 JS tick 比看 fps 可靠。
+- `pot profile` 在 jitless 下自身开销很大（每帧 JS 被放大到 20ms 以上），只看占比，不看绝对值。
+
 ## 6. 实测记录
 
 格式：JS tick 均值 / p50 / p95（毫秒），采样 3 秒。本机 fps 恒为 3.8（环境在节流，`帧间隔 p50 ≈ 261ms`，与游戏无关），所以只比较 tick ms。

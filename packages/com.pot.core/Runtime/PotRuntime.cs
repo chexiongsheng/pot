@@ -66,9 +66,34 @@ namespace Pot
             if (type == null) throw new Exception("WebGL 需要 Puerts WebGL 后端（com.tencent.puerts.webgl 包），当前工程未安装");
             return (Backend)Activator.CreateInstance(type, new object[] { new DefaultLoader() });
 #else
+            ApplyV8Flags();
             return new BackendV8();
 #endif
         }
+
+#if !(UNITY_WEBGL && !UNITY_EDITOR)
+        static bool v8FlagsApplied;
+
+        /// <summary>
+        /// 额外的 V8 启动参数：命令行 -potV8Flags="--jitless" 或环境变量 POT_V8_FLAGS。
+        /// 用途：桌面上模拟 iOS（iOS 上 V8 只能 jitless），测 JS 在无 JIT 下的成本。V8 进程内只初始化一次，只在第一次创建后端前生效。
+        /// </summary>
+        static void ApplyV8Flags()
+        {
+            if (v8FlagsApplied) return;
+            v8FlagsApplied = true;
+            string value = null;
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potV8Flags=", StringComparison.Ordinal)) value = arg.Substring("-potV8Flags=".Length);
+            if (value == null) value = Environment.GetEnvironmentVariable("POT_V8_FLAGS");
+            if (string.IsNullOrEmpty(value)) return;
+            // macOS：PapiV8.bundle 依赖 @rpath/libPuertsCore.dylib，包里只有 PuertsCore.bundle（install name 相同），
+            // 必须先让 PuertsCore 加载进来，dyld 才能按 install name 复用它；平时由 ScriptEnv 构造里的 GetPapiVersion 先触发。
+            PuertsNative.GetPapiVersion();
+            var ok = BackendV8.SetFlags(value);
+            Debug.Log("[pot] V8 flags " + (ok ? "已设置：" : "设置失败（V8 已初始化）：") + value);
+        }
+#endif
 
         /// <summary>
         /// V8 inspector 端口：命令行 -potJsDebug=9229 或环境变量 POT_JS_DEBUG；没给时为 -1（不开）。
