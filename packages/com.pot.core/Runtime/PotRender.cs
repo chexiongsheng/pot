@@ -214,9 +214,15 @@ namespace Pot
             if (Has(cfg.ao) || Has(cfg.aoRadius) || Has(cfg.aoDirect)) Ssao(cfg.ao, cfg.aoRadius, cfg.aoDirect);
         }
 
-        /// <summary>SSAO 渲染特性（URP 内部类型，反射设置）。intensity 为 0 时关闭</summary>
+        /// <summary>
+        /// SSAO 渲染特性（URP 内部类型，反射设置）。intensity 为 0 时关闭。
+        /// 移动端默认关闭（MobileCaps，006 第 6.4 节）：网页宿主没有 SSAO，开着会让 App 多画一遍
+        /// 场景的深度法线预渲染，saltline 实测低画质档（唯一关 SSAO 的档）是唯一能到 30 帧的档。
+        /// 命令行 -potMobileSsao=1 可在移动端强制打开，-potMobileSsao=0 在桌面上强制关闭。
+        /// </summary>
         static void Ssao(float intensity, float radius, float direct)
         {
+            if (Has(intensity)) intensity = MobileSsao ? intensity : 0f;
             foreach (var f in Resources.FindObjectsOfTypeAll<ScriptableRendererFeature>())
             {
                 if (f == null || f.GetType().Name != "ScreenSpaceAmbientOcclusion") continue;
@@ -471,6 +477,38 @@ namespace Pot
             if (MaxPixelRatio <= 0) return 1f;
             var ratio = DevicePixelRatio();
             return ratio > MaxPixelRatio ? MaxPixelRatio / ratio : 1f;
+        }
+
+        /// <summary>
+        /// 移动端画质上限总开关：默认在 iOS / Android 上开启，桌面与编辑器关闭。
+        /// 命令行 -potMobileCaps=1 可在桌面上强制打开（在 Mac 上验证移动端行为），-potMobileCaps=0 可关闭。
+        /// </summary>
+        public static bool MobileCaps = ReadMobileCaps();
+
+        /// <summary>读取并折算 -potMobileCaps 开关，缺省按平台判断</summary>
+        static bool ReadMobileCaps()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+            {
+                if (!arg.StartsWith("-potMobileCaps=", StringComparison.Ordinal)) continue;
+                var v = arg.Substring("-potMobileCaps=".Length);
+                if (v == "0" || v.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
+                if (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return Application.isMobilePlatform;
+        }
+
+        /// <summary>移动端是否用 SSAO：跟随 MobileCaps，命令行 -potMobileSsao=1/0 可单独覆盖</summary>
+        public static bool MobileSsao = ReadMobileSsao();
+
+        static bool ReadMobileSsao()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+            {
+                if (!arg.StartsWith("-potMobileSsao=", StringComparison.Ordinal)) continue;
+                return arg.Substring("-potMobileSsao=".Length) != "0";
+            }
+            return !MobileCaps;
         }
 
         /// <summary>按画质档位与像素比上限设置 URP renderScale</summary>
