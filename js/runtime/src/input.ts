@@ -54,8 +54,9 @@ export class InputService extends Service {
   private _key(name: string, mode: number) {
     const pad = this.touchPad
     if (pad.key(name, mode)) return true
-    // 触屏按钮显示时，宿主用手指模拟的 mouse0 不算（移动、转视角时不误开火）
-    if (pad.maskMouse && name.toLowerCase() === 'mouse0') return false
+    // 触屏按钮显示时，宿主用手指模拟的鼠标键都不算（移动、转视角时不误开火/误瞄准）。
+    // Web 只把第一根手指模拟成 mouse0；Unity 的 simulateMouseWithTouches 在多指时还会产生 mouse1/mouse2
+    if (pad.maskMouse && /^mouse\d$/.test(name.toLowerCase())) return false
     return this._host.engine.key(name, mode)
   }
 

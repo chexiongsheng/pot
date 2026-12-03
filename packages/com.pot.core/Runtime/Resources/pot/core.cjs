@@ -2862,7 +2862,7 @@ var pot = (() => {
     _key(name, mode) {
       const pad = this.touchPad;
       if (pad.key(name, mode)) return true;
-      if (pad.maskMouse && name.toLowerCase() === "mouse0") return false;
+      if (pad.maskMouse && /^mouse\d$/.test(name.toLowerCase())) return false;
       return this._host.engine.key(name, mode);
     }
     /** 锁定并隐藏鼠标（第一人称视角）；false 释放。不传参数时只返回当前是否锁定；触屏时返回游戏请求的状态（手机没有指针锁） */

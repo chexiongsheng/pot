@@ -23,6 +23,9 @@ namespace Pot.Build
         public static void Ensure()
         {
             PlayerSettings.colorSpace = ColorSpace.Linear;
+            // 蒙皮放到 GPU（Metal/Vulkan/D3D11 用 compute）。默认的 CPU 蒙皮在每帧主线程逐顶点算，
+            // 猎犬这类整只合成一个蒙皮网格（非索引顶点）的模型多只同屏时，移动端 CPU 吃不消；Web 版 three.js 本来就在顶点着色器里做
+            PlayerSettings.gpuSkinning = true;
             Directory.CreateDirectory(Dir);
 
             var data = AssetDatabase.LoadAssetAtPath<UniversalRendererData>(RendererPath);
