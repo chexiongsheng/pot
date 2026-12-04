@@ -19,6 +19,8 @@ const os = require('os')
 const TEXT_EXT = /\.(c?js|mjs|json|txt|md|csv|ya?ml|xml|html?)$/i
 // “国”是 PotUI 竖直对齐用的参考字，必须在子集里
 const EXTRA = '国，。、：；！？（）《》〈〉“”‘’…—–·【】「」『』％＋－×÷￥～　０１２３４５６７８９'
+// 加载界面的阶段文字来自运行时（PotRuntime / PotLoadingScreen 与 core 的 loading 服务），不在游戏源码里，单独补进子集
+const LOADING = '加载中启动中初始化脚本引擎加载运行时启动运行时加载游戏代码生成场景烘焙材质完成'
 
 const FONT_NAMES = [
   'NotoSansSC-Regular.otf', 'NotoSansSC-Regular.ttf', 'Noto Sans SC (TrueType).otf', 'Noto Sans SC.otf',
@@ -75,7 +77,7 @@ function walk(dir, out = []) {
 function collectChars(gameStageDir, extra = '') {
   const set = new Set()
   for (let c = 0x20; c < 0x7f; c++) set.add(String.fromCharCode(c))
-  for (const ch of EXTRA + extra) set.add(ch)
+  for (const ch of EXTRA + LOADING + extra) set.add(ch)
   for (const file of walk(gameStageDir)) {
     if (!TEXT_EXT.test(file)) continue
     const text = fs.readFileSync(file, 'utf8')

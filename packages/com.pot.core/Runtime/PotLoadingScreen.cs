@@ -40,9 +40,14 @@ namespace Pot
             if (rt == null || rt.Status != PotRuntime.RuntimeStatus.Booting) return;
             if (titleStyle == null)
             {
+                // 不能用 GUI.skin 的默认字体：它在 iOS 上缺字时回退到的系统字体没有简体字形（“加载游戏代码”只剩“加游代”）。
+                // 与游戏界面一样走 PotFonts：发布包用内置字体（缺字回退 PingFang SC 等），否则直接取系统中文字体
+                var font = PotFonts.Default(26);
                 titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+                if (font != null) titleStyle.font = font;
                 titleStyle.normal.textColor = new Color(0.92f, 0.94f, 0.96f);
                 textStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleCenter };
+                if (font != null) textStyle.font = font;
                 textStyle.normal.textColor = new Color(0.7f, 0.74f, 0.78f);
             }
             var old = GUI.color;
