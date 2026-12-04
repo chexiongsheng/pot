@@ -169,6 +169,11 @@ export class Runtime {
       this.root.logger('pot').error(error)
       throw error
     }
+    // 发布包的 bundle.cjs 编译与执行是一整块同步工作（iOS 上 V8 无 JIT，可能要好几百毫秒）：
+    // 先报阶段并让出一帧，外壳把这一步画出来，再单独做，免得它和后面的单元挂载挤在同一帧里看起来像卡死
+    this.root.loading.report('加载游戏代码')
+    await this.root.loading.frame()
+    this.root.plugins.prepare()
     for (const item of this.manifest.plugins) {
       const entry = typeof item === 'string' ? { name: item } : item
       try {

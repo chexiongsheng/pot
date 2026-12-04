@@ -146,6 +146,19 @@ export class PluginsService extends Service {
     return this._bundle
   }
 
+  /**
+   * 启动时预先编译并执行发布包 bundle.cjs（有 loader 的 Runner 按单元读源码，不需要）。
+   * 失败时不抛：复位后由 use() 重新编译并把真实错误记到对应单元上，和不预编译时的行为一致。
+   */
+  prepare() {
+    if (this.loader) return
+    try {
+      this._getBundle()
+    } catch {
+      this._bundle = undefined
+    }
+  }
+
   /** 编译单元但不登记（热重载预加载用）。有源码（Runner）读源码，否则读发布包 bundle.cjs */
   compile(name: string): Unit {
     const source = this.loader?.load(name, this._modules)

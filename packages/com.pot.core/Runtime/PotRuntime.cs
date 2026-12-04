@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using Puerts;
@@ -32,6 +33,12 @@ namespace Pot
         public static float LoadProgress = -1;
         public static string LoadText = "";
 
+        /// <summary>
+        /// 进度条前段留给宿主自己的启动阶段（创建 V8、加载 core.cjs、进入 JS），JS loading 服务的 0..1 映射到 [JsLoadBase, 1]。
+        /// 这几段是整块同步工作，没法细分，只能每段之间让一帧把阶段画出来。
+        /// </summary>
+        public const float JsLoadBase = 0.1f;
+
         /// <summary>本次启动开始的时间（realtimeSinceStartup）与耗时（秒，启动完成后有效）</summary>
         public float BootStartTime { get; private set; }
         public float BootSeconds { get; private set; }
@@ -50,6 +57,9 @@ namespace Pot
         ScriptEnv env;
         Backend backend;
         int tickErrors;
+        /// <summary>unity.boot 已调用（之前 Update 不能 pump：入口还没注册）</summary>
+        bool jsBooted;
+        Coroutine bootRoutine;
 
         /// <summary>
         /// JS 后端：桌面/移动用 V8；WebGL 用浏览器自身的 JS 引擎（Puerts.BackendWebGL，来自 com.tencent.puerts.webgl 包）。
@@ -234,7 +244,11 @@ namespace Pot
         /// <summary>WebGL 发布包：构建时由 bundle.cjs 包装出的工厂脚本（见 PotBuild.WriteWebGLScripts），JS 侧读 globalThis.__potBundle</summary>
         public const string BundleFactory = "pot-game/bundle-factory";
 
-        /// <summary>启动游戏。state 为上次 exportState 的 JSON（空串表示全新）</summary>
+        /// <summary>
+        /// 启动游戏。state 为上次 exportState 的 JSON（空串表示全新）。
+        /// 立即进入 Booting，实际工作分帧做（见 BootStages）：每段开始前先让一帧，加载界面才能在整块同步工作之前画出来，
+        /// 否则第一次启动时这些工作和场景首帧挤在一起，表现为 Unity 启动图之后一段没有进度的黑屏（iOS 上 V8 无 JIT，尤其明显）。
+        /// </summary>
         public void Boot(string state)
         {
             Shutdown();
@@ -242,16 +256,49 @@ namespace Pot
             LastError = null;
             tickErrors = 0;
             Boots++;
-            LoadProgress = -1;
-            LoadText = "";
+            LoadProgress = 0;
+            LoadText = "初始化脚本引擎";
             BootStartTime = Time.realtimeSinceStartup;
-            try
+            bootRoutine = StartCoroutine(BootStages(state ?? ""));
+        }
+
+        /// <summary>报告宿主启动阶段（progress 为整条进度条上的绝对值）</summary>
+        static void Stage(string text, float progress)
+        {
+            LoadText = text;
+            LoadProgress = progress;
+        }
+
+        IEnumerator BootStages(string state)
+        {
+            var t0 = Time.realtimeSinceStartup;
+            var log = new System.Text.StringBuilder("[pot] 启动阶段：场景就绪前 ");
+            log.Append(t0.ToString("0.00", CultureInfo.InvariantCulture)).Append(" 秒");
+            Func<string, float> lap = (name) =>
+            {
+                var now = Time.realtimeSinceStartup;
+                log.Append("，").Append(name).Append(' ').Append(Mathf.RoundToInt((now - t0) * 1000).ToString(CultureInfo.InvariantCulture)).Append(" ms");
+                t0 = now;
+                return now;
+            };
+
+            yield return null; // 先画出加载界面
+            t0 = Time.realtimeSinceStartup;
+            if (!Step(() =>
             {
                 backend = CreateBackend();
                 var debugPort = JsDebugPort;
                 env = new ScriptEnv(backend, debugPort);
                 if (debugPort > 0) Debug.Log("[pot] V8 inspector 已在端口 " + debugPort + " 打开");
                 entries.Clear();
+            })) yield break;
+            lap("创建 V8");
+
+            Stage("加载运行时", 0.04f);
+            yield return null;
+            t0 = Time.realtimeSinceStartup;
+            if (!Step(() =>
+            {
                 try { LoadScript(env, "pot/core"); }
                 catch (Exception e) { throw new Exception("加载 pot/core.cjs 失败（com.pot.core 包不完整时请运行 js 的 npm run build）：" + e.Message); }
                 if (!entries.ContainsKey("unity.boot")) throw new Exception("pot/core.cjs 没有注册 C# 入口（版本过旧？请运行 js 的 npm run build）");
@@ -259,13 +306,44 @@ namespace Pot
                 if (GameFS.UseResources) LoadScript(env, BundleFactory);
 #endif
                 if (OnEnvCreated != null) OnEnvCreated(env);
-                bootState = state ?? "";
+            })) yield break;
+            lap("加载 core.cjs");
+
+            Stage("启动运行时", 0.08f);
+            yield return null;
+            t0 = Time.realtimeSinceStartup;
+            if (!Step(() =>
+            {
+                bootState = state;
+                jsBooted = true;
                 CallEntry("unity.boot", TakeBootState());
+            })) yield break;
+            lap("进入 JS（到第一次让帧）");
+            bootRoutine = null;
+            Debug.Log(log.ToString());
+        }
+
+        /// <summary>执行一段启动工作；失败时结束启动并返回 false</summary>
+        bool Step(Action work)
+        {
+            try
+            {
+                work();
+                return true;
             }
             catch (Exception e)
             {
+                bootRoutine = null;
                 HandleBooted(false, e.Message);
+                return false;
             }
+        }
+
+        /// <summary>JS loading 服务回报的进度（0..1，小于 0 表示未知），映射到进度条的 JS 段</summary>
+        internal static void ReportJsLoading(double progress, string text)
+        {
+            LoadProgress = progress < 0 ? JsLoadBase : JsLoadBase + (1 - JsLoadBase) * Mathf.Clamp01((float)progress);
+            LoadText = text ?? "";
         }
 
         internal void HandleBooted(bool ok, string error)
@@ -313,6 +391,12 @@ namespace Pot
 
         public void Shutdown()
         {
+            if (bootRoutine != null)
+            {
+                StopCoroutine(bootRoutine);
+                bootRoutine = null;
+            }
+            jsBooted = false;
             if (env != null)
             {
                 try { if (entries.ContainsKey("unity.stop")) CallEntry("unity.stop", ""); }
@@ -345,7 +429,7 @@ namespace Pot
                         Debug.LogError("[pot] tick 出错（第 " + tickErrors.ToString(CultureInfo.InvariantCulture) + " 次）：" + e.Message);
                 }
             }
-            else if (Status == RuntimeStatus.Booting)
+            else if (Status == RuntimeStatus.Booting && jsBooted)
             {
                 // 启动分阶段让帧（loading.step）：每帧放行一次，加载在帧之间推进，窗口保持响应
                 try { CallEntry("unity.pump", ""); }

@@ -67,8 +67,7 @@ namespace Pot
         [Preserve]
         public static void OnLoading(double progress, string text)
         {
-            PotRuntime.LoadProgress = (float)progress;
-            PotRuntime.LoadText = text ?? "";
+            PotRuntime.ReportJsLoading(progress, text);
         }
 
         /// <summary>

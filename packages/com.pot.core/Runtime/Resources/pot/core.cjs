@@ -7435,6 +7435,18 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
       }
       return this._bundle;
     }
+    /**
+     * 启动时预先编译并执行发布包 bundle.cjs（有 loader 的 Runner 按单元读源码，不需要）。
+     * 失败时不抛：复位后由 use() 重新编译并把真实错误记到对应单元上，和不预编译时的行为一致。
+     */
+    prepare() {
+      if (this.loader) return;
+      try {
+        this._getBundle();
+      } catch {
+        this._bundle = void 0;
+      }
+    }
     /** 编译单元但不登记（热重载预加载用）。有源码（Runner）读源码，否则读发布包 bundle.cjs */
     compile(name) {
       const source = this.loader?.load(name, this._modules);
@@ -12697,6 +12709,9 @@ ${f.base}` : "";
         this.root.logger("pot").error(error);
         throw error;
       }
+      this.root.loading.report("加载游戏代码");
+      await this.root.loading.frame();
+      this.root.plugins.prepare();
       for (const item of this.manifest.plugins) {
         const entry = typeof item === "string" ? { name: item } : item;
         try {
