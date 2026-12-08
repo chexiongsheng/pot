@@ -203,7 +203,8 @@ function Ii(i) {
   }), s = n.every((l) => l.index), o = n.every((l) => !l.index), r = s || o ? n : n.map((l) => l.index ? l.toNonIndexed() : l);
   return sa(r, false) || new nt();
 }
-function By(i, { castShadow: e = true, receiveShadow: t = true } = {}) {
+function By(i, { castShadow: e = true, receiveShadow: t = true, cell: g = 0 } = {}) {
+  // cell>0 时按物体世界包围盒中心所在的 cell×cell 米格子再分组（pot 新增），让引擎能按块做视锥剔除；缺省为原版整图合并
   i.updateMatrixWorld(true);
   let n = /* @__PURE__ */ new Map(), s = [];
   i.traverse((r) => {
@@ -221,9 +222,14 @@ function By(i, { castShadow: e = true, receiveShadow: t = true } = {}) {
       return;
     }
     let c = r.material.uuid + (r.castShadow ? "c" : "n") + (r.receiveShadow ? "r" : "n") + ":" + r.layers.mask;
-    n.has(c) || n.set(c, { mat: r.material, geos: [], cast: r.castShadow, recv: r.receiveShadow, layers: r.layers.mask });
     let u = r.geometry.clone();
-    u.applyMatrix4(r.matrixWorld), n.get(c).geos.push(u);
+    if (u.applyMatrix4(r.matrixWorld), g > 0) {
+      u.computeBoundingBox();
+      let d = u.boundingBox;
+      c += "@" + Math.floor((d.min.x + d.max.x) / 2 / g) + "," + Math.floor((d.min.z + d.max.z) / 2 / g);
+    }
+    n.has(c) || n.set(c, { mat: r.material, geos: [], cast: r.castShadow, recv: r.receiveShadow, layers: r.layers.mask });
+    n.get(c).geos.push(u);
   });
   let o = new wt();
   for (let r of n.values()) {
@@ -2941,7 +2947,7 @@ function C1(i) { // 原版为 async，体内无 await，改同步以便插件 ap
   } catch (z) {
     console.error("[level] label atlas failed", z);
   }
-  let f = By(t.staticRoot);
+  let f = By(t.staticRoot, { cell: +(i.params?.mergeCell ?? 0) });
   f.name = "level-merged", e.add(f), e.add(t.dynRoot);
   for (let z of [o, r, a]) {
     for (let H = z.children.length - 1; H >= 0; H--) z.remove(z.children[H]);
