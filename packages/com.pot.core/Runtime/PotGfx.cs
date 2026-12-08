@@ -311,6 +311,12 @@ namespace Pot
         static readonly Dictionary<Material, Material> depthMats = new Dictionary<Material, Material>();
         static readonly Dictionary<Material, Material> depthMatSource = new Dictionary<Material, Material>();
 
+        /// <summary>
+        /// 阴影/深度副本。前向 pass 关掉，剔除一律改成不剔除：模型里大量部件是单面或开放壳
+        /// （集装箱壁、雨棚），镜像或翻面后某个视角下只剩背面，若沿用基础材质的剔除，阴影 pass 里整面壁
+        /// 会被丢掉，地面就从本该是影子的地方漏出阳光，表现为明暗相间的条纹。深度 pass 只写深度，
+        /// 两面都写才是水密的，代价是这些物体的阴影三角形数翻倍。
+        /// </summary>
         static Material DepthMaterial(Material m)
         {
             if (m == null || depthMatSource.ContainsKey(m)) return m;
@@ -320,6 +326,7 @@ namespace Pot
             d.SetShaderPassEnabled("UniversalForward", false);
             d.SetShaderPassEnabled("UniversalForwardOnly", false);
             d.SetShaderPassEnabled("SRPDefaultUnlit", false);
+            if (d.HasProperty("_Cull")) d.SetFloat("_Cull", 0f);
             depthMats[m] = d;
             depthMatSource[d] = m;
             return d;
