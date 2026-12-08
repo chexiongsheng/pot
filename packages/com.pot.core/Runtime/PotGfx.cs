@@ -564,7 +564,9 @@ namespace Pot
 
             static void Draw(int queue, FrameIn f, CommandBuffer cmd)
             {
+                var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 var len = Pack(queue, f);
+                statPackTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                 packingPlanar = false;
                 if (len <= 0) return;
                 var slot = PotGfx_Submit(frame.GetBuffer(), len);
@@ -695,7 +697,11 @@ namespace Pot
         static readonly Dictionary<Texture, IntPtr> rtPtrs = new Dictionary<Texture, IntPtr>();
         static readonly Dictionary<Mesh, KeyValuePair<IntPtr, IntPtr>> meshPtrs = new Dictionary<Mesh, KeyValuePair<IntPtr, IntPtr>>();
         static readonly Dictionary<GraphicsBuffer, IntPtr> bufPtrs = new Dictionary<GraphicsBuffer, IntPtr>();
+        /// <summary>网格内置属性（attrs 顺序）的偏移与格式，前 5 个是偏移、后 5 个是格式；与指针缓存同寿命（一次渲染上下文）</summary>
+        static readonly Dictionary<Mesh, int[]> meshLayouts = new Dictionary<Mesh, int[]>();
         static int statDraws, statFetches, statHits;
+        static long statPackTicks;
+        static float packUsAvg;
         static string lastStats = "";
 
         static void ClearPtrCache()
@@ -704,6 +710,7 @@ namespace Pot
             rtPtrs.Clear();
             meshPtrs.Clear();
             bufPtrs.Clear();
+            meshLayouts.Clear();
         }
 
         internal static void BeginContext(ScriptableRenderContext ctx, List<Camera> cams)
@@ -711,16 +718,23 @@ namespace Pot
             ClearPtrCache();
             ptrCacheOn = true;
             statDraws = statFetches = statHits = 0;
+            statPackTicks = 0;
         }
 
         internal static void EndContext(ScriptableRenderContext ctx, List<Camera> cams)
         {
             ptrCacheOn = false;
             ClearPtrCache();
-            if (statDraws > 0) lastStats = statDraws + "," + statFetches + "," + statHits;
+            if (statDraws > 0)
+            {
+                // 打包耗时（微秒，指数平均），观察主线程打包开销用
+                var us = statPackTicks * 1e6f / System.Diagnostics.Stopwatch.Frequency;
+                packUsAvg = packUsAvg <= 0 ? us : packUsAvg * 0.9f + us * 0.1f;
+                lastStats = statDraws + "," + statFetches + "," + statHits + "," + Mathf.RoundToInt(packUsAvg);
+            }
         }
 
-        /// <summary>最近一次渲染的 gfx 统计："draw 数,实际取原生指针次数,缓存命中次数"（调试用）</summary>
+        /// <summary>最近一次渲染的 gfx 统计："draw 数,实际取原生指针次数,缓存命中次数,每帧打包微秒（指数平均）"（调试用）</summary>
         [Preserve]
         public static string FrameStats()
         {
@@ -751,6 +765,24 @@ namespace Pot
             if (vb != IntPtr.Zero && ib != IntPtr.Zero) meshPtrs[mesh] = new KeyValuePair<IntPtr, IntPtr>(vb, ib);
         }
 
+        /// <summary>网格内置属性的偏移与格式（每个属性要 4、5 次原生调用，同一网格在一帧里常被画多次，按渲染上下文缓存）</summary>
+        static int[] MeshLayout(Mesh mesh)
+        {
+            int[] l;
+            if (ptrCacheOn && meshLayouts.TryGetValue(mesh, out l)) return l;
+            var n = attrs.Length;
+            l = new int[n * 2];
+            for (var i = 0; i < n; i++)
+            {
+                var a = attrs[i];
+                if (!mesh.HasVertexAttribute(a) || mesh.GetVertexAttributeStream(a) != 0) continue;
+                l[i] = mesh.GetVertexAttributeOffset(a);
+                l[n + i] = AttrFormat(mesh.GetVertexAttributeFormat(a), mesh.GetVertexAttributeDimension(a));
+            }
+            if (ptrCacheOn) meshLayouts[mesh] = l;
+            return l;
+        }
+
         static IntPtr BufPtr(GraphicsBuffer b)
         {
             if (!ptrCacheOn) return b.GetNativeBufferPtr();
@@ -776,7 +808,6 @@ namespace Pot
         static readonly List<float> drawDist = new List<float>();
         static readonly Plane[] planes = new Plane[6];
         static byte[] block = new byte[256];
-        static readonly float[] tmp16 = new float[16];
         static readonly Vector3[] shDirs = { Vector3.up, Vector3.forward, Vector3.down };
         static readonly Color[] shOut = new Color[3];
         static readonly int sunDirId = Shader.PropertyToID("_PotSunDir");
@@ -1096,6 +1127,32 @@ namespace Pot
                 var count = Mathf.Max(1, m.array);
                 var elem = cols * vec;
                 var isInt = m.@base != "f";
+                if (!isInt)
+                {
+                    // 浮点：一列内的分量在 std140 里是连续的，按列整段拷贝；紧密排列（vec4 数组、mat4 等）时整个成员一次拷完
+                    var room = (size - m.offset) >> 2;
+                    if (room <= 0) continue;
+                    var colStride = cols > 1 ? m.matrixStride : vec * 4;
+                    if (colStride == vec * 4 && (count == 1 || m.arrayStride == elem * 4))
+                    {
+                        var n = Mathf.Min(Mathf.Min(count * elem, src.Length), room);
+                        if (n > 0) Buffer.BlockCopy(src, 0, block, m.offset, n * 4);
+                        continue;
+                    }
+                    for (var e = 0; e < count; e++)
+                    {
+                        var eoff = m.offset + e * m.arrayStride;
+                        for (var c = 0; c < cols; c++)
+                        {
+                            var si = e * elem + c * vec;
+                            if (si >= src.Length) goto next;
+                            var coff = eoff + c * m.matrixStride;
+                            var n = Mathf.Min(Mathf.Min(vec, src.Length - si), (size - coff) >> 2);
+                            if (n > 0) Buffer.BlockCopy(src, si * 4, block, coff, n * 4);
+                        }
+                    }
+                    continue;
+                }
                 for (var e = 0; e < count; e++)
                 {
                     var eoff = m.offset + e * m.arrayStride;
@@ -1108,16 +1165,8 @@ namespace Pot
                             if (si >= src.Length) goto next;
                             var at = coff + k * 4;
                             if (at + 4 > size) continue;
-                            if (isInt)
-                            {
-                                var iv = (int)src[si];
-                                block[at] = (byte)iv; block[at + 1] = (byte)(iv >> 8); block[at + 2] = (byte)(iv >> 16); block[at + 3] = (byte)(iv >> 24);
-                            }
-                            else
-                            {
-                                tmp16[0] = src[si];
-                                Buffer.BlockCopy(tmp16, 0, block, at, 4);
-                            }
+                            var iv = (int)src[si];
+                            block[at] = (byte)iv; block[at + 1] = (byte)(iv >> 8); block[at + 2] = (byte)(iv >> 16); block[at + 3] = (byte)(iv >> 24);
                         }
                     }
                 }
@@ -1225,11 +1274,10 @@ namespace Pot
             writer.Write(sub.indexStart);
             writer.Write(sub.indexCount);
             writer.Write(sub.baseVertex);
-            foreach (var a in attrs)
-                writer.Write(mesh.HasVertexAttribute(a) && mesh.GetVertexAttributeStream(a) == 0 ? mesh.GetVertexAttributeOffset(a) : 0);
+            var layout = MeshLayout(mesh);
+            for (var i = 0; i < attrs.Length; i++) writer.Write(layout[i]);
             for (var i = BuiltinAttrs; i < AttrCount; i++) writer.Write(InputOffset(p, b, mesh, i));
-            foreach (var a in attrs)
-                writer.Write(mesh.HasVertexAttribute(a) && mesh.GetVertexAttributeStream(a) == 0 ? AttrFormat(mesh.GetVertexAttributeFormat(a), mesh.GetVertexAttributeDimension(a)) : 0);
+            for (var i = 0; i < attrs.Length; i++) writer.Write(layout[attrs.Length + i]);
             for (var i = BuiltinAttrs; i < AttrCount; i++) writer.Write(InputFormat(p, b, mesh, i));
             WriteInstances(b);
 

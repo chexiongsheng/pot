@@ -315,3 +315,14 @@ Mac 上实测：`-potMobileCaps=1` 时 `RenderStats().msaa` 为 1，桌面为 4�
 没有采用 `CopyTexture`：Metal 上它会开一个 blit 编码器，而原生插件随后在同一 command buffer 上建 render 编码器，触发 `A command encoder is already encoding to this command buffer` 断言。改成同格式 `Blit` 也没有收益，因为相机颜色本身就是 RGBA16F（`m_HDRColorBufferPrecision: 1`）。
 
 Mac 上实测：`-potMobileCaps=1` 时 `postScene` 为 `swap`，标题与对局画面（受伤红晕、去色）正常，日志无断言与异常；桌面为 `blit`，画面不变。帧率收益仍需 iOS 真机测量。
+
+### 6.7 打包（Pack）提速
+
+`PotGfx.Pack` 每帧把可见对象逐个打成 draw 流交给原生插件，iOS 上占主线程约三分之一。两处改动，输出字节与改前一致，因此不分平台：
+
+- `WriteBlock`：浮点统一变量原先逐个 float 经临时数组 `Buffer.BlockCopy` 4 字节。std140 里一列内的分量是连续的，现在按列整段拷贝；列与数组元素都紧密排列时（vec4 数组、mat4 等）整个成员一次拷完。整数成员仍逐个写。
+- 网格内置属性（位置、法线、UV0、颜色、切线）的偏移与格式：每个属性要 4、5 次原生调用，每个 draw 都要查两轮。现在按网格缓存，与原生指针缓存同寿命（一次渲染上下文），帧内不会变化。
+
+`PotGfx.FrameStats()`（`pot perf` 宿主快照的 `gfx` 字段）末尾新增一项：每帧打包耗时的微秒数（指数平均）。
+
+Mac 上实测（`-potMobileCaps=1`，标题画面约 118 个 draw，同一计时代码 A/B 两次构建）：改前约 3800 µs/帧，改后约 2600 µs/帧，降低约 30%。画面无变化。剩下的开销主要在逐 draw 的 `GetComponent`、按名字查统一变量的字符串字典与逐对象挑光源，留待后续。
