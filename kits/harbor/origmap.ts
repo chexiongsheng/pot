@@ -129,8 +129,10 @@ export function origMap(): OrigMap {
     },
   }
   const scene = new Group()
-  // mergeCell：静态网格按 20m 格子分块合并，原版整图合并让视锥剔除失效（见 docs/006 6.9）
-  const ctx: any = { mats: tokenMats(), physics, scene, rng: port.rng(4207), params: { mergeCell: 20 } }
+  // mergeCell：静态网格按 20m 格子分块合并，原版整图合并让视锥剔除失效（见 docs/006 6.9）。
+  // 只给 Unity（及 Node 测试）分块；Web 宿主阴影 pass 不剔除、逐物体 JS/WebGL 开销大，分块反而掉帧，保持原版整图合并
+  const webHost = typeof document !== 'undefined'
+  const ctx: any = { mats: tokenMats(), physics, scene, rng: port.rng(4207), params: { mergeCell: webHost ? 0 : 20 } }
   ctx.props = port.createProps(ctx)
   const data = port.createLevel(ctx)
   // 远景：起重机、货轮、撤离艇、天际线（自带吊具摆动、雷达旋转、艇体起伏，全部作为动态网格同步）
