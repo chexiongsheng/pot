@@ -559,6 +559,25 @@ namespace Pot
         static int CascadeCap => MobileCaps ? Mathf.Min(MobileCascades, 4) : 4;
 
         /// <summary>
+        /// 移动端 MSAA 上限（006 第 6.5 节）：高画质档在 smaa 之外又叠了 msaa 4，两者并存时只留 SMAA。
+        /// MSAA 4x 让颜色与深度的带宽翻四倍，而 iOS 上片段通道本就接近满载，收益远小于开销。
+        /// 命令行 -potMobileMsaa=4 可在真机上放开对比。
+        /// </summary>
+        public static int MobileMsaa = ReadMobileMsaa();
+
+        static int ReadMobileMsaa()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potMobileMsaa=", StringComparison.Ordinal)
+                    && int.TryParse(arg.Substring("-potMobileMsaa=".Length), out var v))
+                    return Mathf.Clamp(v, 1, 8);
+            return 1;
+        }
+
+        /// <summary>MSAA 上限：移动端取 MobileMsaa，桌面不压</summary>
+        static int MsaaCap => MobileCaps ? Mathf.Min(MobileMsaa, 8) : 8;
+
+        /// <summary>
         /// 当前渲染配置的只读快照（JSON），用于 pot perf 与真机上确认画质上限是否真的生效：
         /// 级联数、renderScale、移动端上限开关、SSAO、生效的平面反射缩放与倒影贴图尺寸
         /// </summary>
@@ -570,6 +589,7 @@ namespace Pot
             sb.Append(",\"ssao\":").Append(MobileSsao ? "true" : "false");
             sb.Append(",\"renderScale\":").Append(asset != null ? asset.renderScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "null");
             sb.Append(",\"shadowCascades\":").Append(asset != null ? asset.shadowCascadeCount.ToString() : "null");
+            sb.Append(",\"msaa\":").Append(asset != null ? asset.msaaSampleCount.ToString() : "null");
             sb.Append(",\"planarScale\":").Append(EffectivePlanarScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
             sb.Append(",\"planarRT\":");
             if (planarRT != null) sb.Append('"').Append(planarRT.width).Append('x').Append(planarRT.height).Append('"');
@@ -585,6 +605,7 @@ namespace Pot
             var asset = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
             if (asset == null) return;
             if (asset.shadowCascadeCount > CascadeCap) asset.shadowCascadeCount = CascadeCap;
+            if (asset.msaaSampleCount > MsaaCap) asset.msaaSampleCount = MsaaCap;
         }
 
         static void Quality(string json)
@@ -599,7 +620,7 @@ namespace Pot
                 ApplyRenderScale();
             }
             if (Has(cfg.shadowDistance)) asset.shadowDistance = Mathf.Max(0, cfg.shadowDistance);
-            if (cfg.msaa >= 0) asset.msaaSampleCount = cfg.msaa >= 8 ? 8 : cfg.msaa >= 4 ? 4 : cfg.msaa >= 2 ? 2 : 1;
+            if (cfg.msaa >= 0) asset.msaaSampleCount = Mathf.Min(cfg.msaa >= 8 ? 8 : cfg.msaa >= 4 ? 4 : cfg.msaa >= 2 ? 2 : 1, MsaaCap);
             if (cfg.hdr >= 0) asset.supportsHDR = cfg.hdr > 0;
             if (cfg.cascades > 0) asset.shadowCascadeCount = Mathf.Clamp(cfg.cascades, 1, CascadeCap);
             if (cfg.shadowResolution > 0)
