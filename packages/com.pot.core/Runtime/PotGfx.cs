@@ -280,7 +280,7 @@ namespace Pot
             b.shadows = shadows != 0;
             ApplyRenderer(b, r);
             var mf = go != null ? go.GetComponent<MeshFilter>() : null;
-            if (mf != null && mf.sharedMesh != null && uploaded.Add(mf.sharedMesh)) mf.sharedMesh.UploadMeshData(false);
+            if (mf != null && mf.sharedMesh != null && uploaded.Add(mf.sharedMesh)) { mf.sharedMesh.UploadMeshData(false); ForgetMesh(mf.sharedMesh); }
         }
 
         /// <summary>
@@ -725,13 +725,32 @@ namespace Pot
         static float packUsAvg;
         static string lastStats = "";
 
+        // 网格的顶点、索引缓冲指针和布局跨帧保留：网格只在 PotScene.Mesh / MeshAttribute / MeshSkin 与首次 UploadMeshData 时改，
+        // 这些地方调 ForgetMesh。地图分块后每帧有约 400 个网格，逐帧重取一遍（每次都与渲染线程同步）打包要 10ms 左右，渲染线程忙时更久。
+        static int meshSweep;
+
+        /// <summary>网格内容或缓冲变了：丢掉缓存的原生指针与布局</summary>
+        internal static void ForgetMesh(Mesh mesh)
+        {
+            if (mesh == null) return;
+            meshPtrs.Remove(mesh);
+            meshLayouts.Remove(mesh);
+        }
+
+        static readonly List<Mesh> deadMeshes = new List<Mesh>();
+
         static void ClearPtrCache()
         {
             texPtrs.Clear();
             rtPtrs.Clear();
-            meshPtrs.Clear();
             bufPtrs.Clear();
-            meshLayouts.Clear();
+            // 已销毁的网格不会再被查到，隔一阵清一次，免得字典只增不减
+            if (++meshSweep < 600) return;
+            meshSweep = 0;
+            deadMeshes.Clear();
+            foreach (var m in meshPtrs.Keys) if (m == null) deadMeshes.Add(m);
+            foreach (var m in meshLayouts.Keys) if (m == null) deadMeshes.Add(m);
+            foreach (var m in deadMeshes) { meshPtrs.Remove(m); meshLayouts.Remove(m); }
         }
 
         internal static void BeginContext(ScriptableRenderContext ctx, List<Camera> cams)

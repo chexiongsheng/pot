@@ -840,6 +840,7 @@ namespace Pot
             Mesh mesh;
             if (!meshes.TryGetValue(name, out mesh) || mesh == null) mesh = new Mesh { name = name };
             else mesh.Clear();
+            PotGfx.ForgetMesh(mesh);
             meshAttrs.Remove(mesh);
             mesh.indexFormat = vcount > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
             mesh.vertices = verts;
@@ -987,6 +988,7 @@ namespace Pot
                 for (var i = 0; i < vcount; i++) v[i] = size == 2 ? new Vector2(d[i * 2], d[i * 2 + 1]) : new Vector2(d[i], 0);
                 mesh.SetUVs(channel, v);
             }
+            PotGfx.ForgetMesh(mesh);
             Dictionary<string, int> map;
             if (!meshAttrs.TryGetValue(mesh, out map)) meshAttrs[mesh] = map = new Dictionary<string, int>();
             map[attr] = channel;
@@ -1090,6 +1092,7 @@ namespace Pot
             mesh.SetUVs(3, rest);
             mesh.boneWeights = bw;
             mesh.bindposes = poses;
+            PotGfx.ForgetMesh(mesh);
             return "";
         }
 
