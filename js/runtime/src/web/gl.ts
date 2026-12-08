@@ -13,7 +13,7 @@ import { WebObject, WebScene } from './scene'
 import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
 import { computeShadows, shadowFade, ShadowSetup } from './shadow'
-import { GfxPass, WebGfx } from './gfx'
+import { boundsVisible, GfxPass, WebGfx, worldBounds } from './gfx'
 
 const MAX_LIGHTS = 8
 /** 材质贴图单元：0 _MainTex、1 _BumpMap、2 _MaskMap */
@@ -592,6 +592,9 @@ interface GpuMesh {
   buffers: WebGLBuffer[]
   /** 自定义网格的数据版本（WebMesh.version） */
   version: number
+  /** 局部包围盒（由顶点位置算出，视锥与阴影剔除用） */
+  min: number[]
+  max: number[]
 }
 
 interface ModeInfo {
@@ -602,16 +605,19 @@ interface ModeInfo {
   fog: number
 }
 
+const MODES: Record<string, ModeInfo> = {
+  'lit-fade': { lit: true, blend: 'alpha', cull: 'back', cutoff: 0, fog: 1 },
+  'lit-cutout': { lit: true, blend: 'none', cull: 'back', cutoff: 0.5, fog: 1 },
+  'lit-twosided': { lit: true, blend: 'none', cull: 'none', cutoff: 0, fog: 1 },
+  'unlit': { lit: false, blend: 'none', cull: 'back', cutoff: 0, fog: 1 },
+  'unlit-fade': { lit: false, blend: 'alpha', cull: 'back', cutoff: 0, fog: 1 },
+  'additive': { lit: false, blend: 'add', cull: 'back', cutoff: 0, fog: 2 },
+}
+const MODE_DEFAULT: ModeInfo = { lit: true, blend: 'none', cull: 'back', cutoff: 0, fog: 1 }
+
+/** 材质模式的固定参数（返回共享的常量对象，不要改） */
 function modeInfo(mode: string): ModeInfo {
-  switch (mode) {
-    case 'lit-fade': return { lit: true, blend: 'alpha', cull: 'back', cutoff: 0, fog: 1 }
-    case 'lit-cutout': return { lit: true, blend: 'none', cull: 'back', cutoff: 0.5, fog: 1 }
-    case 'lit-twosided': return { lit: true, blend: 'none', cull: 'none', cutoff: 0, fog: 1 }
-    case 'unlit': return { lit: false, blend: 'none', cull: 'back', cutoff: 0, fog: 1 }
-    case 'unlit-fade': return { lit: false, blend: 'alpha', cull: 'back', cutoff: 0, fog: 1 }
-    case 'additive': return { lit: false, blend: 'add', cull: 'back', cutoff: 0, fog: 2 }
-    default: return { lit: true, blend: 'none', cull: 'back', cutoff: 0, fog: 1 }
-  }
+  return (Object.prototype.hasOwnProperty.call(MODES, mode) ? MODES[mode] : undefined) ?? MODE_DEFAULT
 }
 
 function lin3(c: ArrayLike<number>, k = 1): [number, number, number] {
@@ -722,7 +728,18 @@ export class WebRenderer {
   /** 当前 pass 的相机像素尺寸（pot_ScreenSize） */
   private screenW = 1
   private screenH = 1
-
+  /** 本帧可渲染物体（render 开头取一次，阴影、倒影与主相机共用）与世界包围盒；objCull[i] 为 0 表示不剔除（蒙皮、gfx 不剔除、没网格） */
+  private objs: WebObject[] = []
+  private objMin: number[][] = []
+  private objMax: number[][] = []
+  private objCull = new Uint8Array(64)
+  private casterIdx: number[] = []
+  private padMin = [0, 0, 0]
+  private padMax = [0, 0, 0]
+  /** 剔除面与正面绕序的状态缓存（-1 未知；gfx 绘制等外部改动后重置） */
+  private curCull = -1
+  private curFront = -1
+  private curSkinned = -1
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
     this.program = this.link(VS, FS)
@@ -960,7 +977,18 @@ export class WebRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib)
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
     gl.bindVertexArray(null)
-    return { vao, count: indices.length, buffers, version: 0 }
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
+    for (let i = 0; i + 2 < positions.length; i += 3)
+      for (let k = 0; k < 3; k++) {
+        const v = positions[i + k]
+        if (v < min[k]) min[k] = v
+        if (v > max[k]) max[k] = v
+      }
+    if (!(min[0] <= max[0])) {
+      min.fill(0)
+      max.fill(0)
+    }
+    return { vao, count: indices.length, buffers, version: 0, min, max }
   }
 
   private free(m: GpuMesh): void {
@@ -977,6 +1005,7 @@ export class WebRenderer {
     this.updateFrame(scene, time)
     this.gfx.beginFrame(time)
     this.captureEnvironment(scene)
+    this.prepareObjects(scene)
     const camWorld = scene.worldMatrix(scene.camera)
     const aspect = width / height
     this.renderShadows(scene, camWorld, aspect)
@@ -1023,6 +1052,48 @@ export class WebRenderer {
     else this.post.end(width, height)
     // 后处理占用了单元 0、1、2
     this.bound = [null, null, null]
+  }
+
+  /**
+   * 本帧可渲染物体与世界包围盒（阴影各级联、倒影与主相机共用，只取一次）。
+   * 不剔除：蒙皮（骨骼会把顶点移出静止姿态包围盒）、gfx 标了 F_NO_FRUSTUM_CULL、没有网格；有 gfx 绑定且不投影的物体 gl.ts 不画，不算包围盒
+   */
+  private prepareObjects(scene: WebScene): void {
+    const objs = (this.objs = scene.renderables())
+    if (this.objCull.length < objs.length) this.objCull = new Uint8Array(objs.length * 2)
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i]
+      let cull = 0
+      const g = this.gfx.bound(o.id)
+      if (!o.shape.startsWith('skin:') && !(g && (!this.gfx.casts(o.id) || this.gfx.noCull(o.id)))) {
+        const m = this.mesh(scene, o.shape)
+        if (m) {
+          const mn = (this.objMin[i] ??= [0, 0, 0]), mx = (this.objMax[i] ??= [0, 0, 0])
+          worldBounds(scene.worldMatrix(o), m.min, m.max, mn, mx)
+          cull = 1
+        }
+      }
+      this.objCull[i] = cull
+    }
+  }
+
+  /** 剔除面与正面绕序（det < 0 为镜像缩放，翻转绕序），与上次相同则跳过 */
+  private setCull(cull: string, det: number): void {
+    const gl = this.gl
+    const c = cull === 'none' ? 0 : cull === 'front' ? 1 : 2
+    if (c !== this.curCull) {
+      if (c === 0) gl.disable(gl.CULL_FACE)
+      else {
+        if (this.curCull <= 0) gl.enable(gl.CULL_FACE)
+        gl.cullFace(c === 1 ? gl.FRONT : gl.BACK)
+      }
+      this.curCull = c
+    }
+    const f = det < 0 ? 1 : 0
+    if (f !== this.curFront) {
+      gl.frontFace(f ? gl.CCW : gl.CW)
+      this.curFront = f
+    }
   }
 
   /**
@@ -1079,9 +1150,12 @@ export class WebRenderer {
 
     const opaque: WebObject[] = []
     const transparent: { o: WebObject; d: number }[] = []
-    for (const o of scene.renderables()) {
+    const objs = this.objs
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i]
       if (this.gfx.bound(o.id)) continue
       if (exclude && (exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) !== 0) continue
+      if (this.objCull[i] && !boundsVisible(this.viewProj, this.objMin[i], this.objMax[i])) continue
       const mi = modeInfo(o.mat.mode)
       if (mi.blend === 'none') opaque.push(o)
       else {
@@ -1094,6 +1168,7 @@ export class WebRenderer {
 
     gl.disable(gl.BLEND)
     gl.depthMask(true)
+    this.curCull = this.curFront = -1
     for (const o of opaque) this.draw(scene, o)
     // gfx 不透明队列（PotGfx：普通不透明之后）
     const pass: GfxPass = {
@@ -1122,6 +1197,7 @@ export class WebRenderer {
     } else if (this.gfx.draw(scene, 0, pass)) gl.useProgram(this.program)
     gl.enable(gl.BLEND)
     gl.depthMask(false)
+    this.curCull = this.curFront = -1
     for (const t of transparent) this.draw(scene, t.o)
     // gfx 透明队列（普通透明之后；运行时的雨丝 pot:rain 与粒子 pot:particles:* 也在这里，004 第 21.4、21.5 节）
     if (this.gfx.draw(scene, 1, pass)) {
@@ -1213,20 +1289,38 @@ export class WebRenderer {
     if (this.texs.size) this.sweepTextures(scene)
     const L = this.shadowLoc
     gl.uniform3f(L.uShadowLight, -fwd[0], -fwd[1], -fwd[2])
-    const casters: WebObject[] = []
+    const casters = this.casterIdx
+    casters.length = 0
+    const objs = this.objs
     // 有 gfx 绑定的对象：shadows 为真且没有实例时用原网格投射（不看 castShadows，同 PotGfx）
-    for (const o of scene.renderables()) {
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i]
       const cast = this.gfx.bound(o.id) ? this.gfx.casts(o.id) && !o.shape.startsWith('skin:') : o.mat.castShadows
-      if (cast) casters.push(o)
+      if (cast) casters.push(i)
     }
     gl.enable(gl.SCISSOR_TEST)
+    this.curCull = this.curFront = this.curSkinned = -1
+    const pmin = this.padMin, pmax = this.padMax
     for (let c = 0; c < setup.count; c++) {
       const v = setup.viewports
       gl.viewport(v[c * 4], v[c * 4 + 1], v[c * 4 + 2], v[c * 4 + 3])
       gl.scissor(v[c * 4], v[c * 4 + 1], v[c * 4 + 2], v[c * 4 + 3])
-      gl.uniformMatrix4fv(L.uViewProj, false, setup.viewProj.subarray(c * 16, c * 16 + 16))
+      const vp = setup.viewProj.subarray(c * 16, c * 16 + 16)
+      gl.uniformMatrix4fv(L.uViewProj, false, vp)
       gl.uniform3f(L.uShadowBias, setup.bias[c * 2], setup.bias[c * 2 + 1], 1)
-      for (const o of casters) this.draw(scene, o, L)
+      // 逐级联剔除：VS 把近平面之前的投射体压平（pancaking），近平面不参与判断；包围盒按阴影偏移量外扩
+      const pad = Math.abs(setup.bias[c * 2]) + Math.abs(setup.bias[c * 2 + 1])
+      for (const i of casters) {
+        if (this.objCull[i]) {
+          const mn = this.objMin[i], mx = this.objMax[i]
+          for (let k = 0; k < 3; k++) {
+            pmin[k] = mn[k] - pad
+            pmax[k] = mx[k] + pad
+          }
+          if (!boundsVisible(vp, pmin, pmax, 0x2f)) continue
+        }
+        this.drawCaster(scene, objs[i], L)
+      }
     }
     gl.disable(gl.SCISSOR_TEST)
     gl.bindVertexArray(null)
@@ -1492,13 +1586,7 @@ export class WebRenderer {
     gl.uniform1f(L.uOddNeg, det < 0 ? -1 : 1)
     gl.uniform3f(L.uObjScale, sx, sy, sz)
 
-    const cull = o.mat.cull ?? mi.cull
-    if (cull === 'none') gl.disable(gl.CULL_FACE)
-    else {
-      gl.enable(gl.CULL_FACE)
-      gl.cullFace(cull === 'front' ? gl.FRONT : gl.BACK)
-    }
-    gl.frontFace(det < 0 ? gl.CCW : gl.CW)
+    this.setCull(o.mat.cull ?? mi.cull, det)
 
     if (mi.blend === 'add') gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
     else if (mi.blend === 'alpha') gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
@@ -1526,6 +1614,48 @@ export class WebRenderer {
     gl.uniform1f(L.uPlanar, floats._Planar ?? 0)
     this.bindMaterialTextures(scene, o)
 
+    gl.bindVertexArray(m.vao)
+    gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
+  }
+
+  /**
+   * 阴影投射体（ShadowCaster 程序）：只设它用到的量——模型与法线矩阵、蒙皮、剔除面；
+   * alpha 裁剪（cutoff > 0）时再设 uColor.a、uVColor、uTiling 与主贴图
+   */
+  private drawCaster(scene: WebScene, o: WebObject, L: Record<string, WebGLUniformLocation | null>): void {
+    const m = this.mesh(scene, o.shape)
+    if (!m) return
+    const gl = this.gl
+    const mi = modeInfo(o.mat.mode)
+    const skinned = this.uploadBones(scene, o)
+    let det = 1
+    if (skinned) {
+      gl.uniformMatrix4fv(L.uModel, false, WebRenderer.IDENTITY)
+      gl.uniformMatrix3fv(L.uNormalMat, false, WebRenderer.IDENTITY3)
+    } else {
+      const model = scene.worldMatrix(o)
+      det = normalMatrix(model, this.nmat)
+      gl.uniformMatrix4fv(L.uModel, false, model)
+      gl.uniformMatrix3fv(L.uNormalMat, false, this.nmat)
+    }
+    const sk = skinned ? 1 : 0
+    if (sk !== this.curSkinned) {
+      gl.uniform1i(L.uSkinned, sk)
+      this.curSkinned = sk
+    }
+    this.setCull(o.mat.cull ?? mi.cull, det)
+    const floats: Record<string, number> | undefined = o.ext.floats
+    const cutoff = floats?._Cutoff ?? mi.cutoff
+    gl.uniform1f(L.uCutoff, cutoff)
+    if (cutoff > 0) {
+      gl.uniform4f(L.uColor, 1, 1, 1, o.color[3])
+      gl.uniform1f(L.uVColor, floats?._VColor ?? 0)
+      const tiling: number[] = o.ext.vectors?._Tiling ?? WebRenderer.TILING
+      gl.uniform4f(L.uTiling, tiling[0], tiling[1], tiling[2], tiling[3])
+      const slots: Record<string, number> | undefined = o.ext.textures
+      const t = slots && slots.map ? scene.textures.get(slots.map) : undefined
+      this.bindUnit(UNIT_MAIN, t ? this.gpuTexture(t) : this.white)
+    }
     gl.bindVertexArray(m.vao)
     gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
   }

@@ -402,3 +402,20 @@ Mac 实测（saltline，存档位置，Ultra 画质，1258×574）：`FrameStats
 排查过程中的一个坑：先前测 `_Cull` 时改的是基础材质，但 gfx 物体在阴影 pass 里用的是 `DepthMaterial` 生成的副本，所以那轮实验根本没测到阴影材质，结论作废，真正的修复点也在副本上。
 
 验证：iOS 真机对比，条纹明显改善（用户反馈"比之前好一些"）。若个别位置仍有漏光，那多半是该部件网格本身有开口而不是剔除问题。
+
+### 6.12 Web 渲染器适配分块
+
+现象：6.9 之后 Web 宿主变慢。iOS Safari 从 20 帧以上掉到 10 帧出头，跑久了不到 10 帧；Mac 浏览器从 60 降到 40。97acbf4 曾按宿主止血（Web 用 `mergeCell: 0`），但 TS 要区分宿主，而且仍偶发掉到 6 帧。现在撤掉宿主判断，两个宿主都用 20m 分块，改为让 Web 渲染器适应块数增多。
+
+原因：块数从 71 涨到 397。Web 的阴影 pass 不做剔除，每级级联都把全部投射体画一遍，draw 数随块数线性增长。gfx 路径（地图块走 std 着色器）每个物体都全量上传 uniform、重设 GL 状态、重绑全部采样器，还逐物体分配矩阵、光源数组和列表条目。iOS Safari 上单次 WebGL 调用开销高，GC 也会制造尖峰。
+
+改动（`js/runtime/src/web`）：
+
+- 阴影逐级联剔除（gl.ts）：render 开头只取一次 `renderables()`，同时算好各物体的世界包围盒，阴影、倒影和主相机共用；GpuMesh 上传时记录局部包围盒。每级级联用 `boundsVisible(vp, min, max, 0x2f)` 剔除，近平面不参与判断，因为 VS 会把近平面之前的投射体压平；包围盒按该级的阴影偏移量外扩。蒙皮物体和带 `F_NO_FRUSTUM_CULL` 的 gfx 物体不剔除。
+- 精简的投射体绘制（gl.ts `drawCaster`）：只设 ShadowCaster 程序实际用到的模型矩阵、法线矩阵和蒙皮开关；只有 cutoff > 0 时才设 `uColor.a`、`uVColor`、`uTiling` 并绑主贴图。剔除面、正面绕序和 `uSkinned` 都按上次的值缓存。
+- 普通物体的视锥剔除（gl.ts `drawWorld`）：非 gfx 物体按当前相机做视锥剔除，原来只有 gfx 物体会剔除。`modeInfo` 改为返回常量对象。
+- gfx uniform 去重（gfx.ts）：GL 会按程序保留 uniform 的值，所以每个 uniform 记下上次上传的值，相同就跳过。全地图块共用一个程序，帧内量和材质量基本都能省掉，每个物体只剩模型相关的几个矩阵。
+- gfx 状态缓存（gfx.ts）：`applyState` 的 flags 相同就跳过；`draw()` 期间按纹理单元缓存已绑定的贴图；`restore()` 和每轮绘制开始时清空缓存，因为 gl.ts 可能在两次调用之间改过状态。
+- gfx 去分配（gfx.ts）：`vec`、`objectBuiltins`、`objectLights`、`frameBuiltins` 直接写进内置量缓冲；附加光挑选改用插入式的 `pickLightsInto`，结果与原来的排序加截断一致，同分时保持原顺序；`collect` 不再复制 binds，条目放进对象池复用，已销毁的绑定在循环结束后统一释放；`drawDepth` 不再调用 filter。
+
+验证：web-gfx、web-render、web-shadow、web-scene、web-post、web-mesh、web-host、kit-harbor 共 57 项测试通过。`pickLightsInto` 与原实现在 3000 组随机数据上逐项一致。全量 JS 测试 462 项中有 3 项失败（native 产物、pot_gfx WebGL 插件同步、release 别名），改动前同样失败。帧率收益仍需 iOS Safari 和 Mac 浏览器实测。
