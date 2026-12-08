@@ -294,7 +294,14 @@ Shader "Pot/Lit"
                 half3 spec = GlossyEnvironmentReflection(R, i.positionWS, brdf.perceptualRoughness, 1.0h, suv);
                 if (pm > 0.001)
                 {
-                    float2 puv = float2(1.0 - suv.x, suv.y) + (n.xz - geomN.xz) * float2(-0.12, 0.12);
+                    float2 puv = float2(1.0 - suv.x, suv.y);
+                    if (_PotPlanarLag > 0.5)
+                    {
+                        // 倒影不是本帧画的：按倒影那一帧的镜像 VP 投影，相机移动时仍对得上
+                        float4 pc = mul(_PotPlanarVP, float4(i.positionWS, 1.0));
+                        puv = pc.xy / max(pc.w, 1e-4) * 0.5 + 0.5;
+                    }
+                    puv += (n.xz - geomN.xz) * float2(-0.12, 0.12);
                     half3 pl = SAMPLE_TEXTURE2D_LOD(_PotPlanarTex, sampler_PotPlanarTex, puv, brdf.perceptualRoughness * 7.0).rgb;
                     spec = lerp(spec, pl, pm);
                 }

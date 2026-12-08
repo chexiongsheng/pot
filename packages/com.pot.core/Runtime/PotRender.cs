@@ -368,6 +368,28 @@ namespace Pot
             return 0.25f;
         }
 
+        /// <summary>
+        /// 移动端平面反射的刷新间隔（006 第 6.8 节）：每 N 帧画一次镜像相机，其余帧沿用上一张倒影。
+        /// 采样时用倒影那一帧的镜像 VP 矩阵投影（_PotPlanarVP / pot_PlanarVP），相机移动时倒影仍贴着地面，只是内容晚一帧。
+        /// 命令行 -potMobilePlanarEvery=1 恢复每帧刷新。
+        /// </summary>
+        public static int MobilePlanarEvery = ReadMobilePlanarEvery();
+
+        static int ReadMobilePlanarEvery()
+        {
+            foreach (var arg in Environment.GetCommandLineArgs())
+                if (arg.StartsWith("-potMobilePlanarEvery=", StringComparison.Ordinal)
+                    && int.TryParse(arg.Substring("-potMobilePlanarEvery=".Length), out var v))
+                    return Mathf.Clamp(v, 1, 8);
+            return 2;
+        }
+
+        /// <summary>实际生效的平面反射刷新间隔：桌面每帧，移动端取 MobilePlanarEvery</summary>
+        static int PlanarEvery => MobileCaps ? MobilePlanarEvery : 1;
+        static int planarFrame;
+        /// <summary>镜像相机累计实际渲染与跳过的帧数（RenderStats 观察用）</summary>
+        static int planarRendered, planarSkipped;
+
         /// <summary>实际生效的平面反射缩放：桌面取配置值，移动端再夹到上限</summary>
         static float EffectivePlanarScale => MobileCaps ? Mathf.Min(planarScale, MobilePlanarScale) : planarScale;
 
@@ -402,9 +424,13 @@ namespace Pot
                 d.requiresColorOption = CameraOverrideOption.Off;
                 d.renderShadows = false;
             }
-            if (cfg.shadows >= 0) planarCam.GetUniversalAdditionalCameraData().renderShadows = cfg.shadows > 0;
+            // 移动端倒影里不画阴影（倒影贴图只有 1/16 像素，阴影几乎看不出，却要再走一遍阴影采样）
+            if (cfg.shadows >= 0) planarCam.GetUniversalAdditionalCameraData().renderShadows = cfg.shadows > 0 && !MobileCaps;
             if (planarRT != null) { planarCam.targetTexture = null; planarRT.Release(); Object.Destroy(planarRT); planarRT = null; }
             EnsurePlanarRT();
+            // 新贴图是空的，下一帧必须画
+            planarFrame = 0;
+            planarCam.enabled = true;
         }
 
         static void EnsurePlanarRT()
@@ -433,6 +459,17 @@ namespace Pot
         static void UpdatePlanar()
         {
             if (planarCam == null) return;
+            var every = PlanarEvery;
+            Shader.SetGlobalFloat("_PotPlanarLag", every > 1 ? 1f : 0f);
+            // 跳过的帧：镜像相机不渲染，位置与投影也保持不动，pot_PlanarVP 与 _PotPlanarVP 仍对应贴图里那一帧
+            if (every > 1 && planarFrame++ % every != 0)
+            {
+                planarCam.enabled = false;
+                planarSkipped++;
+                return;
+            }
+            planarCam.enabled = true;
+            planarRendered++;
             var main = PotScene.Camera;
             EnsurePlanarRT();
             planarCam.depth = main.depth - 10;
@@ -456,6 +493,8 @@ namespace Pot
             var cn = w2c.MultiplyVector(Vector3.up).normalized;
             var plane = new Vector4(cn.x, cn.y, cn.z, -Vector3.Dot(cpos, cn));
             planarCam.projectionMatrix = planarCam.CalculateObliqueMatrix(plane);
+            // 非 GPU 投影：uv = ndc.xy*0.5+0.5（与 PotGfx 的 pot_PlanarVP 同约定），供 PotLit 在降刷新时按倒影那一帧投影
+            Shader.SetGlobalMatrix("_PotPlanarVP", planarCam.projectionMatrix * planarCam.worldToCameraMatrix);
         }
 
         internal static void BeginCamera(ScriptableRenderContext ctx, Camera cam)
@@ -595,6 +634,9 @@ namespace Pot
             sb.Append(",\"planarRT\":");
             if (planarRT != null) sb.Append('"').Append(planarRT.width).Append('x').Append(planarRT.height).Append('"');
             else sb.Append("null");
+            sb.Append(",\"planarEvery\":").Append(PlanarEvery);
+            sb.Append(",\"planarRendered\":").Append(planarRendered);
+            sb.Append(",\"planarSkipped\":").Append(planarSkipped);
             sb.Append('}');
             return sb.ToString();
         }

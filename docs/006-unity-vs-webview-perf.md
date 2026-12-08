@@ -326,3 +326,25 @@ Mac 上实测：`-potMobileCaps=1` 时 `postScene` 为 `swap`，标题与对局�
 `PotGfx.FrameStats()`（`pot perf` 宿主快照的 `gfx` 字段）末尾新增一项：每帧打包耗时的微秒数（指数平均）。
 
 Mac 上实测（`-potMobileCaps=1`，标题画面约 118 个 draw，同一计时代码 A/B 两次构建）：改前约 3800 µs/帧，改后约 2600 µs/帧，降低约 30%。画面无变化。剩下的开销主要在逐 draw 的 `GetComponent`、按名字查统一变量的字符串字典与逐对象挑光源，留待后续。
+
+### 6.8 移动端平面反射降刷新
+
+6.4 节说 saltline 默认档 `reflection` 为 0，这次复查发现不准确：对局中 `RenderStats().planarRendered` 持续增长，说明平面反射实际是开着的（地面积水、湿地倒影都走这条路）。镜像相机每帧都要把场景再画一遍，移动端即使贴图已经夹到 0.25 缩放，这一遍的 draw 与打包开销也不随分辨率下降，是值得砍的一块。
+
+改动只在 `MobileCaps` 下生效：
+
+- 降刷新：镜像相机每 N 帧画一次（默认 N=2），其余帧把 `planarCam.enabled` 关掉，沿用上一张倒影贴图。`-potMobilePlanarEvery=` 可改（1 到 8，1 表示每帧画）。重新配置反射或重建贴图后，下一帧一定会画。
+- 按倒影那一帧的投影采样：跳过的帧里主相机已经移动，再用屏幕 UV 去采旧贴图，倒影会贴着屏幕滑动。现在 `UpdatePlanar` 画倒影时把镜像相机的 VP（非 GPU 投影，uv = ndc.xy*0.5+0.5）写进全局 `_PotPlanarVP`，`PotLit` 在 `_PotPlanarLag` 为 1 时用世界坐标乘这个矩阵求 UV。`PotGfx` 路径本来就按 `pot_PlanarVP` 投影，跳过的帧镜像相机不动，矩阵自然对应贴图里那一帧。效果是倒影始终贴着地面，只是内容晚一帧。
+- 倒影里不画阴影：倒影贴图只有主画面 1/16 的像素，阴影几乎看不出，但要再走一遍阴影采样。
+
+桌面与 Web 的 `PlanarEvery` 为 1，`_PotPlanarLag` 为 0，`PotLit` 仍走原来的屏幕 UV，画面不变。
+
+`RenderStats()` 末尾新增 `planarEvery`、`planarRendered`、`planarSkipped` 三项，用来确认降刷新是否生效。
+
+Mac 上实测（saltline，手动开启 `reflection` 缩放 0.5）：
+
+- 桌面：`planarEvery` 1，`planarSkipped` 0，`planarRT` 480×270。
+- `-potMobileCaps=1`：`planarEvery` 2，`planarRendered` 与 `planarSkipped` 各约一半（1156 / 1154），`planarRT` 240×135；`-potMobilePlanarEvery=8` 时为 205 / 1423。日志无断言与异常。
+- 投影核对（`-potMobilePlanarEvery=1`，地面上取 4 个点）：屏幕 UV `(1-x, y)` 与 `_PotPlanarVP` 求出的 UV 在 x 上一致，y 上相差约 0.004（例如 0.319,0.229 对 0.319,0.226），说明新的映射可以直接替换屏幕 UV。
+
+帧率收益仍需 iOS 真机测量。

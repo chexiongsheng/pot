@@ -16,6 +16,8 @@ float _PotPuddles;       // 积水量 0~1
 float _PotRain;          // 雨滴波纹强度 0~1
 float _PotPlanarOn;
 float _PotPlanarHeight;
+float _PotPlanarLag;      // 1 = 倒影降刷新（移动端），按 _PotPlanarVP 投影采样
+float4x4 _PotPlanarVP;   // 倒影那一帧的镜像相机 VP（非 GPU 投影）
 
 float PotHash(float2 p)
 {
