@@ -590,6 +590,7 @@ namespace Pot
             sb.Append(",\"renderScale\":").Append(asset != null ? asset.renderScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "null");
             sb.Append(",\"shadowCascades\":").Append(asset != null ? asset.shadowCascadeCount.ToString() : "null");
             sb.Append(",\"msaa\":").Append(asset != null ? asset.msaaSampleCount.ToString() : "null");
+            sb.Append(",\"postScene\":\"").Append(PotGfx.PostSceneCopy).Append('"');
             sb.Append(",\"planarScale\":").Append(EffectivePlanarScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
             sb.Append(",\"planarRT\":");
             if (planarRT != null) sb.Append('"').Append(planarRT.width).Append('x').Append(planarRT.height).Append('"');

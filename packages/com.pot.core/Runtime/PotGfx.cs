@@ -477,6 +477,10 @@ namespace Pot
             public Texture shadowMap;
             public Texture depth;
             public RenderTargetIdentifier color;
+            /// <summary>相机颜色附件本身（URP 14 取 cameraColorTargetHandle.rt；直接画到后备缓冲或 RenderGraph 路径为 null）</summary>
+            public RenderTexture colorRt;
+            /// <summary>本相机的渲染器（URP 14 路径；交换颜色双缓冲用）</summary>
+            public ScriptableRenderer renderer;
         }
 
 #if UNITY_6000_0_OR_NEWER
@@ -498,6 +502,8 @@ namespace Pot
             f.shadowMap = null;
             f.depth = null;
             f.color = default;
+            f.colorRt = null;
+            f.renderer = null;
         }
 #else
         static void FillFrameIn(FrameIn f, ref RenderingData rd)
@@ -514,6 +520,8 @@ namespace Pot
             f.shadowMap = Shader.GetGlobalTexture(shadowMapId);
             f.depth = CameraDepthTexture(cd.renderer);
             f.color = cd.renderer.cameraColorTargetHandle.nameID;
+            f.colorRt = cd.renderer.cameraColorTargetHandle.rt;
+            f.renderer = cd.renderer;
         }
 
         /// <summary>
@@ -1584,16 +1592,93 @@ namespace Pot
 #endif
         }
 
+        /// <summary>本帧 scene 输入的来源（none = 没有 pass 读 scene；direct = 直接读相机颜色；swap = 交换 URP 颜色双缓冲；blit = 全屏拷贝），供 RenderStats 观察</summary>
+        public static string PostSceneCopy { get; private set; } = "none";
+
+        /// <summary>本帧 scene 输入（相机画面或其拷贝）</summary>
+        static Texture postSceneTex;
+        /// <summary>交换双缓冲后 screen 的输出贴图（URP 的另一块颜色缓冲）；未交换为 null</summary>
+        static RenderTexture postScreenRt;
+
+#if !UNITY_6000_0_OR_NEWER
+        static readonly System.Reflection.MethodInfo swapColorBuffer =
+            typeof(ScriptableRenderer).GetMethod("SwapColorBuffer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        static readonly object[] swapArgs = new object[1];
+#endif
+
+        /// <summary>
+        /// 准备 scene 输入。原来每帧都把相机画面全屏 Blit 到 pot_post_scene，再让最后的 pass 写回相机画面（读写不能是同一张）。
+        /// 移动端（相机有中间颜色缓冲、非 MSAA、尺寸一致，URP 14）改为不拷贝：
+        /// - 没有 pass 输出到 screen：scene 直接读相机颜色缓冲（direct）；
+        /// - 否则调 URP 自己的 SwapColorBuffer（FullScreenPass 用的同一套 A/B 双缓冲）：scene 读原来那块 A，screen 写另一块 B，
+        ///   之后的 URP 后处理与最终 Blit 都按 cameraColorTargetHandle 取 B（swap）。
+        ///   B 里是旧内容，所以第一个写 screen 的 pass 必须整屏覆盖；带混合、被跳过或被关掉时，先补一次 scene → B 的 Blit（见 RunPost）。
+        /// 其余情况（桌面、MSAA、直接画到后备缓冲、Unity 6）照旧全屏 Blit 到 RGBA16F。
+        /// 不用 CopyTexture：Metal 上它开的是 blit 编码器，IUnityGraphicsMetal.EndCurrentCommandEncoder 不结束它，
+        /// 原生插件随后自建渲染编码器会触发 "A command encoder is already encoding to this command buffer"
+        /// </summary>
+        static void CopyScene(PostChain chain, CommandBuffer cmd, FrameIn f, int W, int H)
+        {
+            postSceneTex = null;
+            postScreenRt = null;
+            bool need = false, screen = false;
+            for (var i = 0; i < chain.cfg.passes.Length; i++)
+            {
+                if (chain.disabled[i]) continue;
+                if (chain.cfg.passes[i].output == "screen") screen = true;
+                foreach (var tn in chain.inputTargets[i])
+                    if (tn == "scene") need = true;
+            }
+            if (!need) { PostSceneCopy = "none"; return; }
+            var src = f.colorRt;
+            var direct = PotRender.MobileCaps && src != null && src.antiAliasing <= 1 && src.width == W && src.height == H
+                         && src.dimension == TextureDimension.Tex2D;
+#if !UNITY_6000_0_OR_NEWER
+            if (direct && !screen)
+            {
+                postSceneTex = src;
+                PostSceneCopy = "direct";
+                return;
+            }
+            if (direct && swapColorBuffer != null && f.renderer is UniversalRenderer)
+            {
+                swapArgs[0] = cmd;
+                swapColorBuffer.Invoke(f.renderer, swapArgs);
+                swapArgs[0] = null;
+                var b = f.renderer.cameraColorTargetHandle;
+                if (b != null && b.rt != null && b.rt != src && b.rt.width == W && b.rt.height == H)
+                {
+                    postSceneTex = src;
+                    postScreenRt = b.rt;
+                    f.color = b.nameID;
+                    PostSceneCopy = "swap";
+                    return;
+                }
+                // 没换成（不应发生）：换回去，走拷贝
+                swapArgs[0] = cmd;
+                swapColorBuffer.Invoke(f.renderer, swapArgs);
+                swapArgs[0] = null;
+            }
+#endif
+            bool created;
+            postScene = PostAlloc(postScene, W, H, GraphicsFormat.R16G16B16A16_SFloat, FilterMode.Bilinear, "pot_post_scene", out created);
+            cmd.Blit(f.color, postScene);
+            postSceneTex = postScene;
+            PostSceneCopy = "blit";
+        }
+
         static void RunPost(PostChain chain, CommandBuffer cmd, FrameIn f)
         {
             var cam = f.camera;
-            var color = f.color;
             var desc = f.desc;
             int W = Mathf.Max(1, desc.width), H = Mathf.Max(1, desc.height);
             bool created;
             rtPtrs.Clear();
-            postScene = PostAlloc(postScene, W, H, GraphicsFormat.R16G16B16A16_SFloat, FilterMode.Bilinear, "pot_post_scene", out created);
-            cmd.Blit(color, postScene);
+            CopyScene(chain, cmd, f, W, H);
+            // 交换双缓冲后 color 是 B
+            var color = f.color;
+            // 交换后 B 还没被整屏写过：第一个写 screen 的 pass 若不能整屏覆盖，先把 scene 拷进去
+            var screenPending = postScreenRt != null;
 
             foreach (var t in chain.targets.Values)
             {
@@ -1650,7 +1735,7 @@ namespace Pot
                 {
                     var tn = ts[k];
                     Texture tex;
-                    if (tn == "scene") tex = postScene;
+                    if (tn == "scene") tex = postSceneTex;
                     else if (tn == "depth") tex = depth != null ? depth : Texture2D.whiteTexture;
                     else { var t = chain.targets[tn]; tex = t.rts[t.cfg.history != 0 ? t.cur : 0]; }
                     if (tex != null) postInputs[us[k]] = tex;
@@ -1666,11 +1751,13 @@ namespace Pot
                 }
                 SetVec("pot_ScreenSize", ow, oh, 1f / ow, 1f / oh);
                 frame.SetLength(0);
-                // GL 上 SetRenderTarget 惰性生效，插件事件时 FBO 仍是相机目标：把输出贴图交给后端自行绑定（事件 1）
+                // GL 上 SetRenderTarget 惰性生效，插件事件时 FBO 仍是相机目标：把输出贴图交给后端自行绑定（事件 1）。
+                // 交换双缓冲后 screen 也要显式给：惰性绑定下后端拿到的仍是原来那块（A）
                 var evt = 0;
-                if (outRt != null && glLike)
+                var explicitRt = outRt != null ? outRt : postScreenRt;
+                if (explicitRt != null && glLike)
                 {
-                    writer.Write(outRt.GetNativeTexturePtr().ToInt64());
+                    writer.Write(explicitRt.GetNativeTexturePtr().ToInt64());
                     writer.Write(ow);
                     writer.Write(oh);
                     evt = 1;
@@ -1681,11 +1768,19 @@ namespace Pot
                 var len = Finish(ok ? 1 : 0, start);
                 if (len <= 0) continue;
                 var slot = PotGfx_Submit(frame.GetBuffer(), len);
+                if (outRt == null && screenPending)
+                {
+                    // 第一个写 screen 的 pass：不混合则整屏覆盖 B，混合则先把 scene 拷进 B 再叠
+                    if ((pc.blend & 3) != 0) cmd.Blit(postSceneTex, color);
+                    screenPending = false;
+                }
                 if (outRt != null) cmd.SetRenderTarget(outRt);
                 else cmd.SetRenderTarget(color, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
                 cmd.IssuePluginEventAndData(PotGfx_RenderEvent(), evt, (IntPtr)slot);
                 if (outT != null && outT.cfg.history != 0) outT.cur = 1 - outT.cur;
             }
+            // 交换了但没有 pass 写到 screen（被关掉或没画成）：B 里补上 scene，画面保持链之前的结果
+            if (screenPending) cmd.Blit(postSceneTex, color);
             lc[0] = savedLights;
             postInputs.Clear();
         }

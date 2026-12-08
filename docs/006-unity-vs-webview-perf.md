@@ -300,3 +300,18 @@ Mac 上强制移动端开关后实测（960×540 视口，saltline 默认档）�
 saltline 高画质档（默认档 2）同时开了 `smaa` 与 `msaa: 4`。MSAA 4x 让颜色与深度附件的带宽和存储翻四倍，iOS 上片段通道本就接近满载（Instruments 72.9%），而边缘锯齿已经有 SMAA 兜底，收益远小于开销。移动端因此把 `msaaSampleCount` 夹到 1：`Quality()` 夹住游戏下发的 `msaa`，`ResetGlobals` 夹住 URP 资源的默认值。
 
 Mac 上实测：`-potMobileCaps=1` 时 `RenderStats().msaa` 为 1，桌面为 4，`-potMobileCaps=1 -potMobileMsaa=4` 时恢复为 4，便于真机对照。
+
+### 6.6 移动端后处理链去掉 scene 全屏拷贝
+
+`PotGfx` 后处理链原先每帧先 `cmd.Blit(color, postScene)` 把相机颜色整张拷进一张 RGBA16F 临时图，供各 pass 以 `scene` 读取，再把结果写回相机颜色。saltline 的后处理链（受伤红晕、去色、雨、闪电等）读 `scene` 并写 `screen`，因此这次拷贝每帧都发生；移动端 MSAA 关掉后颜色附件不再需要 resolve，这张拷贝就成了能直接省掉的整屏读写。
+
+移动端（`MobileCaps`）且相机颜色满足非 MSAA、尺寸与视口一致、二维贴图时，`CopyScene` 按以下顺序选路径，结果写进 `PotGfx.PostSceneCopy` 并在 `RenderStats().postScene` 上报：
+
+- `none`：没有启用的 pass 读 `scene`，什么都不做。
+- `direct`：没有 pass 写 `screen`，`scene` 直接读相机颜色，不拷贝。
+- `swap`：有 pass 写 `screen` 时，调用 URP 内部的 `ScriptableRenderer.SwapColorBuffer`（反射）交换颜色双缓冲。原来的 A 作为 `scene` 只读，写 `screen` 的 pass 直接画到 B，之后 URP 的后处理与 `FinalBlitPass` 会跟随 `cameraColorTargetHandle` 取 B。写 `screen` 的 pass 带混合时先把 A 拷到 B 打底；写 `screen` 的 pass 被关掉或没画成时，链尾补一次拷贝兜底，保证 B 内容完整。
+- `blit`：其余情况（桌面、Web、MSAA、Unity 6 RenderGraph 路径）保持原来的拷贝。
+
+没有采用 `CopyTexture`：Metal 上它会开一个 blit 编码器，而原生插件随后在同一 command buffer 上建 render 编码器，触发 `A command encoder is already encoding to this command buffer` 断言。改成同格式 `Blit` 也没有收益，因为相机颜色本身就是 RGBA16F（`m_HDRColorBufferPrecision: 1`）。
+
+Mac 上实测：`-potMobileCaps=1` 时 `postScene` 为 `swap`，标题与对局画面（受伤红晕、去色）正常，日志无断言与异常；桌面为 `blit`，画面不变。帧率收益仍需 iOS 真机测量。
