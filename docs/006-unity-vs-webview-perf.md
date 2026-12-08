@@ -348,3 +348,7 @@ Mac 上实测（saltline，手动开启 `reflection` 缩放 0.5）：
 - 投影核对（`-potMobilePlanarEvery=1`，地面上取 4 个点）：屏幕 UV `(1-x, y)` 与 `_PotPlanarVP` 求出的 UV 在 x 上一致，y 上相差约 0.004（例如 0.319,0.229 对 0.319,0.226），说明新的映射可以直接替换屏幕 UV。
 
 帧率收益仍需 iOS 真机测量。
+
+补充（iOS 真机反馈"画面不断闪"后修复）：gfx 物体的主光阴影图原先取 `Shader.GetGlobalTexture("_MainLightShadowmapTexture")`。URP 用命令缓冲设置这个全局纹理，打包时 CPU 侧读到的是上一个提交的相机的值。移动端倒影不画阴影，镜像相机设的是 URP 的 1×1 空阴影图，于是画倒影的帧里主画面 gfx 物体整片没有阴影，跳过倒影的帧又读到上一帧主相机的真阴影图，隔帧交替就成了闪烁。每帧都画倒影（`-potMobilePlanarEvery=1`）时不闪，但会稳定地丢掉阴影。桌面倒影画阴影，且两台相机共用同一张阴影图 RTHandle，所以桌面看不出来。现在改为与 `_CameraDepthTexture` 相同的做法：反射读取当前 `UniversalRenderer` 的 `MainLightShadowCasterPass.m_MainLightShadowmapTexture`。
+
+Mac 上用 `-potMobileCaps=1` 进对局连拍 16 张统计平均亮度：修复前在 73 和 64 两档之间跳（亮档就是丢阴影的帧）；修复后移动端隔帧、移动端每帧、桌面三种配置都稳定（波动小于 0.3），画面阴影正常。之前在 Mac 上只截单张图，看不出隔帧闪烁，这类改动以后要连拍对比。

@@ -517,7 +517,7 @@ namespace Pot
             f.visibleLights = rd.lightData.visibleLights;
             f.cull = rd.cullResults;
             f.shadow = rd.shadowData;
-            f.shadowMap = Shader.GetGlobalTexture(shadowMapId);
+            f.shadowMap = MainShadowMap(cd.renderer);
             f.depth = CameraDepthTexture(cd.renderer);
             f.color = cd.renderer.cameraColorTargetHandle.nameID;
             f.colorRt = cd.renderer.cameraColorTargetHandle.rt;
@@ -539,6 +539,27 @@ namespace Pot
                 if (h != null && h.rt != null) return h.rt;
             }
             return Shader.GetGlobalTexture(depthTexId);
+        }
+
+        /// <summary>
+        /// 本相机的主光阴影图。与深度同理不能读 _MainLightShadowmapTexture 的全局值：上一个提交的相机若是不画阴影的平面反射相机
+        /// （移动端，006 第 6.8 节），全局值是 URP 的 1×1 空阴影图，gfx 物体整片失去阴影；倒影隔帧渲染时就成了隔帧闪烁。
+        /// 主相机与反射相机共用同一个 UniversalRenderer，其 MainLightShadowCasterPass 的阴影图 RTHandle 在本相机执行时就是本相机写的那张
+        /// </summary>
+        static readonly System.Reflection.FieldInfo shadowPassField =
+            typeof(UniversalRenderer).GetField("m_MainLightShadowCasterPass", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        static readonly System.Reflection.FieldInfo shadowTexField =
+            typeof(UnityEngine.Rendering.Universal.Internal.MainLightShadowCasterPass).GetField("m_MainLightShadowmapTexture", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        static Texture MainShadowMap(ScriptableRenderer renderer)
+        {
+            if (shadowPassField != null && shadowTexField != null && renderer is UniversalRenderer ur)
+            {
+                var pass = shadowPassField.GetValue(ur);
+                var h = pass != null ? shadowTexField.GetValue(pass) as RTHandle : null;
+                if (h != null && h.rt != null) return h.rt;
+            }
+            return Shader.GetGlobalTexture(shadowMapId);
         }
 #endif
 
