@@ -427,9 +427,9 @@ export class WebScene {
     return best
   }
 
-  /** 启用的灯光（含主光） */
-  lights(): WebObject[] {
-    const out: WebObject[] = []
+  /** 启用的灯光（含主光）；给 out 时写入 out 并返回它（复用以避免每帧分配） */
+  lights(out: WebObject[] = []): WebObject[] {
+    out.length = 0
     for (const o of this.objects.values()) if (o.light && this.activeInHierarchy(o)) out.push(o)
     return out
   }
@@ -537,9 +537,9 @@ export class WebScene {
     if (reflection >= 0) a.reflection = Math.min(1, reflection)
   }
 
-  /** 渲染列表：在层级中启用、visible 且有可画形状的对象 */
-  renderables(): WebObject[] {
-    const out: WebObject[] = []
+  /** 渲染列表：在层级中启用、visible 且有可画形状的对象；给 out 时写入 out 并返回它（复用以避免每帧分配） */
+  renderables(out: WebObject[] = []): WebObject[] {
+    out.length = 0
     for (const o of this.objects.values()) {
       if (o.id === CAMERA_ID || o.shape === 'empty' || !o.visible) continue
       if (this.activeInHierarchy(o)) out.push(o)

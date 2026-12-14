@@ -14,7 +14,7 @@ import { rotateVector } from './math'
 import { createWebHost, WebHost, WebPlatform } from './host'
 import { Splash, SplashElement } from './splash'
 import { FpsMeter } from './fps'
-import { isMobileDevice, readMobileCaps } from './render'
+import { isMobileDevice, readMobileCaps, RenderGovernor } from './render'
 
 export interface WebBootOptions {
   /** 承载画布的元素，缺省 #pot，没有则用 body */
@@ -102,6 +102,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     const mobile = options.mobileCaps ?? isMobileDevice(String(nav.userAgent ?? ''), Number(nav.maxTouchPoints ?? 0))
     scene.render.caps = readMobileCaps(String(g.location?.search ?? ''), mobile)
   }
+  // 运行时降载：帧率持续偏低就逐级降画质（006 第 6.14 节），URL potDegrade=0 可关闭
+  const governor = new RenderGovernor(scene.render)
   const input = new WebInput()
   // 界面的 i 命令：贴图像素转成 canvas（按贴图对象与 tint 缓存，贴图销毁后自然失效）
   const imageCache = new Map<string, { src: unknown; canvas: HTMLCanvasElement }>()
@@ -300,7 +302,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const resize = () => {
     const w = Math.max(1, container.clientWidth)
     const h = Math.max(1, container.clientHeight)
-    const dpr = Math.min(maxRatio, g.devicePixelRatio || 1)
+    const cap = scene.render.pixelRatioCap
+    const dpr = Math.min(maxRatio, cap, g.devicePixelRatio || 1)
     if (w === cssW && h === cssH && dpr === ratio) return
     cssW = w
     cssH = h
@@ -319,6 +322,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     const dt = Math.min(0.1, Math.max(0, raw))
     last = t
     fpsMeter.frame(raw)
+    // 降载按原始帧间隔判断（不受 dt 上限影响）
+    governor.update(raw)
     resize()
     try {
       const status = runtime?.status

@@ -628,13 +628,20 @@ function modeInfo(mode: string): ModeInfo {
   return (Object.prototype.hasOwnProperty.call(MODES, mode) ? MODES[mode] : undefined) ?? MODE_DEFAULT
 }
 
-function lin3(c: ArrayLike<number>, k = 1): [number, number, number] {
-  return [srgbToLinear(c[0]) * k, srgbToLinear(c[1]) * k, srgbToLinear(c[2]) * k]
+function lin3(c: ArrayLike<number>, k = 1, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
+  out[0] = srgbToLinear(c[0]) * k
+  out[1] = srgbToLinear(c[1]) * k
+  out[2] = srgbToLinear(c[2]) * k
+  return out
 }
 
 /** 发光颜色（可大于 1）转线性：PotScene.SetEmission 走 HdrToLinear（大于 1 的部分作亮度倍数，保持线性） */
-function linHdr(c: ArrayLike<number>): [number, number, number] {
-  return hdrColorToLinear(c[0], c[1], c[2])
+function linHdr(c: ArrayLike<number>, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
+  const v = hdrColorToLinear(c[0], c[1], c[2])
+  out[0] = v[0]
+  out[1] = v[1]
+  out[2] = v[2]
+  return out
 }
 
 /** 模型矩阵左上 3×3 的逆转置，返回行列式（负值表示镜像缩放，需翻转正面绕序） */
@@ -698,6 +705,8 @@ export class WebRenderer {
   private planarFbo: WebGLFramebuffer | null = null
   private planarW = 0
   private planarH = 0
+  /** 倒影贴图是否生成 mipmap（移动端关闭，见 render 里的说明） */
+  private planarMips = false
   /** 主光阴影：ShadowCaster 程序（同 VS + 只做 alpha 裁剪的片元）、深度图集与本帧级联 */
   private shadowProgram: WebGLProgram
   private shadowLoc: Record<string, WebGLUniformLocation | null> = {}
@@ -744,9 +753,25 @@ export class WebRenderer {
   private objMin: number[][] = []
   private objMax: number[][] = []
   private objCull = new Uint8Array(64)
+  /** 本帧灯光列表（复用，避免每帧 new 数组） */
+  private lightList: WebObject[] = []
   private casterIdx: number[] = []
   private padMin = [0, 0, 0]
   private padMax = [0, 0, 0]
+  /** 灯光上传缓冲（复用，避免每帧 new Float32Array；见 uploadEnvironment） */
+  private lightPos = new Float32Array(MAX_LIGHTS * 4)
+  private lightCol = new Float32Array(MAX_LIGHTS * 3)
+  private lightDir = new Float32Array(MAX_LIGHTS * 4)
+  private lightSpot = new Float32Array(MAX_LIGHTS * 2)
+  /** 每帧的不透明/透明队列（复用；透明项按下标排序，避免每帧 new 对象） */
+  private queueOpaque: WebObject[] = []
+  private queueTrans: WebObject[] = []
+  private queueDist: number[] = []
+  private queueOrder: number[] = []
+  /** 逐物体上传用的临时颜色（复用） */
+  private tmpC: [number, number, number] = [0, 0, 0]
+  private tmpE: [number, number, number] = [0, 0, 0]
+  private tmpCam: [number, number, number] = [0, 0, 0]
   /** 剔除面与正面绕序的状态缓存（-1 未知；gfx 绘制等外部改动后重置） */
   private curCull = -1
   private curFront = -1
@@ -1036,14 +1061,14 @@ export class WebRenderer {
       if (every > 1 && this.planarFrame++ % every !== 0) rc.planarSkipped++
       else {
         rc.planarRendered++
-        this.ensurePlanar(pw, ph)
+        const gl = this.gl
+        this.ensurePlanar(pw, ph, !rc.caps.enabled)
         const mw = mirrorCamera(camWorld, planar.height)
         viewFromCamera(mw, this.view)
         perspective(env.fov, aspect, env.near, env.far, this.proj)
         obliqueProjection(this.proj, viewPlaneY(this.view, planar.height + 0.02), this.proj)
         multiply(this.proj, this.view, this.viewProj)
         this.planarVP.set(this.viewProj)
-        const gl = this.gl
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.planarFbo)
         gl.viewport(0, 0, pw, ph)
         this.reflecting = true
@@ -1051,9 +1076,13 @@ export class WebRenderer {
         this.screenH = ph
         this.drawWorld(scene, mw, aspect, planar.exclude, false, pw, ph, rc.planarShadows)
         this.reflecting = false
-        gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
-        gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
-        gl.generateMipmap(gl.TEXTURE_2D)
+        // 倒影每帧重画再做一次全贴图 generateMipmap（1/16 尺寸也是整张 RGBA16F）在移动端开销明显，
+        // 只有倒影里用到 mip 的采样（粗糙度低通）才受益；移动端上限开启时改用线性过滤，不做 mipmap
+        if (this.planarMips) {
+          gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
+          gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
+          gl.generateMipmap(gl.TEXTURE_2D)
+        }
         gl.activeTexture(gl.TEXTURE0)
       }
     } else if (this.planarTex) this.freePlanar()
@@ -1081,7 +1110,7 @@ export class WebRenderer {
    * 不剔除：蒙皮（骨骼会把顶点移出静止姿态包围盒）、gfx 标了 F_NO_FRUSTUM_CULL、没有网格；有 gfx 绑定且不投影的物体 gl.ts 不画，不算包围盒
    */
   private prepareObjects(scene: WebScene): void {
-    const objs = (this.objs = scene.renderables())
+    const objs = scene.renderables(this.objs)
     if (this.objCull.length < objs.length) this.objCull = new Uint8Array(objs.length * 2)
     for (let i = 0; i < objs.length; i++) {
       const o = objs[i]
@@ -1173,8 +1202,12 @@ export class WebRenderer {
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
 
-    const opaque: WebObject[] = []
-    const transparent: { o: WebObject; d: number }[] = []
+    const opaque = this.queueOpaque
+    const list = this.queueTrans
+    const dist = this.queueDist
+    opaque.length = 0
+    list.length = 0
+    dist.length = 0
     const objs = this.objs
     for (let i = 0; i < objs.length; i++) {
       const o = objs[i]
@@ -1186,10 +1219,15 @@ export class WebRenderer {
       else {
         const wm = scene.worldMatrix(o)
         const dx = wm[12] - camPos[0], dy = wm[13] - camPos[1], dz = wm[14] - camPos[2]
-        transparent.push({ o, d: dx * dx + dy * dy + dz * dz })
+        dist.push(dx * dx + dy * dy + dz * dz)
+        list.push(o)
       }
     }
-    transparent.sort((a, b) => b.d - a.d)
+    // 远到近：按距离索引排序后再按顺序取物体（索引数组可复用，不建临时对象）
+    const order = this.queueOrder
+    order.length = list.length
+    for (let i = 0; i < order.length; i++) order[i] = i
+    order.sort((a, b) => dist[b] - dist[a])
 
     gl.disable(gl.BLEND)
     gl.depthMask(true)
@@ -1223,7 +1261,7 @@ export class WebRenderer {
     gl.enable(gl.BLEND)
     gl.depthMask(false)
     this.curCull = this.curFront = -1
-    for (const t of transparent) this.draw(scene, t.o)
+    for (let i = 0; i < order.length; i++) this.draw(scene, list[order[i]])
     // gfx 透明队列（普通透明之后；运行时的雨丝 pot:rain 与粒子 pot:particles:* 也在这里，004 第 21.4、21.5 节）
     if (this.gfx.draw(scene, 1, pass)) {
       gl.useProgram(this.program)
@@ -1236,18 +1274,19 @@ export class WebRenderer {
   }
 
   /** 建或重建平面反射目标（尺寸变化时） */
-  private ensurePlanar(w: number, h: number): void {
-    if (this.planarTex && this.planarW === w && this.planarH === h) return
+  private ensurePlanar(w: number, h: number, mips = false): void {
+    if (this.planarTex && this.planarW === w && this.planarH === h && this.planarMips === mips) return
     this.freePlanar()
     const gl = this.gl
     this.planarW = w
     this.planarH = h
+    this.planarMips = mips
     this.planarTex = gl.createTexture()!
     gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
     gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
-    const levels = Math.floor(Math.log2(Math.max(w, h))) + 1
+    const levels = mips ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1
     gl.texStorage2D(gl.TEXTURE_2D, levels, this.colorFloat ? gl.RGBA16F : gl.RGBA8, w, h)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
@@ -1272,6 +1311,7 @@ export class WebRenderer {
     this.planarFbo = null
     this.planarW = 0
     this.planarH = 0
+    this.planarMips = false
   }
 
   /**
@@ -1554,29 +1594,31 @@ export class WebRenderer {
       gl.uniform3f(L.uMainColor, 0, 0, 0)
     }
 
-    const pos = new Float32Array(MAX_LIGHTS * 4)
-    const col = new Float32Array(MAX_LIGHTS * 3)
-    const dir = new Float32Array(MAX_LIGHTS * 4)
-    const spot = new Float32Array(MAX_LIGHTS * 2)
+    const pos = this.lightPos
+    const col = this.lightCol
+    const dir = this.lightDir
+    const spot = this.lightSpot
     let n = 0
-    for (const o of scene.lights()) {
+    for (const o of scene.lights(this.lightList)) {
       if (o === main || !o.light || n >= MAX_LIGHTS) continue
       const l = o.light
       const w = scene.worldMatrix(o)
       const f = rotateVector(scene.worldRotation(o), [0, 0, 1])
       const type = l.type === 'directional' ? 0 : l.type === 'point' ? 1 : 2
-      pos.set([w[12], w[13], w[14], type], n * 4)
-      col.set(lin3(l.color, l.intensity), n * 3)
+      const i4 = n * 4, i3 = n * 3, i2 = n * 2
+      pos[i4] = w[12]; pos[i4 + 1] = w[13]; pos[i4 + 2] = w[14]; pos[i4 + 3] = type
+      const lc = lin3(l.color, l.intensity)
+      col[i3] = lc[0]; col[i3 + 1] = lc[1]; col[i3 + 2] = lc[2]
       const invR2 = 1 / Math.max(1e-4, l.range * l.range)
-      if (type === 0) dir.set([-f[0], -f[1], -f[2], invR2], n * 4)
-      else dir.set([f[0], f[1], f[2], invR2], n * 4)
+      const s = type === 0 ? -1 : 1
+      dir[i4] = f[0] * s; dir[i4 + 1] = f[1] * s; dir[i4 + 2] = f[2] * s; dir[i4 + 3] = invR2
       if (type === 2) {
         // URP：外角为 spotAngle，内角缺省 2·atan(tan(外半角)·46/64)
         const half = (l.spotAngle * Math.PI) / 360
         const cosOuter = Math.cos(half)
         const cosInner = Math.cos(Math.atan(Math.tan(half) * (46 / 64)))
         const k = 1 / Math.max(0.001, cosInner - cosOuter)
-        spot.set([k, -cosOuter * k], n * 2)
+        spot[i2] = k; spot[i2 + 1] = -cosOuter * k
       }
       n++
     }
@@ -1618,9 +1660,9 @@ export class WebRenderer {
 
     const floats: Record<string, number> = o.ext.floats ?? {}
     const cutoff = floats._Cutoff ?? mi.cutoff
-    const c = lin3(o.color)
+    const c = lin3(o.color, 1, this.tmpC)
     gl.uniform4f(L.uColor, c[0], c[1], c[2], mi.blend === 'none' && cutoff <= 0 ? 1 : o.color[3])
-    gl.uniform3fv(L.uEmission, linHdr(o.mat.emission))
+    gl.uniform3fv(L.uEmission, linHdr(o.mat.emission, this.tmpE))
     gl.uniform1f(L.uMetallic, o.mat.metallic)
     gl.uniform1f(L.uSmooth, o.mat.smoothness)
     gl.uniform1i(L.uLit, mi.lit ? 1 : 0)

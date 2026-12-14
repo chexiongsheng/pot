@@ -257,12 +257,20 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   assert.equal(W.isMobileDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5), true)
   assert.equal(W.isMobileDevice('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false)
 
-  assert.deepEqual(W.readMobileCaps('', true), { enabled: true, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2 })
+  assert.deepEqual(W.readMobileCaps('', true), {
+    enabled: true, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2,
+    shadowResolution: 1024, pixelRatio: 1.5, degradeFloor: 3,
+  })
   assert.equal(W.readMobileCaps('', false).enabled, false)
   assert.equal(W.readMobileCaps('?potMobileCaps=1', false).enabled, true)
   assert.equal(W.readMobileCaps('?potMobileCaps=0', true).enabled, false)
   const o = W.readMobileCaps('?potMobileCascades=9&potMobileMsaa=4&potMobilePlanar=0&potMobilePlanarEvery=x', true)
   assert.deepEqual([o.cascades, o.msaa, o.planarScale, o.planarEvery], [4, 4, 0, 2])
+  const o2 = W.readMobileCaps('?potMobileShadowRes=4096&potMobilePixelRatio=3&potDegrade=0', true)
+  assert.deepEqual([o2.shadowResolution, o2.pixelRatio, o2.degradeFloor], [4096, 3, 0])
+  // 上限不能超过合理范围
+  const o3 = W.readMobileCaps('?potMobileShadowRes=99999&potMobilePixelRatio=-1&potDegrade=9', true)
+  assert.deepEqual([o3.shadowResolution, o3.pixelRatio, o3.degradeFloor], [4096, 0, 3])
 
   // 桌面：画质与倒影原样
   const r = new W.WebRenderConfig()
@@ -270,12 +278,33 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   r.configure('reflection', JSON.stringify({ height: 0, scale: 0.5, shadows: 1 }))
   let e = r.effectiveQuality()
   assert.deepEqual([e.cascades, e.msaa, r.planarScale, r.planarShadows, r.planarEvery], [4, 4, 0.5, true, 1])
-  // 移动端：级联 2、MSAA 1、倒影 0.25、不画阴影、隔帧；quality 本身不改
+  // 桌面没有像素比与阴影分辨率上限
+  assert.equal(r.pixelRatioCap, Infinity)
+  assert.equal(e.shadowResolution, 4096)
+  // 移动端：级联 2、MSAA 1、倒影 0.25、不画阴影、隔帧、阴影图 1024、像素比 1.5；quality 本身不改
   r.caps = W.mobileCaps(true)
   e = r.effectiveQuality()
   assert.deepEqual([e.cascades, e.msaa, r.planarScale, r.planarShadows, r.planarEvery], [2, 1, 0.25, false, 2])
+  assert.equal(e.shadowResolution, 1024)
+  assert.equal(r.pixelRatioCap, 1.5)
   assert.equal(r.quality.msaa, 4)
   assert.equal(r.quality.cascades, 4)
+  assert.equal(r.quality.shadowResolution, 4096)
+  // 降载 1 级：先关倒影
+  r.degrade = 1
+  assert.equal(r.planarScale, 0)
+  assert.equal(r.effectiveQuality().cascades, 2)
+  // 降载 2 级：级联减半、阴影图减半
+  r.degrade = 2
+  e = r.effectiveQuality()
+  assert.deepEqual([e.cascades, e.shadowResolution], [1, 512])
+  assert.equal(r.pixelRatioCap, 1.5)
+  // 降载 3 级：阴影距离、渲染缩放一起降
+  r.degrade = 3
+  e = r.effectiveQuality()
+  assert.equal(e.renderScale, 0.75)
+  assert.equal(e.shadowDistance, 140 * 0.7)
+  r.degrade = 0
   // 档位比上限低时取档位
   r.configure('quality', JSON.stringify({ cascades: 1 }))
   assert.equal(r.effectiveQuality().cascades, 1)
@@ -288,4 +317,49 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   r.configure('reflection', JSON.stringify({ scale: 0.5 }))
   assert.equal(r.planar.enabled, false)
   assert.equal(r.planarVersion, v + 1)
+})
+
+test('运行时降载：帧率持续偏低逐级降画质，持续达标再升回', () => {
+  const W = web()
+  const r = new W.WebRenderConfig()
+  r.caps = W.mobileCaps(true)
+  const g = new W.RenderGovernor(r)
+  // 60 帧稳定：不动
+  for (let i = 0; i < 400; i++) assert.equal(g.update(1 / 60), false)
+  assert.equal(r.degrade, 0)
+  assert.equal(Math.round(g.fps), 60)
+  // 掉到 10 帧：持续偏低后开始降载，且逐级降（不跳级）
+  let changed = 0
+  let last = 0
+  for (let i = 0; i < 40; i++) {
+    if (g.update(0.1)) {
+      changed++
+      assert.equal(r.degrade, last + 1, '每次只降一级')
+      last = r.degrade
+    }
+  }
+  assert.ok(changed >= 1, '帧率过低应降载')
+  assert.equal(r.degrade, 1)
+  // 继续卡在 10 帧：降到下限后不再继续
+  for (let i = 0; i < 3000; i++) g.update(0.1)
+  assert.equal(r.degrade, 3)
+  assert.equal(r.planarScale, 0)
+  // 回到 60 帧：需要 3 个观察窗口才升一级，且缓升
+  const before = r.degrade
+  let up = 0
+  for (let i = 0; i < 1000; i++) if (g.update(1 / 60)) up++
+  assert.ok(up >= 1, '帧率恢复后应升回')
+  assert.ok(r.degrade < before)
+  // potDegrade=0：完全关闭运行时降载
+  const r2 = new W.WebRenderConfig()
+  r2.caps = W.mobileCaps(true)
+  r2.caps.degradeFloor = 0
+  const g2 = new W.RenderGovernor(r2)
+  for (let i = 0; i < 3000; i++) g2.update(0.2)
+  assert.equal(r2.degrade, 0)
+  // 无效帧时间不计入
+  const g3 = new W.RenderGovernor(r)
+  assert.equal(g3.update(0), false)
+  assert.equal(g3.update(-1), false)
+  assert.equal(g3.update(5), false)
 })

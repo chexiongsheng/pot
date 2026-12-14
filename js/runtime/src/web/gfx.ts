@@ -127,10 +127,11 @@ export interface GfxLight {
   lum: number
 }
 
-/** 场景附加光（主光以外的点光与聚光，亮度大于 0） */
-export function frameLights(scene: WebScene): GfxLight[] {
+/** 场景附加光（主光以外的点光与聚光，亮度大于 0）。out 给定时原地复用数组与对象（每帧调用不分配） */
+export function frameLights(scene: WebScene, out?: GfxLight[]): GfxLight[] {
   const main = scene.mainLight()
-  const out: GfxLight[] = []
+  const list = out ?? []
+  let n = 0
   for (const o of scene.lights()) {
     const l = o.light
     if (o === main || !l || (l.type !== 'point' && l.type !== 'spot')) continue
@@ -150,9 +151,21 @@ export function frameLights(scene: WebScene): GfxLight[] {
       spot = [-fx / fl, -fy / fl, -fz / fl]
       atten = [inv, -cosOuter * inv]
     }
-    out.push({ pos: [w[12], w[13], w[14]], range: Math.max(l.range, 1e-3), color, spot, atten, lum })
+    let e = list[n]
+    if (!e) {
+      e = { pos: [0, 0, 0], range: 1, color: [0, 0, 0], spot: [0, 0, 1], atten: [0, 1], lum: 0 }
+      list[n] = e
+    }
+    e.pos[0] = w[12]; e.pos[1] = w[13]; e.pos[2] = w[14]
+    e.range = Math.max(l.range, 1e-3)
+    e.color = color
+    e.spot = spot
+    e.atten = atten
+    e.lum = lum
+    n++
   }
-  return out
+  list.length = n
+  return list
 }
 
 /** 影响包围盒的附加光：包围盒到光源的距离平方 d² < range²，按 lum/(d²+1) 取前 max 个，返回下标 */
@@ -537,6 +550,8 @@ export class WebGfx {
   /** 附加光挑选的临时缓冲 */
   private pickIdx = new Int32Array(GFX_MAX_LIGHTS)
   private pickScore = new Float64Array(GFX_MAX_LIGHTS)
+  /** 本帧附加光（复用，避免每帧 new 数组与对象） */
+  private lightBuf: GfxLight[] = []
   private lightN = 0
   private mvp = new Float32Array(16)
   constructor(gl: WebGL2RenderingContext, ctx: GfxContext) {
@@ -1521,7 +1536,7 @@ export class WebGfx {
     if (!list.length) return 0
     if (queue === 1) list.sort((a, b) => b.d - a.d)
     this.frameBuiltins(scene, pass)
-    const lights = frameLights(scene)
+    const lights = frameLights(scene, this.lightBuf)
     this.applied = NaN
     this.cacheUnits = true
     this.unitTex.length = 0

@@ -96,11 +96,20 @@ export interface MobileCaps {
   planarScale: number
   /** 平面反射刷新间隔（每 N 帧画一次镜像相机，1..8） */
   planarEvery: number
+  /** 主光阴影图边长上限（0 表示不限）；移动端默认 1024，大图集在 iOS 上直接吃显存带宽 */
+  shadowResolution: number
+  /** 3D 画布像素比上限（0 表示不限）；移动端默认 1.5，Retina 上 2 倍像素比等于 4 倍像素量 */
+  pixelRatio: number
+  /** 运行时降载下限：帧率持续偏低时最多把画质降到这一档（0 表示不允许运行时降载） */
+  degradeFloor: number
 }
 
-/** 移动端缺省上限：级联 2、MSAA 1、倒影 0.25、倒影隔帧（与 App 一致） */
+/** 移动端缺省上限：级联 2、MSAA 1、倒影 0.25、倒影隔帧、阴影图 1024、像素比 1.5（与 App 一致） */
 export function mobileCaps(enabled: boolean): MobileCaps {
-  return { enabled, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2 }
+  return {
+    enabled, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2,
+    shadowResolution: 1024, pixelRatio: 1.5, degradeFloor: 3,
+  }
 }
 
 /** 按 UA 判断是否移动设备：iPhone/iPad/iPod/Android/移动版浏览器，以及伪装成 Mac 的 iPadOS（有多点触控） */
@@ -134,6 +143,9 @@ export function readMobileCaps(search: string, mobile: boolean): MobileCaps {
   caps.msaa = n('potMobileMsaa', 1, 8, true, caps.msaa)
   caps.planarScale = n('potMobilePlanar', 0, 1, false, caps.planarScale)
   caps.planarEvery = n('potMobilePlanarEvery', 1, 8, true, caps.planarEvery)
+  caps.shadowResolution = n('potMobileShadowRes', 0, 4096, true, caps.shadowResolution)
+  caps.pixelRatio = n('potMobilePixelRatio', 0, 4, false, caps.pixelRatio)
+  caps.degradeFloor = n('potDegrade', 0, 3, true, caps.degradeFloor)
   return caps
 }
 
@@ -192,6 +204,13 @@ export class WebRenderConfig {
   post: PostConfig = defaultPost()
   /** 移动端画质上限（boot 按设备与 URL 参数设置；缺省关闭，测试与桌面不受影响） */
   caps: MobileCaps = mobileCaps(false)
+  /**
+   * 运行时降载等级（0 关闭）：帧率持续偏低时逐级降画质，持续达标后再逐级升回。
+   * 1 关平面反射、2 级联减半、3 阴影距离与渲染缩放一起降。由 boot 的 RenderGovernor 驱动。
+   */
+  degrade = 0
+  /** 降载发生的次数（stats 观察用） */
+  degradeCount = 0
   /** reflection 配置版本：重新配置后渲染器下一帧必须画倒影 */
   planarVersion = 0
   /** 镜像相机累计实际渲染与跳过的帧数（stats 观察用） */
@@ -199,20 +218,23 @@ export class WebRenderConfig {
   planarSkipped = 0
   private eq: QualityConfig = defaultQuality()
 
-  /** 实际生效的画质（quality 再夹移动端上限）；返回复用对象，调用方不要保存 */
+  /** 实际生效的画质（quality → 移动端上限 → 运行时降载）；返回复用对象，调用方不要保存 */
   effectiveQuality(): QualityConfig {
-    const q = this.quality, e = this.eq, c = this.caps
-    e.renderScale = q.renderScale
-    e.shadowDistance = q.shadowDistance
+    const q = this.quality, e = this.eq, c = this.caps, d = this.degrade
+    e.renderScale = d >= 3 ? q.renderScale * 0.75 : q.renderScale
     e.hdr = q.hdr
-    e.shadowResolution = q.shadowResolution
-    e.cascades = c.enabled ? Math.min(q.cascades, c.cascades) : q.cascades
+    const maxCascades = c.enabled ? Math.min(q.cascades, c.cascades) : q.cascades
+    e.cascades = d >= 2 ? Math.max(1, Math.ceil(maxCascades / 2)) : maxCascades
     e.msaa = c.enabled ? Math.min(q.msaa, c.msaa) : q.msaa
+    e.shadowDistance = d >= 3 ? q.shadowDistance * 0.7 : q.shadowDistance
+    const maxRes = c.enabled && c.shadowResolution > 0 ? Math.min(q.shadowResolution, c.shadowResolution) : q.shadowResolution
+    e.shadowResolution = d >= 2 ? Math.max(256, maxRes / 2) : maxRes
     return e
   }
 
-  /** 实际生效的平面反射缩放：桌面取配置值，移动端再夹到上限（≤0 表示不画） */
+  /** 实际生效的平面反射缩放：桌面取配置值，移动端再夹到上限，运行时降载到 1 级后关闭（≤0 表示不画） */
   get planarScale(): number {
+    if (this.degrade >= 1) return 0
     return this.caps.enabled ? Math.min(this.planar.scale, this.caps.planarScale) : this.planar.scale
   }
 
@@ -226,11 +248,17 @@ export class WebRenderConfig {
     return this.caps.enabled ? Math.max(1, this.caps.planarEvery | 0) : 1
   }
 
+  /** 3D 画布的像素比上限（boot 的 resize 用） */
+  get pixelRatioCap(): number {
+    return this.caps.enabled && this.caps.pixelRatio > 0 ? this.caps.pixelRatio : Infinity
+  }
+
   /** 当前渲染配置的只读快照（照 PotRender.RenderStats），浏览器控制台可用 __potApp.renderStats() 查看 */
   stats(): string {
     const e = this.effectiveQuality()
     return JSON.stringify({
       mobileCaps: this.caps.enabled, ssao: false, renderScale: e.renderScale, shadowCascades: e.cascades, msaa: e.msaa,
+      shadowResolution: e.shadowResolution, degrade: this.degrade, degradeCount: this.degradeCount,
       planarScale: this.planarScale, planarEvery: this.planarEvery, planarRendered: this.planarRendered, planarSkipped: this.planarSkipped,
     })
   }
@@ -390,8 +418,77 @@ export class WebRenderConfig {
   }
 }
 
-// ---------------- 天空辐射（与 PotSky.shader 同式，CPU 版） ----------------
+/**
+ * 运行时降载器（006 第 6.14 节）：按帧时间加权平均判断，持续偏低就升 render.degrade，
+ * 持续达标再降回去。这样「进去一会儿掉到个位数」时不是干等着，而是自动退到能跑满 30 帧的画质。
+ * 上台阶比下台阶慢（升要多等 3 倍时间），避免在阈值附近来回跳。
+ */
+export class RenderGovernor {
+  /** 加权帧时间（毫秒）与升回所需的连续达标时间（毫秒） */
+  private ms = 0
+  private good = 0
+  private bad = 0
+  private samples = 0
+  private level = 0
 
+  constructor(
+    private readonly render: WebRenderConfig,
+    /** 帧率低于这个值就降载（缺省 26：稳定 30 帧的机器不会被动） */
+    readonly lowFps = 26,
+    /** 帧率高于这个值才考虑升回（缺省 34） */
+    readonly highFps = 34,
+    /** 观察多久再决定（毫秒，缺省 1500） */
+    readonly window = 1500,
+  ) {}
+
+  get current(): number {
+    return this.level
+  }
+
+  /** 平滑后的帧率（统计与显示用） */
+  get fps(): number {
+    return this.ms > 0 ? 1000 / this.ms : 0
+  }
+
+  /** 每帧给一次实际帧时间（秒，传 requestAnimationFrame 的原始间隔）。返回是否改了降载等级 */
+  update(dt: number): boolean {
+    if (!(dt > 0) || dt > 0.5) return false
+    const ms = dt * 1000
+    this.ms = this.samples === 0 ? ms : this.ms * 0.9 + ms * 0.1
+    this.samples++
+    const floor = this.render.caps.degradeFloor
+    if (floor <= 0) return false
+    const fps = this.fps
+    if (this.samples < 30) return false
+    if (fps < this.lowFps) {
+      this.good = 0
+      this.bad += ms
+      if (this.bad >= this.window && this.level < floor) {
+        this.bad = 0
+        this.samples = 0
+        this.level++
+        this.render.degrade = this.level
+        this.render.degradeCount++
+        return true
+      }
+      return false
+    }
+    this.bad = 0
+    if (fps > this.highFps && this.level > 0) {
+      this.good += ms
+      if (this.good >= this.window * 3) {
+        this.good = 0
+        this.samples = 0
+        this.level--
+        this.render.degrade = this.level
+        return true
+      }
+    } else this.good = 0
+    return false
+  }
+}
+
+// ---------------- 天空辐射（与 PotSky.shader 同式，CPU 版） ----------------
 const fract = (x: number) => x - Math.floor(x)
 const sat = (x: number) => Math.max(0, Math.min(1, x))
 const smoothstep = (a: number, b: number, x: number) => {

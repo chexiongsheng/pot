@@ -440,3 +440,19 @@ Mac 实测（saltline，存档位置，Ultra 画质，1258×574）：`FrameStats
 - 可观测性：浏览器控制台 `__potApp.renderStats()` 返回与 `PotRender.RenderStats()` 同名字段（`mobileCaps`、`shadowCascades`、`msaa`、`planarScale`、`planarEvery`、`planarRendered`、`planarSkipped`）。
 
 Mac 浏览器实测（saltline 标题画面，同页两个 iframe）：`potMobileCaps=1` 时 `shadowCascades` 2、`msaa` 1、`planarScale` 0.25、`planarEvery` 2，`planarRendered` 与 `planarSkipped` 各一半（504 / 503）；`potMobileCaps=0` 时为 4、4、0.5、1，画面与改前一致。web 全部测试与 kit-harbor 共 106 项通过。iOS Safari 帧率仍需真机测量；若“先 30 帧再持续下掉”依旧，更像是发热降频或内存/GC 增长，需要用 Safari Web Inspector 的 Timelines 看帧时间是 GPU 还是 JS 在涨。
+
+### 6.14 Web 宿主「进去一会儿掉到 8 帧」的处理（待真机验证）
+
+现象：iOS Safari 初次进入 30 到 40 帧，玩一会儿降到 8 帧左右，刷新页面立即恢复；Mac 同样时长没有明显降幅。刷新即恢复说明不是发热，而是随时间累积的开销（JS 堆与 GC、显存与带宽压力）。本节做三件事：
+
+- 去掉每帧分配：`gl.ts` 的灯光 uniform 缓冲、透明队列（改为复用数组 + 索引排序）、逐物体颜色换算，`gfx.ts` 的 `frameLights(scene, out)`，`scene.lights(out)` / `scene.renderables(out)` 都改成复用，稳态渲染每帧不再 new 数组和 `Float32Array`。
+- 移动端再收一档：倒影贴图不再生成 mipmap（每次画倒影都要全链 `generateMipmap`），阴影图上限 1024，像素比上限 1.5（Retina 3x 屏原先按 2 倍渲染）。
+- 运行时降载 `RenderGovernor`：帧时间加权平均，低于 26 帧持续 1.5 秒升一级，高于 34 帧持续 4.5 秒降一级。1 级关倒影；2 级级联与阴影图减半；3 级阴影距离乘 0.7、渲染缩放乘 0.75。每次只动一级。
+
+| URL 参数 | 作用 | 缺省（移动端） |
+|---|---|---|
+| `potMobileShadowRes=` | 阴影图边长上限，0 不限 | 1024 |
+| `potMobilePixelRatio=` | 像素比上限，0 不限 | 1.5 |
+| `potDegrade=` | 运行时降载最多几级，0 关闭 | 3 |
+
+`__potApp.renderStats()` 增加 `shadowResolution`、`degrade`（当前级别）、`degradeCount`（累计降级次数）。对照测试建议：`potDegrade=0` 看去掉分配与新上限本身是否已止住下滑；若仍下滑，再开降载看能否稳在 30 帧，同时用 Safari Web Inspector 的 Timelines 区分 JS 与 GPU。
