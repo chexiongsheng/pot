@@ -24,6 +24,9 @@ declare module 'cordis' {
   }
 }
 
+/** 高精度当前时间（秒）；宿主没有 performance 时返回 0（关掉固定步预算判断） */
+const now = (): number => (typeof performance !== 'undefined' && performance.now ? performance.now() / 1000 : 0)
+
 interface Scheduled {
   at: number
   seq: number
@@ -49,6 +52,8 @@ export class ClockService extends Service {
   fixedFrame = 0
   /** 因超过 maxFixedSteps 被丢弃的游戏时间（秒，累计） */
   fixedDropped = 0
+  /** 单个固定步的平滑耗时（秒，统计用；宿主没有 performance 时为 0） */
+  fixedCost = 0
   /** 未满一步的剩余时间占步长的比例（0 到 1），渲染插值用：pos = lerp(prev, curr, fixedAlpha) */
   fixedAlpha = 0
   private _fixedAcc = 0
@@ -133,14 +138,26 @@ export class ClockService extends Service {
     const step = this.fixedStep > 0 ? this.fixedStep : 1 / 60
     const max = Math.max(1, this.maxFixedSteps | 0)
     this._fixedAcc += dt
+    // 每帧给固定步的时间预算：本帧耗时的一半（留一半给渲染）。
+    // 否则一帧补 3、4 步时每步的成本会叠加到这一帧上，帧时间进一步拉长又要补更多步，卡在低帧率上自锁；
+    // 超出预算的步直接丢弃（计入 fixedDropped），游戏时间放慢但帧率不再往下沉。
+    const budget = dt > 0 ? dt * 0.5 : Infinity
+    let spent = 0
     let n = 0
     // 浮点累加误差：差一点点满一步也算一步，避免 60 fps 下偶尔多一帧不触发
     while (this._fixedAcc >= step * (1 - 1e-6) && n < max) {
+      // 第一步总是跑（预算再紧也要推进），之后看已花掉的时间是否还有余量。
+      // 成本估计不会低于半个步长，避免把步长极小的场景（0.02 秒）误判成便宜而无限补步
+      if (n > 0 && spent + Math.max(this.fixedCost, step * 0.5) > budget) break
+      const t0 = now()
       this._fixedAcc = Math.max(0, this._fixedAcc - step)
       this.fixedTime += step
       this.fixedFrame++
       n++
       this.ctx.emit('fixed-update', step, this.fixedTime)
+      const cost = now() - t0
+      if (cost > 0) this.fixedCost = this.fixedCost > 0 ? this.fixedCost * 0.9 + cost * 0.1 : cost
+      spent += cost
     }
     if (this._fixedAcc >= step) {
       const drop = this._fixedAcc - (this._fixedAcc % step)

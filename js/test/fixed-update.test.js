@@ -78,3 +78,17 @@ test('fixed-update：暂停、冻结、时间缩放', async () => {
   runtime.tick(1)
   assert.equal(log.steps.length, 35)
 })
+
+test('fixed-update：补步受时间预算限制（每帧最多花掉帧时间的一半），避免低帧率自锁', async () => {
+  const { runtime, clock, log } = await game()
+  // 每个固定步忙等 12 毫秒：60 毫秒的帧（16 fps）预算 30 毫秒，只该补 3 步左右，而不是 4 步
+  const spin = () => { const t = performance.now() + 12; while (performance.now() < t) {} }
+  runtime.root.on('fixed-update', spin)
+  for (let i = 0; i < 5; i++) runtime.tick(0.06)
+  reset(log)
+  const dropped = clock.fixedDropped
+  runtime.tick(0.06)
+  assert.ok(log.steps.length >= 1 && log.steps.length <= 3, `预算内补步，实际 ${log.steps.length}`)
+  assert.ok(clock.fixedDropped > dropped, '超出预算的时间丢弃')
+  assert.ok(clock.fixedCost > 0.008, '记录了单步耗时')
+})

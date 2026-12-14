@@ -96,19 +96,21 @@ export interface MobileCaps {
   planarScale: number
   /** 平面反射刷新间隔（每 N 帧画一次镜像相机，1..8） */
   planarEvery: number
-  /** 主光阴影图边长上限（0 表示不限）；移动端默认 1024，大图集在 iOS 上直接吃显存带宽 */
+  /** 主光阴影图边长上限（0 表示不限）；缺省 0，与 App 一致不另设上限，可用 potMobileShadowRes 调试 */
   shadowResolution: number
-  /** 3D 画布像素比上限（0 表示不限）；移动端默认 1.5，Retina 上 2 倍像素比等于 4 倍像素量 */
+  /** 3D 画布像素比上限（0 表示不限）；缺省 2，与 App 的 MaxPixelRatio 一致 */
   pixelRatio: number
-  /** 运行时降载下限：帧率持续偏低时最多把画质降到这一档（0 表示不允许运行时降载） */
+  /** 运行时降载下限：帧率持续偏低时最多把画质降到这一档（0 表示不允许运行时降载）；缺省 0，App 没有运行时降载，画质与 App 保持一致 */
   degradeFloor: number
+  /** 帧率上限（0 表示不限）；移动端默认 30，与 App（Unity iOS 缺省 targetFrameRate 30）一致，不影响画质（006 第 6.16 节） */
+  fps: number
 }
 
-/** 移动端缺省上限：级联 2、MSAA 1、倒影 0.25、倒影隔帧、阴影图 1024、像素比 1.5（与 App 一致） */
+/** 移动端缺省上限：级联 2、MSAA 1、倒影 0.25、倒影隔帧、像素比 2、限 30 帧（与 App 一致）；不另限阴影图、不做运行时降载 */
 export function mobileCaps(enabled: boolean): MobileCaps {
   return {
     enabled, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2,
-    shadowResolution: 1024, pixelRatio: 1.5, degradeFloor: 3,
+    shadowResolution: 0, pixelRatio: 2, degradeFloor: 0, fps: 30,
   }
 }
 
@@ -146,6 +148,7 @@ export function readMobileCaps(search: string, mobile: boolean): MobileCaps {
   caps.shadowResolution = n('potMobileShadowRes', 0, 4096, true, caps.shadowResolution)
   caps.pixelRatio = n('potMobilePixelRatio', 0, 4, false, caps.pixelRatio)
   caps.degradeFloor = n('potDegrade', 0, 3, true, caps.degradeFloor)
+  caps.fps = n('potMobileFps', 0, 240, false, caps.fps)
   return caps
 }
 
@@ -206,7 +209,7 @@ export class WebRenderConfig {
   caps: MobileCaps = mobileCaps(false)
   /**
    * 运行时降载等级（0 关闭）：帧率持续偏低时逐级降画质，持续达标后再逐级升回。
-   * 1 关平面反射、2 级联减半、3 阴影距离与渲染缩放一起降。由 boot 的 RenderGovernor 驱动。
+   * 1 关平面反射、2 级联减半、3 阴影距离与渲染缩放一起降。由 boot 的 RenderGovernor 驱动；缺省关闭，potDegrade=1..3 打开。
    */
   degrade = 0
   /** 降载发生的次数（stats 观察用） */
@@ -257,7 +260,7 @@ export class WebRenderConfig {
   stats(): string {
     const e = this.effectiveQuality()
     return JSON.stringify({
-      mobileCaps: this.caps.enabled, ssao: false, renderScale: e.renderScale, shadowCascades: e.cascades, msaa: e.msaa,
+      mobileCaps: this.caps.enabled, fpsCap: this.caps.enabled ? this.caps.fps : 0, ssao: false, renderScale: e.renderScale, shadowCascades: e.cascades, msaa: e.msaa,
       shadowResolution: e.shadowResolution, degrade: this.degrade, degradeCount: this.degradeCount,
       planarScale: this.planarScale, planarEvery: this.planarEvery, planarRendered: this.planarRendered, planarSkipped: this.planarSkipped,
     })
@@ -430,12 +433,17 @@ export class RenderGovernor {
   private bad = 0
   private samples = 0
   private level = 0
+  /** 运行时钟（毫秒，按喂进来的帧时间累加） */
+  private clock = 0
+  /** 上次升级的时刻；升级后很快又降回来说明升不得，升级所需的达标时间翻倍（最多 16 倍） */
+  private upAt = -Infinity
+  private upFactor = 1
 
   constructor(
     private readonly render: WebRenderConfig,
     /** 帧率低于这个值就降载（缺省 26：稳定 30 帧的机器不会被动） */
     readonly lowFps = 26,
-    /** 帧率高于这个值才考虑升回（缺省 34） */
+    /** 帧率高于这个值才考虑升回（缺省 34；有帧率上限时取 上限 - 1.5） */
     readonly highFps = 34,
     /** 观察多久再决定（毫秒，缺省 1500） */
     readonly window = 1500,
@@ -454,12 +462,16 @@ export class RenderGovernor {
   update(dt: number): boolean {
     if (!(dt > 0) || dt > 0.5) return false
     const ms = dt * 1000
+    this.clock += ms
     this.ms = this.samples === 0 ? ms : this.ms * 0.9 + ms * 0.1
     this.samples++
     const floor = this.render.caps.degradeFloor
     if (floor <= 0) return false
     const fps = this.fps
     if (this.samples < 30) return false
+    // 限帧时帧率到不了 34，升回的门槛改为贴近上限
+    const cap = this.render.caps.enabled ? this.render.caps.fps : 0
+    const high = cap > 0 ? Math.min(this.highFps, cap - 1.5) : this.highFps
     if (fps < this.lowFps) {
       this.good = 0
       this.bad += ms
@@ -469,18 +481,21 @@ export class RenderGovernor {
         this.level++
         this.render.degrade = this.level
         this.render.degradeCount++
+        // 刚升上去 20 秒内又掉下来：下次升级要等更久，避免来回跳
+        if (this.clock - this.upAt < 20000) this.upFactor = Math.min(16, this.upFactor * 2)
         return true
       }
       return false
     }
     this.bad = 0
-    if (fps > this.highFps && this.level > 0) {
+    if (fps > high && this.level > 0) {
       this.good += ms
-      if (this.good >= this.window * 3) {
+      if (this.good >= this.window * 3 * this.upFactor) {
         this.good = 0
         this.samples = 0
         this.level--
         this.render.degrade = this.level
+        this.upAt = this.clock
         return true
       }
     } else this.good = 0

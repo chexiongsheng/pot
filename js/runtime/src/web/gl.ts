@@ -5,7 +5,7 @@
  * 网格：图元（geometry.ts）与 mesh:/skin: 自定义网格（mesh.ts，按 WebMesh.version 重建缓冲）；顶点属性 0 位置、1 法线、2 UV、3 顶点色（线性）、4 切线。
  * 材质贴图照 PotLit 的 PotSample：_MainTex/_BumpMap/_MaskMap 占单元 0/1/2，_Tiling、_UVMode（网格 UV、世界或物体三平面）、_Rest、_BumpScale、_Occlusion（只作用于间接光）。
  */
-import { hdrColorToLinear, M4, mirrorCamera, multiply, obliqueProjection, perspective, rotateVector, srgbToLinear, viewFromCamera, viewPlaneY } from './math'
+import { hdrColorToLinear, M4, mirrorCamera, multiply, multiplyAt, obliqueProjection, perspective, rotateVector, rotateVectorInto, srgbToLinear, viewFromCamera, viewPlaneY } from './math'
 import { primitiveMesh } from './geometry'
 import type { MeshSkinData } from './mesh'
 import type { WebTexture } from './texture'
@@ -16,6 +16,10 @@ import { computeShadows, shadowFade, ShadowSetup } from './shadow'
 import { boundsVisible, GfxPass, WebGfx, worldBounds } from './gfx'
 
 const MAX_LIGHTS = 8
+/** rotateVector 用的复向量（模块级，避免每帧 new） */
+const FORWARD_Z: [number, number, number] = [0, 0, 1]
+const RIGHT_X: [number, number, number] = [1, 0, 0]
+const UP_Y: [number, number, number] = [0, 1, 0]
 /** 材质贴图单元：0 _MainTex、1 _BumpMap、2 _MaskMap */
 const UNIT_MAIN = 0
 const UNIT_BUMP = 1
@@ -667,6 +671,25 @@ function normalMatrix(m: ArrayLike<number>, out: Float32Array): number {
   return det
 }
 
+/** 空的 GfxPass（drawWorld 每帧逐字段覆盖复用） */
+function blankPass(): GfxPass {
+  const z = new Float32Array(16)
+  return {
+    view: z, proj: z, viewProj: z, camPos: [0, 0, 0],
+    screenW: 1, screenH: 1, resW: 1, resH: 1, fov: 60, aspect: 1, near: 0.3, far: 1000, exclude: 0,
+    reflecting: false, planarTex: null, planarVP: null, planarHeight: 0,
+    shadow: null, shadowTex: null, envCube: null, sh: null, globals: null as any, sceneDepth: null,
+  }
+}
+
+/** 取相机矩阵第 i 列方向，单位化后乘 k，写入 out */
+function axisInto(m: ArrayLike<number>, i: number, k: number, out: number[]): number[] {
+  const x = m[i], y = m[i + 1], z = m[i + 2]
+  const l = Math.sqrt(x * x + y * y + z * z) || 1
+  out[0] = (x / l) * k; out[1] = (y / l) * k; out[2] = (z / l) * k
+  return out
+}
+
 export class WebRenderer {
   readonly gl: WebGL2RenderingContext
   private program: WebGLProgram
@@ -763,6 +786,15 @@ export class WebRenderer {
   private lightCol = new Float32Array(MAX_LIGHTS * 3)
   private lightDir = new Float32Array(MAX_LIGHTS * 4)
   private lightSpot = new Float32Array(MAX_LIGHTS * 2)
+  /** drawWorld 复用的 pass 与临时向量（006 第 6.15 节：逐帧零分配） */
+  private passMain: GfxPass = blankPass()
+  private passRefl: GfxPass = blankPass()
+  private skyFwd = [0, 0, 0]
+  private skyRight = [0, 0, 0]
+  private skyUp = [0, 0, 0]
+  private fadeDist = NaN
+  private fadeS = 0
+  private fadeB = 0
   /** 每帧的不透明/透明队列（复用；透明项按下标排序，避免每帧 new 对象） */
   private queueOpaque: WebObject[] = []
   private queueTrans: WebObject[] = []
@@ -772,6 +804,10 @@ export class WebRenderer {
   private tmpC: [number, number, number] = [0, 0, 0]
   private tmpE: [number, number, number] = [0, 0, 0]
   private tmpCam: [number, number, number] = [0, 0, 0]
+  /** 阴影级联的基向量（每帧复用，避免 rotateVector 新建数组） */
+  private shFwd: [number, number, number] = [0, 0, 1]
+  private shRight: [number, number, number] = [1, 0, 0]
+  private shUp: [number, number, number] = [0, 1, 0]
   /** 剔除面与正面绕序的状态缓存（-1 未知；gfx 绘制等外部改动后重置） */
   private curCull = -1
   private curFront = -1
@@ -927,7 +963,7 @@ export class WebRenderer {
     const bd = this.boneData
     for (let i = 0; i < n; i++) {
       const b = scene.get(bones[i])
-      if (b) multiply(scene.worldMatrix(b), skin.bindPoses.subarray(i * 16, i * 16 + 16), this.tmp)
+      if (b) multiplyAt(scene.worldMatrix(b), skin.bindPoses, i * 16, this.tmp)
       else this.tmp.set(skin.bindPoses.subarray(i * 16, i * 16 + 16))
       bd.set(this.tmp, i * 16)
     }
@@ -1062,7 +1098,7 @@ export class WebRenderer {
       else {
         rc.planarRendered++
         const gl = this.gl
-        this.ensurePlanar(pw, ph, !rc.caps.enabled)
+        this.ensurePlanar(pw, ph, true)
         const mw = mirrorCamera(camWorld, planar.height)
         viewFromCamera(mw, this.view)
         perspective(env.fov, aspect, env.near, env.far, this.proj)
@@ -1076,8 +1112,7 @@ export class WebRenderer {
         this.screenH = ph
         this.drawWorld(scene, mw, aspect, planar.exclude, false, pw, ph, rc.planarShadows)
         this.reflecting = false
-        // 倒影每帧重画再做一次全贴图 generateMipmap（1/16 尺寸也是整张 RGBA16F）在移动端开销明显，
-        // 只有倒影里用到 mip 的采样（粗糙度低通）才受益；移动端上限开启时改用线性过滤，不做 mipmap
+        // 与 App 的 planarRT（useMipMap + autoGenerateMips）一致：每次画完倒影都生成 mipmap，粗糙表面按 mip 取
         if (this.planarMips) {
           gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
           gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
@@ -1154,23 +1189,21 @@ export class WebRenderer {
   private drawWorld(scene: WebScene, camWorld: ArrayLike<number>, aspect: number, exclude: number, planarOn: boolean, w: number, h: number, shadowsOn: boolean): void {
     const gl = this.gl
     const env = scene.env
-    const bg = lin3(env.background)
+    const bg = lin3(env.background, 1, this.tmpC)
     gl.clearColor(bg[0], bg[1], bg[2], 1)
     gl.depthMask(true)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-    const camPos = [camWorld[12], camWorld[13], camWorld[14]]
+    // 反射 pass 与主 pass 各用一套复用缓冲（gfx.lastPass 会持有主 pass，不能被反射 pass 覆盖）
+    const slot = this.reflecting ? this.passRefl : this.passMain
+    const camPos = slot.camPos as number[]
+    camPos[0] = camWorld[12]; camPos[1] = camWorld[13]; camPos[2] = camWorld[14]
 
     const sky = scene.render.sky
     if (sky) {
       // 天空盒：方向 = 前 + ndc.x·右·tan(fov/2)·aspect + ndc.y·上·tan(fov/2)
       const ty = Math.tan((env.fov * Math.PI) / 360)
       const tx = ty * aspect
-      const axis = (i: number, k: number) => {
-        const x = camWorld[i], y = camWorld[i + 1], z = camWorld[i + 2]
-        const l = Math.hypot(x, y, z) || 1
-        return [(x / l) * k, (y / l) * k, (z / l) * k]
-      }
-      this.drawSky(sky, axis(8, 1), axis(0, tx), axis(4, ty))
+      this.drawSky(sky, axisInto(camWorld, 8, 1, this.skyFwd), axisInto(camWorld, 0, tx, this.skyRight), axisInto(camWorld, 4, ty, this.skyUp))
     }
 
     gl.useProgram(this.program)
@@ -1192,8 +1225,13 @@ export class WebRenderer {
     gl.bindTexture(gl.TEXTURE_2D, sh ? this.shadowTex : null)
     gl.activeTexture(gl.TEXTURE0)
     if (sh) {
-      const [fs, fb] = shadowFade(sh.distance)
-      gl.uniform4f(L.uShadowParams, 1, sh.count, fs, fb)
+      if (sh.distance !== this.fadeDist) {
+        const f = shadowFade(sh.distance)
+        this.fadeDist = sh.distance
+        this.fadeS = f[0]
+        this.fadeB = f[1]
+      }
+      gl.uniform4f(L.uShadowParams, 1, sh.count, this.fadeS, this.fadeB)
       gl.uniformMatrix4fv(L.uShadowMat, false, sh.matrices)
       gl.uniform4fv(L.uShadowSph, sh.spheres)
       gl.uniform1i(L.uShadowSoft, this.shadowSoft ? 1 : 0)
@@ -1234,13 +1272,13 @@ export class WebRenderer {
     this.curCull = this.curFront = -1
     for (const o of opaque) this.draw(scene, o)
     // gfx 不透明队列（PotGfx：普通不透明之后）
-    const pass: GfxPass = {
-      view: this.view, proj: this.proj, viewProj: this.viewProj, camPos,
-      screenW: this.screenW, screenH: this.screenH, resW: w, resH: h,
-      fov: env.fov, aspect, near: env.near, far: env.far, exclude,
-      reflecting: this.reflecting, planarTex: this.planarTex, planarVP: this.planarVP, planarHeight: scene.render.planar.height,
-      shadow: sh, shadowTex: this.shadowTex, envCube: this.envCube, sh: this.sh, globals: this.frame, sceneDepth: null,
-    }
+    // 复用 pass 对象（每帧逐字段覆盖，不新建）
+    const pass = slot
+    pass.view = this.view; pass.proj = this.proj; pass.viewProj = this.viewProj
+    pass.screenW = this.screenW; pass.screenH = this.screenH; pass.resW = w; pass.resH = h
+    pass.fov = env.fov; pass.aspect = aspect; pass.near = env.near; pass.far = env.far; pass.exclude = exclude
+    pass.reflecting = this.reflecting; pass.planarTex = this.planarTex; pass.planarVP = this.planarVP; pass.planarHeight = scene.render.planar.height
+    pass.shadow = sh; pass.shadowTex = this.shadowTex; pass.envCube = this.envCube; pass.sh = this.sh; pass.globals = this.frame; pass.sceneDepth = null
     if (!this.reflecting) this.gfx.framePass(pass)
     if (!this.reflecting && this.gfx.wantsDepth()) {
       // 场景深度拷贝（URP 的 _CameraDepthTexture）：普通不透明与带 sceneDepth 的 gfx 不透明之后拷贝，
@@ -1333,11 +1371,11 @@ export class WebRenderer {
       return
     }
     const rot = scene.worldRotation(main)
-    const fwd = rotateVector(rot, [0, 0, 1])
+    const fwd = rotateVectorInto(rot, FORWARD_Z, this.shFwd)
     const env = scene.env
     const setup = computeShadows({
       camWorld, fov: env.fov, aspect, near: env.near, far: env.far,
-      right: rotateVector(rot, [1, 0, 0]), up: rotateVector(rot, [0, 1, 0]), forward: fwd,
+      right: rotateVectorInto(rot, RIGHT_X, this.shRight), up: rotateVectorInto(rot, UP_Y, this.shUp), forward: fwd,
       shadowDistance: q.shadowDistance, cascades: q.cascades, resolution: q.shadowResolution, soft: l.shadows >= 2,
     })
     if (!setup) return

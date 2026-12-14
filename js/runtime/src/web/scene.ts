@@ -5,8 +5,8 @@
  */
 import { TransformTargets } from '../interp'
 import {
-  M4, Q4, V3, composeTRS, eulerToQuaternion, invert, lookRotation, multiply, quatConjugate, quatMultiply, quatNormalize,
-  quatToEuler, transformPoint,
+  M4, Q4, V3, composeTRS, eulerToQuaternion, invert, lookRotation, multiply, quatConjugate, quatMultiply, quatMultiplyInto,
+  quatNormalize, quatNormalizeInto, quatToEuler, transformPointInto,
 } from './math'
 import { WebMeshes } from './mesh'
 import { WebRenderConfig } from './render'
@@ -64,6 +64,14 @@ export interface WebObject {
   _world: M4
   _wv: number
   _wrot: Q4
+  /** 局部变换的版本（本对象内部计数，只有它变了才重算世界矩阵） */
+  _lver: number
+  /** 上次算出世界矩阵时的全局次序号 */
+  _stamp: number
+  /** 上次算出世界矩阵时父对象的世界矩阵次序号（父移动也会让子失效） */
+  _parentStamp: number
+  /** 上次确认缓存有效时的场景全局版本（相等即可直接返回，免走祖先链） */
+  _sv: number
 }
 
 export interface WebEnvironment {
@@ -100,6 +108,7 @@ function makeObject(id: number, shape: string, name: string, parent: number): We
     color: [1, 1, 1, 1], active: true, visible: true,
     mat: defaultMaterial(), ext: {},
     _world: new Float32Array(16), _wv: -1, _wrot: [0, 0, 0, 1],
+    _lver: 0, _stamp: -1, _parentStamp: -1, _sv: -1,
   }
 }
 
@@ -120,6 +129,8 @@ export class WebScene {
   readonly render = new WebRenderConfig()
   /** 任一局部变换或层级变化时加一，世界矩阵缓存据此失效 */
   version = 0
+  /** 世界矩阵重算的次序号（每次重算 +1，用于父子继承的缓存校验） */
+  private worldStamp = 0
   /** 告警出口（宿主接到日志） */
   warn: (text: string) => void = () => {}
   private nextId = CAMERA_ID + 1
@@ -258,19 +269,30 @@ export class WebScene {
 
   // ---- 变换 ----
 
-  /** 世界矩阵（带缓存） */
+  /** 世界矩阵（带缓存：只有本对象或其祖先的局部变换变了才重算） */
   worldMatrix(o: WebObject): M4 {
-    if (o._wv === this.version) return o._world
+    // 快路径：本帧之后场景没有任何变换或层级变化，上次校验结果仍有效（O(1)，不走祖先链与 Map 查找）
+    if (o._sv === this.version) return o._world
     const p = o.parent ? this.objects.get(o.parent) : undefined
+    // 父的先算，父的次序号变了子的一定要重算
+    const parentStamp = p ? (this.worldMatrix(p), p._stamp) : -1
+    if (o._wv === o._lver && o._parentStamp === parentStamp) {
+      o._sv = this.version
+      return o._world
+    }
     composeTRS(o.pos, o.rot, o.scale, o._world)
     if (p) {
-      multiply(this.worldMatrix(p), o._world, o._world)
-      const pr = this.worldRotation(p)
-      o._wrot = quatNormalize(quatMultiply(pr, o.rot))
+      multiply(p._world, o._world, o._world)
+      quatMultiplyInto(p._wrot, o.rot, o._wrot)
+      quatNormalizeInto(o._wrot, o._wrot)
     } else {
-      o._wrot = [o.rot[0], o.rot[1], o.rot[2], o.rot[3]]
+      const r = o._wrot
+      r[0] = o.rot[0]; r[1] = o.rot[1]; r[2] = o.rot[2]; r[3] = o.rot[3]
     }
-    o._wv = this.version
+    o._wv = o._lver
+    o._parentStamp = parentStamp
+    o._stamp = ++this.worldStamp
+    o._sv = this.version
     return o._world
   }
 
@@ -280,8 +302,21 @@ export class WebScene {
   }
 
   worldPosition(o: WebObject): V3 {
+    const out: V3 = [0, 0, 0]
+    return this.worldPositionInto(o, out)
+  }
+
+  /** worldPosition 的不分配版本 */
+  worldPositionInto(o: WebObject, out: V3): V3 {
     const m = this.worldMatrix(o)
-    return [m[12], m[13], m[14]]
+    out[0] = m[12]; out[1] = m[13]; out[2] = m[14]
+    return out
+  }
+
+  /** 标记本对象局部变换变了（世界矩阵与碰撞形状缓存据此失效） */
+  private touch(o: WebObject): void {
+    o._lver++
+    this.version++
   }
 
   private parentOf(o: WebObject): WebObject | undefined {
@@ -291,18 +326,19 @@ export class WebScene {
   setWorldPosition(o: WebObject, x: number, y: number, z: number): void {
     const p = this.parentOf(o)
     if (p) {
-      const inv = invert(this.worldMatrix(p))
-      o.pos = transformPoint(inv, x, y, z)
+      const inv = invert(this.worldMatrix(p), this._inv)
+      const t = transformPointInto(inv, x, y, z, this._pos)
+      o.pos = [t[0], t[1], t[2]]
     } else {
       o.pos = [x, y, z]
     }
-    this.version++
+    this.touch(o)
   }
 
   setWorldRotation(o: WebObject, q: ArrayLike<number>): void {
     const p = this.parentOf(o)
-    o.rot = quatNormalize(p ? quatMultiply(quatConjugate(this.worldRotation(p)), q) : q)
-    this.version++
+    o.rot = p ? quatNormalize(quatMultiply(quatConjugate(this.worldRotation(p)), q)) : quatNormalize(q)
+    this.touch(o)
   }
 
   setVec(id: number, prop: string, x: number, y: number, z: number): void {
@@ -311,9 +347,9 @@ export class WebScene {
     switch (prop) {
       case 'position': this.setWorldPosition(o, x, y, z); break
       case 'rotation': this.setWorldRotation(o, eulerToQuaternion(x, y, z)); break
-      case 'scale': o.scale = [x, y, z]; this.version++; break
-      case 'localPosition': o.pos = [x, y, z]; this.version++; break
-      case 'localRotation': o.rot = eulerToQuaternion(x, y, z); this.version++; break
+      case 'scale': o.scale = [x, y, z]; this.touch(o); break
+      case 'localPosition': o.pos = [x, y, z]; this.touch(o); break
+      case 'localRotation': o.rot = eulerToQuaternion(x, y, z); this.touch(o); break
     }
   }
 
@@ -355,20 +391,45 @@ export class WebScene {
       const o = this.objects.get(iv[i])
       if (!o) continue
       const at = i * 10
+      // 原地写回并比对：位置几乎每帧都在动，但旋转、缩放常常不变，不变就不该让子树重算
       if (pos) {
-        if (local) o.pos = [dv[at], dv[at + 1], dv[at + 2]]
+        if (local) this.write3(o.pos, dv[at], dv[at + 1], dv[at + 2], o)
         else this.setWorldPosition(o, dv[at], dv[at + 1], dv[at + 2])
       }
       if (rot) {
-        const q: Q4 = [dv[at + 3], dv[at + 4], dv[at + 5], dv[at + 6]]
-        if (local) o.rot = quatNormalize(q)
-        else this.setWorldRotation(o, q)
+        if (local) this.write4(o.rot, dv[at + 3], dv[at + 4], dv[at + 5], dv[at + 6], o)
+        else this.setWorldRotation(o, this._q4(dv, at + 3))
       }
-      if (scale) o.scale = [dv[at + 7], dv[at + 8], dv[at + 9]]
-      this.version++
+      if (scale) this.write3(o.scale, dv[at + 7], dv[at + 8], dv[at + 9], o)
       done++
     }
     return done
+  }
+
+  /** 读 10 个 float 里的四元数部分（复用缓冲，避免每对象建数组） */
+  private readonly _inv: M4 = new Float32Array(16)
+  private readonly _pos: V3 = [0, 0, 0]
+  private readonly _q4buf: Q4 = [0, 0, 0, 0]
+  private _q4(src: Float32Array, at: number): Q4 {
+    const q = this._q4buf
+    q[0] = src[at]; q[1] = src[at + 1]; q[2] = src[at + 2]; q[3] = src[at + 3]
+    return q
+  }
+
+  /** 写三个分量，任一变化才打脏标记 */
+  private write3(dst: V3, x: number, y: number, z: number, o: WebObject): void {
+    if (dst[0] === x && dst[1] === y && dst[2] === z) return
+    dst[0] = x; dst[1] = y; dst[2] = z
+    this.touch(o)
+  }
+
+  /** 写四元数（先归一化再去重比较） */
+  private write4(dst: Q4, x: number, y: number, z: number, w: number, o: WebObject): void {
+    const l = Math.sqrt(x * x + y * y + z * z + w * w) || 1
+    x /= l; y /= l; z /= l; w /= l
+    if (dst[0] === x && dst[1] === y && dst[2] === z && dst[3] === w) return
+    dst[0] = x; dst[1] = y; dst[2] = z; dst[3] = w
+    this.touch(o)
   }
 
   /** 插值表（Engine.setTransformTargets / interpolate，006 第 4 节）；Unity 侧 PotScene.cs 按同一算法实现 */

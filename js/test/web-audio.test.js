@@ -240,3 +240,43 @@ test('主音量夹到 0 到 1，暂停挂起上下文，暂停中手势不恢复
   assert.equal(e.audioHas('a'), true)
   assert.ok(h > 0)
 })
+
+test('一次性声音播完就断开节点，不在音频图里堆积；参数值没变不重复写', () => {
+  const ctx = fakeContext()
+  const audio = new (web().WebAudio)(() => ctx)
+  const e = fakeHost(audio).engine
+  e.audioClip('a', 44100, 1, pcm([1, 2]))
+  e.audioPlay('a', 1, 1, 1, 2, 3, true)
+  const src = ctx.sources[0]
+  const gain = src.outputs[0]
+  const panner = gain.outputs[0]
+  assert.equal(panner.outputs.length, 1, '播放中连着 master')
+  src.onended()
+  assert.equal(src.outputs.length, 0, 'source 已断开')
+  assert.equal(gain.outputs.length, 0, 'gain 已断开')
+  assert.equal(panner.outputs.length, 0, 'panner 已断开')
+  assert.equal(audio.oneshots.length, 0)
+
+  // 监听者参数值没变就不写（Safari 每次写都会同步音频线程）
+  audio.listen([4, 5, 6], [0, 0, 1], [0, 1, 0])
+  const l = ctx.listener
+  let writes = 0
+  const counter = (v) => ({
+    _v: v,
+    get value() {
+      return this._v
+    },
+    set value(x) {
+      writes++
+      this._v = x
+    },
+  })
+  l.positionX = counter(4)
+  l.positionY = counter(5)
+  l.positionZ = counter(-6)
+  // 位置不变：三个位置参数都不写
+  audio.listen([4, 5, 6], [0, 0, 1], [0, 1, 0])
+  assert.equal(writes, 0, '值没变不重写 AudioParam')
+  audio.listen([7, 5, 6], [0, 0, 1], [0, 1, 0])
+  assert.equal(writes, 1, '值变了才写一次')
+})

@@ -2002,6 +2002,7 @@ var pot = (() => {
   var raw = (o) => o?.[ORIGINAL] ?? o;
 
   // runtime/src/clock.ts
+  var now = () => typeof performance !== "undefined" && performance.now ? performance.now() / 1e3 : 0;
   var ClockService = class extends Service {
     constructor(ctx) {
       super(ctx, "clock");
@@ -2022,6 +2023,8 @@ var pot = (() => {
       __publicField(this, "fixedFrame", 0);
       /** 因超过 maxFixedSteps 被丢弃的游戏时间（秒，累计） */
       __publicField(this, "fixedDropped", 0);
+      /** 单个固定步的平滑耗时（秒，统计用；宿主没有 performance 时为 0） */
+      __publicField(this, "fixedCost", 0);
       /** 未满一步的剩余时间占步长的比例（0 到 1），渲染插值用：pos = lerp(prev, curr, fixedAlpha) */
       __publicField(this, "fixedAlpha", 0);
       __publicField(this, "_fixedAcc", 0);
@@ -2093,13 +2096,20 @@ var pot = (() => {
       const step = this.fixedStep > 0 ? this.fixedStep : 1 / 60;
       const max = Math.max(1, this.maxFixedSteps | 0);
       this._fixedAcc += dt;
+      const budget = dt > 0 ? dt * 0.5 : Infinity;
+      let spent = 0;
       let n2 = 0;
       while (this._fixedAcc >= step * (1 - 1e-6) && n2 < max) {
+        if (n2 > 0 && spent + Math.max(this.fixedCost, step * 0.5) > budget) break;
+        const t0 = now();
         this._fixedAcc = Math.max(0, this._fixedAcc - step);
         this.fixedTime += step;
         this.fixedFrame++;
         n2++;
         this.ctx.emit("fixed-update", step, this.fixedTime);
+        const cost = now() - t0;
+        if (cost > 0) this.fixedCost = this.fixedCost > 0 ? this.fixedCost * 0.9 + cost * 0.1 : cost;
+        spent += cost;
       }
       if (this._fixedAcc >= step) {
         const drop = this._fixedAcc - this._fixedAcc % step;
@@ -2241,8 +2251,8 @@ var pot = (() => {
         callback(...args);
       };
       return this._schedule("ctx.throttle()", (args, isDisposed) => {
-        const now = clock.time * 1e3;
-        const remaining = delay - now + lastCall;
+        const now2 = clock.time * 1e3;
+        const remaining = delay - now2 + lastCall;
         if (remaining <= 0) {
           execute(...args);
         } else if (!isDisposed) {
@@ -11094,16 +11104,16 @@ TS：${r.layout.text}
         if (!sameAxis(axes[name], cmd.axes[name])) axisChange[name] = [cmd.axes[name]?.x ?? 0, cmd.axes[name]?.y ?? 0];
       }
       if (Object.keys(axisChange).length) item.axis = axisChange;
-      const now = new Set(Object.keys(cmd.down).filter((k) => cmd.down[k]));
-      const pressed = [...now].filter((a) => !down2.has(a));
-      const released = [...down2].filter((a) => !now.has(a));
+      const now2 = new Set(Object.keys(cmd.down).filter((k) => cmd.down[k]));
+      const pressed = [...now2].filter((a) => !down2.has(a));
+      const released = [...down2].filter((a) => !now2.has(a));
       if (pressed.length) item.down = pressed;
       if (released.length) item.up = released;
       const changed = Object.keys(item).length > 1;
       if (changed) out.push(item);
       for (const e of cmd.events) out.push({ at, emit: e.payload === void 0 ? e.name : { name: e.name, payload: e.payload } });
       axes = { ...cmd.axes };
-      down2 = now;
+      down2 = now2;
     });
     return out;
   }
@@ -11217,9 +11227,9 @@ TS：${r.layout.text}
       changedSteps = 0;
       let before = JSON.stringify([...capture0.entries()]);
       for (const frame of ts.frames) {
-        const now = JSON.stringify([...frame.entries()]);
-        if (now !== before) changedSteps++;
-        before = now;
+        const now2 = JSON.stringify([...frame.entries()]);
+        if (now2 !== before) changedSteps++;
+        before = now2;
       }
     }
     const identical = firstHashDiff === null;
@@ -12520,18 +12530,18 @@ ${f.base}` : "";
         const box = Array.isArray(t.box) ? [t.box[0] * sx, t.box[1] * sy, t.box[2] * sz] : null;
         colliders.push({ id: e.id, x: e.pos[0], y: e.pos[1], z: e.pos[2], r: (Number(t.radius) || 0) * Math.max(sx, sy, sz), box });
       }
-      const now = /* @__PURE__ */ new Set();
+      const now2 = /* @__PURE__ */ new Set();
       const events = [];
       for (const [a, b] of overlappingPairs(colliders)) {
         const key = `${a.id}:${b.id}`;
-        now.add(key);
+        now2.add(key);
         if (!data.contacts[key]) {
           data.contacts[key] = true;
           events.push({ name: "touch", args: [data.entities[a.id], data.entities[b.id]] });
         }
       }
       for (const key of Object.keys(data.contacts)) {
-        if (!now.has(key)) delete data.contacts[key];
+        if (!now2.has(key)) delete data.contacts[key];
       }
       return events;
     }
@@ -12727,8 +12737,8 @@ ${f.base}` : "";
     }
     tick(dt) {
       const probe = this.probe;
-      const now = probe ? hostNow(this.host) : void 0;
-      const t0 = now ? now() : 0;
+      const now2 = probe ? hostNow(this.host) : void 0;
+      const t0 = now2 ? now2() : 0;
       let uiMs = 0;
       const root = this.root;
       const clock = raw(root.clock);
@@ -12739,12 +12749,12 @@ ${f.base}` : "";
       input.beginFrame();
       clock.tick(dt);
       if (clock.frame !== frame) {
-        const u0 = now ? now() : 0;
+        const u0 = now2 ? now2() : 0;
         input.drawTouch(ui);
         ui.flush();
-        if (now) uiMs = now() - u0;
+        if (now2) uiMs = now2() - u0;
       }
-      if (probe && now) probe(now() - t0, uiMs);
+      if (probe && now2) probe(now2() - t0, uiMs);
     }
     /** 卸载所有单元（服务保留，state 保留） */
     async stop() {
@@ -13503,9 +13513,9 @@ ${f.base}` : "";
         }
         const edge = {};
         for (const k of keyEdges) {
-          const now = input.key(k);
-          edge[k] = now && !prevKeys[k];
-          prevKeys[k] = now;
+          const now2 = input.key(k);
+          edge[k] = now2 && !prevKeys[k];
+          prevKeys[k] = now2;
         }
         let focus = local.$focus ? byPath.get(local.$focus) : void 0;
         if (local.$focus && (!focus || !focusables.includes(focus))) {

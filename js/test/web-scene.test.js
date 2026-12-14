@@ -100,6 +100,47 @@ test('web-scene：setTransforms 四种 flags', () => {
   near(s.getVec(c, 'position'), [3, 2, 3])
 })
 
+test('web-scene：世界矩阵缓存只在自身或祖先变换变化时失效', () => {
+  const { WebScene } = loadWeb()
+  const s = new WebScene()
+  const pid = s.spawn('empty', 'p', 0)
+  const aid = s.spawn('cube', 'a', pid)
+  const bid = s.spawn('cube', 'b', 0)
+  const p = s.get(pid), a = s.get(aid), b = s.get(bid)
+  const data = new Float32Array(10)
+  const write = (id, x) => {
+    const ids = new Int32Array([id])
+    data.set([x, 0, 0, 0, 0, 0, 1, 1, 1, 1], 0)
+    // 15 = 位置/旋转/缩放 + bit3（全部按局部空间写）
+    s.setTransforms(ids, data, 1, 15)
+  }
+
+  // 静止时连续取世界矩阵：缓存命中，次序号不变（说明没有每帧全量重算）
+  write(pid, 1)
+  write(aid, 2)
+  s.worldMatrix(a)
+  const stamp = a._stamp
+  for (let i = 0; i < 5; i++) s.worldMatrix(a)
+  assert.equal(a._stamp, stamp)
+
+  // 父移动 → 子的世界位置跟着更新
+  write(pid, 10)
+  near(s.worldPosition(a), [12, 0, 0])
+  assert.notEqual(a._stamp, stamp)
+
+  // 写同样的局部值不触发重算
+  const after = a._stamp
+  write(aid, 2)
+  s.worldMatrix(a)
+  assert.equal(a._stamp, after)
+
+  // 兄弟节点的变化不影响本对象
+  write(bid, 99)
+  s.worldMatrix(b)
+  s.worldMatrix(a)
+  assert.equal(a._stamp, after)
+})
+
 test('web-scene：灯光、主光、颜色与 clear', () => {
   const { WebScene } = loadWeb()
   const s = new WebScene()

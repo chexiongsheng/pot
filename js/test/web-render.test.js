@@ -259,7 +259,7 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
 
   assert.deepEqual(W.readMobileCaps('', true), {
     enabled: true, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2,
-    shadowResolution: 1024, pixelRatio: 1.5, degradeFloor: 3,
+    shadowResolution: 0, pixelRatio: 2, degradeFloor: 0, fps: 30,
   })
   assert.equal(W.readMobileCaps('', false).enabled, false)
   assert.equal(W.readMobileCaps('?potMobileCaps=1', false).enabled, true)
@@ -271,6 +271,9 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   // 上限不能超过合理范围
   const o3 = W.readMobileCaps('?potMobileShadowRes=99999&potMobilePixelRatio=-1&potDegrade=9', true)
   assert.deepEqual([o3.shadowResolution, o3.pixelRatio, o3.degradeFloor], [4096, 0, 3])
+  // 帧率上限：缺省 30，potMobileFps=0 不限
+  assert.equal(W.readMobileCaps('?potMobileFps=0', true).fps, 0)
+  assert.equal(W.readMobileCaps('?potMobileFps=60', true).fps, 60)
 
   // 桌面：画质与倒影原样
   const r = new W.WebRenderConfig()
@@ -281,12 +284,14 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   // 桌面没有像素比与阴影分辨率上限
   assert.equal(r.pixelRatioCap, Infinity)
   assert.equal(e.shadowResolution, 4096)
-  // 移动端：级联 2、MSAA 1、倒影 0.25、不画阴影、隔帧、阴影图 1024、像素比 1.5；quality 本身不改
+  // 移动端：级联 2、MSAA 1、倒影 0.25、不画阴影、隔帧、像素比 2（与 App 一致）；阴影图不另限；quality 本身不改
   r.caps = W.mobileCaps(true)
   e = r.effectiveQuality()
   assert.deepEqual([e.cascades, e.msaa, r.planarScale, r.planarShadows, r.planarEvery], [2, 1, 0.25, false, 2])
-  assert.equal(e.shadowResolution, 1024)
-  assert.equal(r.pixelRatioCap, 1.5)
+  assert.equal(e.shadowResolution, 4096)
+  assert.equal(r.pixelRatioCap, 2)
+  // 以下验证降载分级本身（缺省关闭，用 potMobileShadowRes / potDegrade 打开）
+  r.caps.shadowResolution = 1024
   assert.equal(r.quality.msaa, 4)
   assert.equal(r.quality.cascades, 4)
   assert.equal(r.quality.shadowResolution, 4096)
@@ -298,7 +303,7 @@ test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射'
   r.degrade = 2
   e = r.effectiveQuality()
   assert.deepEqual([e.cascades, e.shadowResolution], [1, 512])
-  assert.equal(r.pixelRatioCap, 1.5)
+  assert.equal(r.pixelRatioCap, 2)
   // 降载 3 级：阴影距离、渲染缩放一起降
   r.degrade = 3
   e = r.effectiveQuality()
@@ -323,6 +328,7 @@ test('运行时降载：帧率持续偏低逐级降画质，持续达标再升�
   const W = web()
   const r = new W.WebRenderConfig()
   r.caps = W.mobileCaps(true)
+  r.caps.degradeFloor = 3
   const g = new W.RenderGovernor(r)
   // 60 帧稳定：不动
   for (let i = 0; i < 400; i++) assert.equal(g.update(1 / 60), false)
@@ -362,4 +368,28 @@ test('运行时降载：帧率持续偏低逐级降画质，持续达标再升�
   assert.equal(g3.update(0), false)
   assert.equal(g3.update(-1), false)
   assert.equal(g3.update(5), false)
+})
+
+test('运行时降载：限 30 帧时稳在 30 帧也能升回；升了又掉会拉长下次升级的等待', () => {
+  const W = web()
+  const r = new W.WebRenderConfig()
+  r.caps = W.mobileCaps(true)
+  r.caps.degradeFloor = 3
+  const g = new W.RenderGovernor(r)
+  for (let i = 0; i < 400; i++) g.update(1 / 16)
+  assert.ok(r.degrade >= 2)
+  const lv = r.degrade
+  // 30 帧（上限）持续 4.5 秒以上：升一级
+  let t = 0, upAt = -1
+  for (let i = 0; i < 30 * 8 && upAt < 0; i++) {
+    t += 1 / 30
+    if (g.update(1 / 30)) upAt = t
+  }
+  assert.equal(r.degrade, lv - 1, '限帧下也能升回')
+  // 升上去马上又掉：降回来，下一次升级要等两倍时间
+  for (let i = 0; i < 400 && r.degrade < lv; i++) g.update(1 / 16)
+  assert.equal(r.degrade, lv)
+  let n = 0
+  while (!g.update(1 / 30) && n < 30 * 60) n++
+  assert.ok(n / 30 > 8, `第二次升级等了 ${(n / 30).toFixed(1)} 秒，应约 9 秒`)
 })

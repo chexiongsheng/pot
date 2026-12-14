@@ -10,7 +10,8 @@ import { texturePixels } from './texture'
 import { WebUI } from './ui'
 import { WebRenderer } from './gl'
 import { AudioContextLike, WebAudio } from './audio'
-import { rotateVector } from './math'
+import { rotateVectorInto } from './math'
+import { FrameDiag } from './fps'
 import { createWebHost, WebHost, WebPlatform } from './host'
 import { Splash, SplashElement } from './splash'
 import { FpsMeter } from './fps'
@@ -315,12 +316,29 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ui.invalidate()
   }
+  // 监听者朝向的复用缓冲（逐帧零分配）
+  const AXIS_F = [0, 0, 1], AXIS_U = [0, 1, 0]
+  const lisPos: [number, number, number] = [0, 0, 0]
+  const lisFwd: [number, number, number] = [0, 0, 0]
+  const lisUp: [number, number, number] = [0, 0, 0]
+  // 诊断条（URL potDiag=1，006 第 6.16 节）：手机上不开 Web Inspector 也能看出卡在 JS 还是 GPU
+  const diag = new FrameDiag(String(g.location?.search ?? ''), fpsEl)
+  if (diag.on && fpsEl) {
+    fpsMeter.silent = true
+    fpsEl.style.color = 'rgba(255, 255, 255, 0.9)'
+    fpsEl.style.background = 'rgba(0, 0, 0, 0.45)'
+  }
   const loop = (t: number) => {
     if (stopped) return
     frame = requestAnimationFrame(loop)
+    // 帧率上限（移动端缺省 30）：没到间隔就跳过这一拍 rAF，不推进也不画。
+    // 留 4 毫秒余量：60Hz 屏上恰好隔一拍画一次，不会因为抖动漏成 20 帧
+    const cap = scene.render.caps.enabled ? scene.render.caps.fps : 0
+    if (cap > 0 && t - last < 1000 / cap - 4 && t >= last) return
     const raw = (t - last) / 1000
     const dt = Math.min(0.1, Math.max(0, raw))
     last = t
+    const t0 = performance.now()
     fpsMeter.frame(raw)
     // 降载按原始帧间隔判断（不受 dt 上限影响）
     governor.update(raw)
@@ -332,15 +350,22 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     } catch (error) {
       if (!failed) fail(error)
     }
+    const t1 = performance.now()
     clock += dt
     renderer.render(scene, glCanvas.width, glCanvas.height, clock)
+    const t2 = performance.now()
     const cam = scene.objects.get(CAMERA_ID)
     if (cam) {
       const q = scene.worldRotation(cam)
-      audio.listen(scene.worldPosition(cam), rotateVector(q, [0, 0, 1]), rotateVector(q, [0, 1, 0]))
+      audio.listen(scene.worldPositionInto(cam, lisPos), rotateVectorInto(q, AXIS_F, lisFwd), rotateVectorInto(q, AXIS_U, lisUp))
     }
     ui.render(cssW, cssH)
     input.endFrame()
+    if (diag.on) {
+      const ck = runtime?.clock
+      diag.frame(raw, t1 - t0, t2 - t1, performance.now() - t2, ck?.fixedFrame ?? 0, ck?.fixedDropped ?? 0,
+        scene.render.degrade, scene.count(), scene.textures.size, audio.oneshots.length + audio.loops.size, fpsMeter.fps)
+    }
   }
   frame = requestAnimationFrame(loop)
   container.focus()

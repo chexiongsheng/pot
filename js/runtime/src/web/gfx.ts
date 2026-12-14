@@ -676,16 +676,27 @@ export class WebGfx {
 
   uniform(id: number, name: string, _n: number, x: number, y: number, z: number, w: number): void {
     const b = this.find(id)
-    if (b) b.uniforms.set(name, new Float32Array([x, y, z, w]))
+    if (!b) return
+    let a = b.uniforms.get(name)
+    if (!a || a.length !== 4) b.uniforms.set(name, (a = new Float32Array(4)))
+    a[0] = x; a[1] = y; a[2] = z; a[3] = w
   }
 
   uniformArray(id: number, name: string, data: ArrayBuffer | ArrayBufferView): void {
     const b = this.find(id)
     if (!b) return
-    const f = ArrayBuffer.isView(data)
-      ? new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + (data.byteLength & ~3)) as ArrayBuffer)
-      : new Float32Array(data.slice(0, data.byteLength & ~3))
-    b.uniforms.set(name, f)
+    const n = (data.byteLength & ~3) >> 2
+    const src = ArrayBuffer.isView(data)
+      ? (data instanceof Float32Array && data.length === n
+          ? data
+          : (data.byteOffset & 3) === 0
+            ? new Float32Array(data.buffer as ArrayBuffer, data.byteOffset, n)
+            : new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + n * 4) as ArrayBuffer))
+      : new Float32Array(data, 0, n)
+    // 同名同长度复用缓冲（游戏常每帧更新同一组参数），只拷贝不分配
+    let a = b.uniforms.get(name)
+    if (!a || a.length !== n) b.uniforms.set(name, (a = new Float32Array(n)))
+    a.set(src)
   }
 
   texture(id: number, name: string, tex: number): void {

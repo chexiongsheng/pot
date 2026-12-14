@@ -111,7 +111,8 @@ function decodeBase64(text: string): Uint8Array {
 
 function setParam(p: AudioParamLike | undefined, v: number): boolean {
   if (!p) return false
-  p.value = v
+  // 值没变就不写：Safari 每次写 AudioParam 都会走一次音频线程同步，监听者/声源每帧写 9 个参数代价不小
+  if (!Object.is(p.value, v)) p.value = v
   return true
 }
 
@@ -204,6 +205,15 @@ export class WebAudio {
         if (!loop) {
           const i = this.oneshots.indexOf(v)
           if (i >= 0) this.oneshots.splice(i, 1)
+          // 播完必须断开：gain/panner 仍连着 master 时会一直留在音频图里，
+          // Safari 的音频线程每个渲染量子都要遍历它们，枪声多了节点成千上万，越玩越卡（006 第 6.15 节）
+          src.onended = null
+          try { src.disconnect() } catch {}
+          try { v.gain?.disconnect() } catch {}
+          try { v.panner?.disconnect() } catch {}
+          v.source = null
+          v.gain = null
+          v.panner = null
         }
       }
       src.start()
@@ -212,7 +222,8 @@ export class WebAudio {
   }
 
   private place(v: Voice, x: number, y: number, z: number, spatial: boolean): void {
-    v.pos = [x, y, z]
+    const vp = v.pos
+    vp[0] = x; vp[1] = y; vp[2] = z
     if (!v.gain || !this.ctx || !this.master) {
       v.spatial = spatial
       return

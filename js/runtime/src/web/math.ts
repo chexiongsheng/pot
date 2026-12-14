@@ -25,7 +25,7 @@ export function mat4(): M4 {
 
 /** 平移 × 旋转 × 缩放 */
 export function composeTRS(p: ArrayLike<number>, q: ArrayLike<number>, s: ArrayLike<number>, out: M4 = new Float32Array(16)): M4 {
-  const [x, y, z, w] = [q[0], q[1], q[2], q[3]]
+  const x = q[0], y = q[1], z = q[2], w = q[3]
   const x2 = x + x, y2 = y + y, z2 = z + z
   const xx = x * x2, xy = x * y2, xz = x * z2
   const yy = y * y2, yz = y * z2, zz = z * z2
@@ -50,13 +50,47 @@ export function composeTRS(p: ArrayLike<number>, q: ArrayLike<number>, s: ArrayL
 }
 
 export function multiply(a: ArrayLike<number>, b: ArrayLike<number>, out: M4 = new Float32Array(16)): M4 {
-  const r = new Float32Array(16)
+  // 先把 b 读进标量再写 out：out 与 a、b 可能是同一块（worldMatrix 里 out 就是子对象自己的矩阵）
+  const b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3]
+  const b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7]
+  const b8 = b[8], b9 = b[9], b10 = b[10], b11 = b[11]
+  const b12 = b[12], b13 = b[13], b14 = b[14], b15 = b[15]
   for (let c = 0; c < 4; c++) {
-    for (let row = 0; row < 4; row++) {
-      r[c * 4 + row] = a[row] * b[c * 4] + a[4 + row] * b[c * 4 + 1] + a[8 + row] * b[c * 4 + 2] + a[12 + row] * b[c * 4 + 3]
-    }
+    const o = c * 4
+    const c0 = c === 0 ? b0 : c === 1 ? b4 : c === 2 ? b8 : b12
+    const c1 = c === 0 ? b1 : c === 1 ? b5 : c === 2 ? b9 : b13
+    const c2 = c === 0 ? b2 : c === 1 ? b6 : c === 2 ? b10 : b14
+    const c3 = c === 0 ? b3 : c === 1 ? b7 : c === 2 ? b11 : b15
+    out[o] = a[0] * c0 + a[4] * c1 + a[8] * c2 + a[12] * c3
+    out[o + 1] = a[1] * c0 + a[5] * c1 + a[9] * c2 + a[13] * c3
+    out[o + 2] = a[2] * c0 + a[6] * c1 + a[10] * c2 + a[14] * c3
+    out[o + 3] = a[3] * c0 + a[7] * c1 + a[11] * c2 + a[15] * c3
   }
-  out.set(r)
+  return out
+}
+
+/** multiply 的 b 起始偏移版本（骨骼绑定矩阵在 mesh 的 bindPoses 里按 16 个一组存放，避免 subarray 分配） */
+export function multiplyAt(a: ArrayLike<number>, b: ArrayLike<number>, bOff: number, out: M4): M4 {
+  const b0 = b[bOff], b1 = b[bOff + 1], b2 = b[bOff + 2], b3 = b[bOff + 3]
+  const b4 = b[bOff + 4], b5 = b[bOff + 5], b6 = b[bOff + 6], b7 = b[bOff + 7]
+  const b8 = b[bOff + 8], b9 = b[bOff + 9], b10 = b[bOff + 10], b11 = b[bOff + 11]
+  const b12 = b[bOff + 12], b13 = b[bOff + 13], b14 = b[bOff + 14], b15 = b[bOff + 15]
+  out[0] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+  out[1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
+  out[2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+  out[3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+  out[4] = a[0] * b4 + a[4] * b5 + a[8] * b6 + a[12] * b7
+  out[5] = a[1] * b4 + a[5] * b5 + a[9] * b6 + a[13] * b7
+  out[6] = a[2] * b4 + a[6] * b5 + a[10] * b6 + a[14] * b7
+  out[7] = a[3] * b4 + a[7] * b5 + a[11] * b6 + a[15] * b7
+  out[8] = a[0] * b8 + a[4] * b9 + a[8] * b10 + a[12] * b11
+  out[9] = a[1] * b8 + a[5] * b9 + a[9] * b10 + a[13] * b11
+  out[10] = a[2] * b8 + a[6] * b9 + a[10] * b10 + a[14] * b11
+  out[11] = a[3] * b8 + a[7] * b9 + a[11] * b10 + a[15] * b11
+  out[12] = a[0] * b12 + a[4] * b13 + a[8] * b14 + a[12] * b15
+  out[13] = a[1] * b12 + a[5] * b13 + a[9] * b14 + a[13] * b15
+  out[14] = a[2] * b12 + a[6] * b13 + a[10] * b14 + a[14] * b15
+  out[15] = a[3] * b12 + a[7] * b13 + a[11] * b14 + a[15] * b15
   return out
 }
 
@@ -104,13 +138,28 @@ export function transformPoint(m: ArrayLike<number>, x: number, y: number, z: nu
   ]
 }
 
+/** transformPoint 的不分配版本 */
+export function transformPointInto(m: ArrayLike<number>, x: number, y: number, z: number, out: V3): V3 {
+  out[0] = m[0] * x + m[4] * y + m[8] * z + m[12]
+  out[1] = m[1] * x + m[5] * y + m[9] * z + m[13]
+  out[2] = m[2] * x + m[6] * y + m[10] * z + m[14]
+  return out
+}
+
 export function quatMultiply(a: ArrayLike<number>, b: ArrayLike<number>): Q4 {
-  return [
-    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-  ]
+  const out: Q4 = [0, 0, 0, 0]
+  return quatMultiplyInto(a, b, out)
+}
+
+/** quatMultiply 的不分配版本 */
+export function quatMultiplyInto(a: ArrayLike<number>, b: ArrayLike<number>, out: Q4): Q4 {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3]
+  const bx = b[0], by = b[1], bz = b[2], bw = b[3]
+  out[0] = aw * bx + ax * bw + ay * bz - az * by
+  out[1] = aw * by - ax * bz + ay * bw + az * bx
+  out[2] = aw * bz + ax * by - ay * bx + az * bw
+  out[3] = aw * bw - ax * bx - ay * by - az * bz
+  return out
 }
 
 export function quatConjugate(q: ArrayLike<number>): Q4 {
@@ -118,27 +167,44 @@ export function quatConjugate(q: ArrayLike<number>): Q4 {
 }
 
 export function quatNormalize(q: ArrayLike<number>): Q4 {
-  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1
-  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+  const out: Q4 = [0, 0, 0, 0]
+  return quatNormalizeInto(q, out)
+}
+
+/** quatNormalize 的不分配版本（out 可与 q 同一块） */
+export function quatNormalizeInto(q: ArrayLike<number>, out: Q4): Q4 {
+  const x = q[0], y = q[1], z = q[2], w = q[3]
+  const l = Math.hypot(x, y, z, w) || 1
+  out[0] = x / l
+  out[1] = y / l
+  out[2] = z / l
+  out[3] = w / l
+  return out
 }
 
 export function rotateVector(q: ArrayLike<number>, v: ArrayLike<number>): V3 {
-  const [qx, qy, qz, qw] = [q[0], q[1], q[2], q[3]]
-  const tx = 2 * (qy * v[2] - qz * v[1])
-  const ty = 2 * (qz * v[0] - qx * v[2])
-  const tz = 2 * (qx * v[1] - qy * v[0])
-  return [
-    v[0] + qw * tx + (qy * tz - qz * ty),
-    v[1] + qw * ty + (qz * tx - qx * tz),
-    v[2] + qw * tz + (qx * ty - qy * tx),
-  ]
+  const out: V3 = [0, 0, 0]
+  return rotateVectorInto(q, v, out)
+}
+
+/** rotateVector 的不分配版本：结果写进 out 并返回它 */
+export function rotateVectorInto(q: ArrayLike<number>, v: ArrayLike<number>, out: V3): V3 {
+  const qx = q[0], qy = q[1], qz = q[2], qw = q[3]
+  const vx = v[0], vy = v[1], vz = v[2]
+  const tx = 2 * (qy * vz - qz * vy)
+  const ty = 2 * (qz * vx - qx * vz)
+  const tz = 2 * (qx * vy - qy * vx)
+  out[0] = vx + qw * tx + (qy * tz - qz * ty)
+  out[1] = vy + qw * ty + (qz * tx - qx * tz)
+  out[2] = vz + qw * tz + (qx * ty - qy * tx)
+  return out
 }
 
 const DEG = 180 / Math.PI
 
 /** 四元数 → Unity 的 eulerAngles（度，各分量在 [0, 360)） */
 export function quatToEuler(q: ArrayLike<number>): V3 {
-  const [x, y, z, w] = [q[0], q[1], q[2], q[3]]
+  const x = q[0], y = q[1], z = q[2], w = q[3]
   // 旋转矩阵 R = Ry * Rx * Rz 的元素（行, 列）
   const m02 = 2 * (x * z + w * y)
   const m22 = 1 - 2 * (x * x + y * y)
