@@ -419,3 +419,24 @@ Mac 实测（saltline，存档位置，Ultra 画质，1258×574）：`FrameStats
 - gfx 去分配（gfx.ts）：`vec`、`objectBuiltins`、`objectLights`、`frameBuiltins` 直接写进内置量缓冲；附加光挑选改用插入式的 `pickLightsInto`，结果与原来的排序加截断一致，同分时保持原顺序；`collect` 不再复制 binds，条目放进对象池复用，已销毁的绑定在循环结束后统一释放；`drawDepth` 不再调用 filter。
 
 验证：web-gfx、web-render、web-shadow、web-scene、web-post、web-mesh、web-host、kit-harbor 共 57 项测试通过。`pickLightsInto` 与原实现在 3000 组随机数据上逐项一致。全量 JS 测试 462 项中有 3 项失败（native 产物、pot_gfx WebGL 插件同步、release 别名），改动前同样失败。帧率收益仍需 iOS Safari 和 Mac 浏览器实测。
+
+### 6.13 Web 宿主的移动端画质上限
+
+现象：iOS Safari 上 Web 原生进对局约 30 帧，随后迅速掉到 8 帧左右；Mac 浏览器正常。App 在 6.4、6.5、6.8 节按 `MobileCaps` 压过移动端画质之后 iOS 能稳定 30 帧，而 Web 宿主此前不区分平台，各档画质在手机上与桌面完全相同（高档 4 级级联、MSAA 4、0.5 缩放的每帧倒影且倒影里画阴影）。
+
+改动（`js/runtime/src/web`）：照 App 的思路加同一组上限，挂在 `WebRenderConfig.caps` 下。画质档位照常下发、`quality` 保持原值，宿主在使用时再夹一道（`effectiveQuality()`、`planarScale`、`planarShadows`、`planarEvery`）。
+
+| 项 | 桌面 | 移动端 | URL 参数 |
+|---|---|---|---|
+| SSAO | 无（Web 本来没有） | 无 | |
+| 像素比 | 上限 2（boot 的 `maxPixelRatio`） | 同左 | |
+| 阴影级联 | 档位值 | 夹到 2 | `potMobileCascades=` |
+| MSAA | 档位值（高档 4） | 1（只留游戏链里的 SMAA） | `potMobileMsaa=` |
+| 平面反射缩放 | 档位值 | 夹到 0.25，0 表示不开 | `potMobilePlanar=` |
+| 平面反射刷新 | 每帧 | 每 2 帧，倒影里不画阴影 | `potMobilePlanarEvery=` |
+
+- 开关：`boot()` 按 UA 判断（iPhone、iPad、Android、移动版浏览器，以及有多点触控的“Macintosh”即 iPadOS），`boot({ mobileCaps })` 或 URL 参数 `potMobileCaps=0/1` 可覆盖，与 Runner 的命令行同名，便于在 Mac 浏览器上验证移动端行为。
+- 倒影降刷新：跳过的帧不画镜像相机，沿用上一张倒影；`planarVP` 只在画倒影时更新。内置材质在 `uPlanarLag` 为 1 时按 `uPlanarVP` 投影采样（与 PotLit 的 `_PotPlanarLag` 同式），gfx 材质本来就按 `pot_PlanarVP` 投影。重新配置 reflection 或倒影贴图重建后下一帧一定会画。
+- 可观测性：浏览器控制台 `__potApp.renderStats()` 返回与 `PotRender.RenderStats()` 同名字段（`mobileCaps`、`shadowCascades`、`msaa`、`planarScale`、`planarEvery`、`planarRendered`、`planarSkipped`）。
+
+Mac 浏览器实测（saltline 标题画面，同页两个 iframe）：`potMobileCaps=1` 时 `shadowCascades` 2、`msaa` 1、`planarScale` 0.25、`planarEvery` 2，`planarRendered` 与 `planarSkipped` 各一半（504 / 503）；`potMobileCaps=0` 时为 4、4、0.5、1，画面与改前一致。web 全部测试与 kit-harbor 共 106 项通过。iOS Safari 帧率仍需真机测量；若“先 30 帧再持续下掉”依旧，更像是发热降频或内存/GC 增长，需要用 Safari Web Inspector 的 Timelines 看帧时间是 GPU 还是 JS 在涨。

@@ -247,3 +247,45 @@ test('平面反射：镜像相机（位置关于 y = h 镜像、正常旋转、�
   // 相机在平面负侧
   assert.ok(plane[3] < 0)
 })
+
+test('移动端上限：设备判断、URL 覆盖、生效画质与平面反射', () => {
+  const W = web()
+  assert.equal(W.isMobileDevice('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), true)
+  assert.equal(W.isMobileDevice('Mozilla/5.0 (Linux; Android 14; Pixel 8)'), true)
+  assert.equal(W.isMobileDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0), false)
+  // iPadOS 伪装成 Mac，靠多点触控区分
+  assert.equal(W.isMobileDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5), true)
+  assert.equal(W.isMobileDevice('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false)
+
+  assert.deepEqual(W.readMobileCaps('', true), { enabled: true, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2 })
+  assert.equal(W.readMobileCaps('', false).enabled, false)
+  assert.equal(W.readMobileCaps('?potMobileCaps=1', false).enabled, true)
+  assert.equal(W.readMobileCaps('?potMobileCaps=0', true).enabled, false)
+  const o = W.readMobileCaps('?potMobileCascades=9&potMobileMsaa=4&potMobilePlanar=0&potMobilePlanarEvery=x', true)
+  assert.deepEqual([o.cascades, o.msaa, o.planarScale, o.planarEvery], [4, 4, 0, 2])
+
+  // 桌面：画质与倒影原样
+  const r = new W.WebRenderConfig()
+  r.configure('quality', JSON.stringify({ msaa: 4, cascades: 4 }))
+  r.configure('reflection', JSON.stringify({ height: 0, scale: 0.5, shadows: 1 }))
+  let e = r.effectiveQuality()
+  assert.deepEqual([e.cascades, e.msaa, r.planarScale, r.planarShadows, r.planarEvery], [4, 4, 0.5, true, 1])
+  // 移动端：级联 2、MSAA 1、倒影 0.25、不画阴影、隔帧；quality 本身不改
+  r.caps = W.mobileCaps(true)
+  e = r.effectiveQuality()
+  assert.deepEqual([e.cascades, e.msaa, r.planarScale, r.planarShadows, r.planarEvery], [2, 1, 0.25, false, 2])
+  assert.equal(r.quality.msaa, 4)
+  assert.equal(r.quality.cascades, 4)
+  // 档位比上限低时取档位
+  r.configure('quality', JSON.stringify({ cascades: 1 }))
+  assert.equal(r.effectiveQuality().cascades, 1)
+  const st = JSON.parse(r.stats())
+  assert.equal(st.mobileCaps, true)
+  assert.equal(st.msaa, 1)
+  // 移动端倒影上限为 0：直接关掉平面反射
+  const v = r.planarVersion
+  r.caps.planarScale = 0
+  r.configure('reflection', JSON.stringify({ scale: 0.5 }))
+  assert.equal(r.planar.enabled, false)
+  assert.equal(r.planarVersion, v + 1)
+})

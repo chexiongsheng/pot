@@ -14,6 +14,7 @@ import { rotateVector } from './math'
 import { createWebHost, WebHost, WebPlatform } from './host'
 import { Splash, SplashElement } from './splash'
 import { FpsMeter } from './fps'
+import { isMobileDevice, readMobileCaps } from './render'
 
 export interface WebBootOptions {
   /** 承载画布的元素，缺省 #pot，没有则用 body */
@@ -26,12 +27,16 @@ export interface WebBootOptions {
   maxPixelRatio?: number
   /** 左下角的帧率显示，缺省 true（004 第 20.6 节） */
   fps?: boolean
+  /** 移动端画质上限（级联 2、MSAA 1、倒影 0.25 且隔帧），缺省按设备判断；URL 参数 potMobileCaps=0/1 优先 */
+  mobileCaps?: boolean
 }
 
 export interface WebApp {
   host: WebHost
   runtime: any
   renderer: WebRenderer
+  /** 当前渲染配置快照（照 PotRender.RenderStats，确认移动端上限是否生效） */
+  renderStats(): string
   /** 停止循环并解除事件 */
   stop(): void
 }
@@ -92,6 +97,11 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   }
 
   const scene = new WebScene()
+  {
+    const nav = g.navigator ?? {}
+    const mobile = options.mobileCaps ?? isMobileDevice(String(nav.userAgent ?? ''), Number(nav.maxTouchPoints ?? 0))
+    scene.render.caps = readMobileCaps(String(g.location?.search ?? ''), mobile)
+  }
   const input = new WebInput()
   // 界面的 i 命令：贴图像素转成 canvas（按贴图对象与 tint 缓存，贴图销毁后自然失效）
   const imageCache = new Map<string, { src: unknown; canvas: HTMLCanvasElement }>()
@@ -336,6 +346,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
       return runtime
     },
     renderer,
+    renderStats: () => scene.render.stats(),
     stop() {
       stopped = true
       cancelAnimationFrame(frame)

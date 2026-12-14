@@ -312,6 +312,9 @@ uniform int uPlanarOn;
 uniform float uPlanarHeight;
 uniform sampler2D uPlanarTex;
 uniform vec2 uScreen;
+// 倒影降刷新（移动端，_PotPlanarLag / _PotPlanarVP）：倒影不是本帧画的，按倒影那一帧的镜像 VP 投影采样
+uniform int uPlanarLag;
+uniform mat4 uPlanarVP;
 // 主光级联阴影（与 pot_gfx 的 pot_ShadowMatrix、pot_ShadowSpheres 同约定）
 uniform highp sampler2D uShadowMap;
 uniform mat4 uShadowMat[4];
@@ -544,7 +547,12 @@ void main() {
     if (pm > 0.001) {
       // 镜像相机画面左右翻转（PotRender.UpdatePlanar 的 LookRotation），故 x 取 1 − x
       vec2 suv = gl_FragCoord.xy / uScreen;
-      vec2 puv = vec2(1.0 - suv.x, suv.y) + (n.xz - geomN.xz) * vec2(-0.12, 0.12);
+      vec2 puv = vec2(1.0 - suv.x, suv.y);
+      if (uPlanarLag == 1) {
+        vec4 pc = uPlanarVP * vec4(vWorld, 1.0);
+        puv = pc.xy / max(pc.w, 1e-4) * 0.5 + 0.5;
+      }
+      puv += (n.xz - geomN.xz) * vec2(-0.12, 0.12);
       refl = mix(refl, textureLod(uPlanarTex, puv, pr * 7.0).rgb, pm);
     }
     // 遮罩 AO 只作用于间接光（URP indirectAmbientOcclusion）
@@ -725,6 +733,9 @@ export class WebRenderer {
   private depthTex: WebGLTexture | null = null
   /** 倒影相机的视投影（斜裁剪后），pot_PlanarVP */
   private planarVP: M4 = new Float32Array(16)
+  /** 倒影降刷新：帧计数与上次见到的 reflection 配置版本（重新配置后下一帧必须画） */
+  private planarFrame = 0
+  private planarSeen = -1
   /** 当前 pass 的相机像素尺寸（pot_ScreenSize） */
   private screenW = 1
   private screenH = 1
@@ -750,7 +761,7 @@ export class WebRenderer {
       'uMainTex', 'uBumpMap', 'uMaskMap', 'uTiling', 'uUVMode', 'uHasBump', 'uHasMask', 'uBumpScale', 'uOcclusion', 'uRest',
       'uOddNeg', 'uObjScale',
       'uFogHeight', 'uFogBase', 'uFogSun', 'uSunDir', 'uSunColor', 'uAmbMode', 'uSH', 'uEnvOn', 'uEnvMap',
-      'uWetness', 'uPuddles', 'uRainFx', 'uTime', 'uWet', 'uPlanar', 'uPlanarOn', 'uPlanarHeight', 'uPlanarTex', 'uScreen',
+      'uWetness', 'uPuddles', 'uRainFx', 'uTime', 'uWet', 'uPlanar', 'uPlanarOn', 'uPlanarHeight', 'uPlanarTex', 'uScreen', 'uPlanarLag', 'uPlanarVP',
       'uShadowLight', 'uShadowBias', 'uShadowMap', 'uShadowMat', 'uShadowSph', 'uShadowParams', 'uShadowSoft',
     ]
     for (const n of names) this.loc[n] = gl.getUniformLocation(this.program, n)
@@ -1011,32 +1022,43 @@ export class WebRenderer {
     this.renderShadows(scene, camWorld, aspect)
 
     // 平面反射：镜像相机先画到 planarRT（不做后处理、不画平面反射本身，剔除 exclude 层）
-    const planar = scene.render.planar
-    if (planar.enabled) {
-      const pw = Math.max(64, Math.trunc(width * planar.scale))
-      const ph = Math.max(64, Math.trunc(height * planar.scale))
-      this.ensurePlanar(pw, ph)
-      const mw = mirrorCamera(camWorld, planar.height)
-      viewFromCamera(mw, this.view)
-      perspective(env.fov, aspect, env.near, env.far, this.proj)
-      obliqueProjection(this.proj, viewPlaneY(this.view, planar.height + 0.02), this.proj)
-      multiply(this.proj, this.view, this.viewProj)
-      this.planarVP.set(this.viewProj)
-      const gl = this.gl
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.planarFbo)
-      gl.viewport(0, 0, pw, ph)
-      this.reflecting = true
-      this.screenW = pw
-      this.screenH = ph
-      this.drawWorld(scene, mw, aspect, planar.exclude, false, pw, ph, planar.shadows)
-      this.reflecting = false
-      gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
-      gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
-      gl.generateMipmap(gl.TEXTURE_2D)
-      gl.activeTexture(gl.TEXTURE0)
+    const rc = scene.render
+    const planar = rc.planar
+    const pscale = rc.planarScale
+    if (planar.enabled && pscale > 0) {
+      const pw = Math.max(64, Math.trunc(width * pscale))
+      const ph = Math.max(64, Math.trunc(height * pscale))
+      // 移动端降刷新（006 第 6.8 节）：每 N 帧画一次，其余帧沿用上一张倒影；新贴图或重新配置后必须画
+      const every = rc.planarEvery
+      const fresh = !this.planarTex || this.planarW !== pw || this.planarH !== ph || this.planarSeen !== rc.planarVersion
+      if (fresh) this.planarFrame = 0
+      this.planarSeen = rc.planarVersion
+      if (every > 1 && this.planarFrame++ % every !== 0) rc.planarSkipped++
+      else {
+        rc.planarRendered++
+        this.ensurePlanar(pw, ph)
+        const mw = mirrorCamera(camWorld, planar.height)
+        viewFromCamera(mw, this.view)
+        perspective(env.fov, aspect, env.near, env.far, this.proj)
+        obliqueProjection(this.proj, viewPlaneY(this.view, planar.height + 0.02), this.proj)
+        multiply(this.proj, this.view, this.viewProj)
+        this.planarVP.set(this.viewProj)
+        const gl = this.gl
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.planarFbo)
+        gl.viewport(0, 0, pw, ph)
+        this.reflecting = true
+        this.screenW = pw
+        this.screenH = ph
+        this.drawWorld(scene, mw, aspect, planar.exclude, false, pw, ph, rc.planarShadows)
+        this.reflecting = false
+        gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
+        gl.bindTexture(gl.TEXTURE_2D, this.planarTex)
+        gl.generateMipmap(gl.TEXTURE_2D)
+        gl.activeTexture(gl.TEXTURE0)
+      }
     } else if (this.planarTex) this.freePlanar()
 
-    const [w, h] = this.post.begin(width, height, scene.render.quality)
+    const [w, h] = this.post.begin(width, height, rc.effectiveQuality())
     viewFromCamera(camWorld, this.view)
     perspective(env.fov, aspect, env.near, env.far, this.proj)
     multiply(this.proj, this.view, this.viewProj)
@@ -1129,6 +1151,9 @@ export class WebRenderer {
     gl.uniform3f(L.uCamPos, camPos[0], camPos[1], camPos[2])
     this.uploadEnvironment(scene)
     gl.uniform1i(L.uPlanarOn, planarOn ? 1 : 0)
+    const lag = planarOn && scene.render.planarEvery > 1
+    gl.uniform1i(L.uPlanarLag, lag ? 1 : 0)
+    if (lag) gl.uniformMatrix4fv(L.uPlanarVP, false, this.planarVP)
     gl.uniform2f(L.uScreen, w, h)
     // 画 planarRT 时单元 4 不能绑着它（反馈环）
     gl.activeTexture(gl.TEXTURE0 + UNIT_PLANAR)
@@ -1260,7 +1285,7 @@ export class WebRenderer {
     gl.activeTexture(gl.TEXTURE0 + UNIT_SHADOW)
     gl.bindTexture(gl.TEXTURE_2D, null)
     gl.activeTexture(gl.TEXTURE0)
-    const q = scene.render.quality
+    const q = scene.render.effectiveQuality()
     const main = scene.mainLight()
     const l = main?.light
     if (!main || !l || l.type !== 'directional' || l.shadows <= 0 || q.shadowDistance <= 0) {

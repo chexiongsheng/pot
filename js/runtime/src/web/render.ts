@@ -81,6 +81,62 @@ export interface PlanarConfig {
   shadows: boolean
 }
 
+/**
+ * 移动端画质上限（照 PotRender.MobileCaps，006 第 6.4、6.5、6.8、6.13 节）：画质档位照常下发，宿主在使用时再夹一道。
+ * Web 本来就没有 SSAO，像素比上限由 boot 的 maxPixelRatio 负责，这里只管级联、MSAA 与平面反射。
+ */
+export interface MobileCaps {
+  /** 总开关；关闭时下面各项都不生效 */
+  enabled: boolean
+  /** 阴影级联上限（1..4） */
+  cascades: number
+  /** MSAA 上限（1 表示关闭，只留游戏后处理链里的 SMAA/FXAA） */
+  msaa: number
+  /** 平面反射缩放上限（0 表示移动端不开平面反射） */
+  planarScale: number
+  /** 平面反射刷新间隔（每 N 帧画一次镜像相机，1..8） */
+  planarEvery: number
+}
+
+/** 移动端缺省上限：级联 2、MSAA 1、倒影 0.25、倒影隔帧（与 App 一致） */
+export function mobileCaps(enabled: boolean): MobileCaps {
+  return { enabled, cascades: 2, msaa: 1, planarScale: 0.25, planarEvery: 2 }
+}
+
+/** 按 UA 判断是否移动设备：iPhone/iPad/iPod/Android/移动版浏览器，以及伪装成 Mac 的 iPadOS（有多点触控） */
+export function isMobileDevice(userAgent: string, maxTouchPoints = 0): boolean {
+  if (/iPhone|iPad|iPod|Android|Mobile|HarmonyOS|OpenHarmony/i.test(userAgent)) return true
+  return /Macintosh/.test(userAgent) && maxTouchPoints > 1
+}
+
+/**
+ * 读取移动端上限：缺省按设备判断，URL 参数可覆盖（与 Runner 命令行同名，便于在 Mac 浏览器上验证移动端行为）：
+ * potMobileCaps=0/1、potMobileCascades=N、potMobileMsaa=N、potMobilePlanar=缩放（0 关）、potMobilePlanarEvery=N
+ */
+export function readMobileCaps(search: string, mobile: boolean): MobileCaps {
+  let q: URLSearchParams
+  try {
+    q = new URLSearchParams(search || '')
+  } catch {
+    q = new URLSearchParams()
+  }
+  const flag = q.get('potMobileCaps')
+  const enabled = flag === null ? mobile : !(flag === '0' || flag.toLowerCase() === 'false')
+  const caps = mobileCaps(enabled)
+  const n = (k: string, lo: number, hi: number, int: boolean, fallback: number) => {
+    const s = q.get(k)
+    if (s === null || s === '') return fallback
+    const v = Number(s)
+    if (!isFinite(v)) return fallback
+    return Math.max(lo, Math.min(hi, int ? Math.trunc(v) : v))
+  }
+  caps.cascades = n('potMobileCascades', 1, 4, true, caps.cascades)
+  caps.msaa = n('potMobileMsaa', 1, 8, true, caps.msaa)
+  caps.planarScale = n('potMobilePlanar', 0, 1, false, caps.planarScale)
+  caps.planarEvery = n('potMobilePlanarEvery', 1, 8, true, caps.planarEvery)
+  return caps
+}
+
 type Json = Record<string, unknown>
 
 function num(o: Json, k: string): number {
@@ -134,6 +190,50 @@ export class WebRenderConfig {
   planar: PlanarConfig = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
   quality: QualityConfig = defaultQuality()
   post: PostConfig = defaultPost()
+  /** 移动端画质上限（boot 按设备与 URL 参数设置；缺省关闭，测试与桌面不受影响） */
+  caps: MobileCaps = mobileCaps(false)
+  /** reflection 配置版本：重新配置后渲染器下一帧必须画倒影 */
+  planarVersion = 0
+  /** 镜像相机累计实际渲染与跳过的帧数（stats 观察用） */
+  planarRendered = 0
+  planarSkipped = 0
+  private eq: QualityConfig = defaultQuality()
+
+  /** 实际生效的画质（quality 再夹移动端上限）；返回复用对象，调用方不要保存 */
+  effectiveQuality(): QualityConfig {
+    const q = this.quality, e = this.eq, c = this.caps
+    e.renderScale = q.renderScale
+    e.shadowDistance = q.shadowDistance
+    e.hdr = q.hdr
+    e.shadowResolution = q.shadowResolution
+    e.cascades = c.enabled ? Math.min(q.cascades, c.cascades) : q.cascades
+    e.msaa = c.enabled ? Math.min(q.msaa, c.msaa) : q.msaa
+    return e
+  }
+
+  /** 实际生效的平面反射缩放：桌面取配置值，移动端再夹到上限（≤0 表示不画） */
+  get planarScale(): number {
+    return this.caps.enabled ? Math.min(this.planar.scale, this.caps.planarScale) : this.planar.scale
+  }
+
+  /** 倒影里是否画阴影：移动端不画（倒影贴图只有 1/16 像素，阴影几乎看不出） */
+  get planarShadows(): boolean {
+    return this.planar.shadows && !this.caps.enabled
+  }
+
+  /** 平面反射刷新间隔：桌面每帧，移动端取上限 */
+  get planarEvery(): number {
+    return this.caps.enabled ? Math.max(1, this.caps.planarEvery | 0) : 1
+  }
+
+  /** 当前渲染配置的只读快照（照 PotRender.RenderStats），浏览器控制台可用 __potApp.renderStats() 查看 */
+  stats(): string {
+    const e = this.effectiveQuality()
+    return JSON.stringify({
+      mobileCaps: this.caps.enabled, ssao: false, renderScale: e.renderScale, shadowCascades: e.cascades, msaa: e.msaa,
+      planarScale: this.planarScale, planarEvery: this.planarEvery, planarRendered: this.planarRendered, planarSkipped: this.planarSkipped,
+    })
+  }
   /** sky 或 refresh 后加一：渲染器据此重新捕捉环境反射与环境光 */
   envVersion = 0
   /** 天空配置版本（天空材质参数变化） */
@@ -238,13 +338,14 @@ export class WebRenderConfig {
 
   private setReflection(o: Json): void {
     const p = this.planar
+    this.planarVersion++
     const height = num(o, 'height')
     if (has(height)) p.height = height
     const scale = num(o, 'scale')
     if (has(scale)) p.scale = Math.max(0.1, Math.min(1, scale))
     const exclude = int(o, 'exclude')
     if (exclude >= 0) p.exclude = exclude
-    if (int(o, 'enabled') === 0 || (has(scale) && scale <= 0)) {
+    if (int(o, 'enabled') === 0 || (has(scale) && scale <= 0) || this.planarScale <= 0) {
       p.enabled = false
       p.shadows = false
       return
