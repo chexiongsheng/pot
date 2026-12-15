@@ -19,7 +19,7 @@ Runner 自己监听游戏目录（本地目录用文件监听，手机镜像目�
 
 ## 读结果
 
-`pot status` 的 `lastReload`：
+`pot-dev status` 的 `lastReload`：
 
 | 字段 | 含义 |
 |---|---|
@@ -32,12 +32,12 @@ Runner 自己监听游戏目录（本地目录用文件监听，手机镜像目�
 | `mounted` | 本次重新挂载成功的、之前启动失败的单元 |
 | `leaks` | 未被回收的旧版本线索 |
 
-Runner 只做转译不做类型检查。类型错误用 `pot check <游戏目录>` 查。
+Runner 只做转译不做类型检查。类型错误用 `pot-dev check <游戏目录>` 查。
 
 ## 冷重启
 
-`pot restart`：导出 state 为 JSON → 销毁 JS 环境 → 新建环境并加载最新代码 → 恢复 state。`pot restart --reset` 清空 state 和存档，相当于新开一局。Runner 会把 state 存为存档（切换游戏、返回首页、切后台、退出和每 30 秒），下次打开同一游戏自动恢复；`pot open <目录> --reset` 不读存档。
+`pot-dev restart`：导出 state 为 JSON → 销毁 JS 环境 → 新建环境并加载最新代码 → 恢复 state。`pot-dev restart --reset` 清空 state 和存档，相当于新开一局。Runner 会把 state 存为存档（切换游戏、返回首页、切后台、退出和每 30 秒），下次打开同一游戏自动恢复；`pot-dev open <目录> --reset` 不读存档。
 
 ## 泄漏检查
 
-`pot leaks`：`objects` 是 JS 侧登记的场景对象数，`engineObjects` 是 Unity 侧实际数量，两者应相等；`timers` 是排队中的定时器。`lastReload.leaks` 不为空说明旧模块或旧 fiber 仍被引用，通常是挂到了全局变量、外部数组，或绕过 ctx 注册了回调。
+`pot-dev leaks`：`objects` 是 JS 侧登记的场景对象数，`engineObjects` 是 Unity 侧实际数量，两者应相等；`timers` 是排队中的定时器。`lastReload.leaks` 不为空说明旧模块或旧 fiber 仍被引用，通常是挂到了全局变量、外部数组，或绕过 ctx 注册了回调。

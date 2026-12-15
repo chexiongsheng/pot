@@ -14,15 +14,18 @@
 
 ## 套件
 
-玩法与风格按需引入：`import x from '@pot/kit/<名字>'`，再写进 `defineGame({ kits: [x] })`。现有 `topdown`（俯视角移动与跟随相机）、`fps`（第一人称、生命值、简单 AI）、`realistic`（写实天空、雾与材质预设，天气积木管雨与闪电）。`pot blocks` 会列出全部套件的积木。耗时的预载写进 `defineGame` 的 `load(ctx, step)`。
+玩法与风格按需引入：`import x from '@pot/kit/<名字>'`，再写进 `defineGame({ kits: [x] })`。现有 `topdown`（俯视角移动与跟随相机）、`fps`（第一人称、生命值、简单 AI）、`realistic`（写实天空、雾与材质预设，天气积木管雨与闪电）、`harbor`、`mech`。`pot-dev blocks` 会列出全部套件的积木。耗时的预载写进 `defineGame` 的 `load(ctx, step)`。
 
-## 命令（在 pot 的 js 目录下，或用 `pot` 别名）
+## 命令（使用 npm 包 `pot-dev`，Runner 从 GitHub Releases 下载）
 
-```powershell
-node devserver/cli.js blocks --dir <游戏目录> [关键字]   # 先查有哪些积木、预制件、界面标签
-node devserver/cli.js check <游戏目录>                  # 类型检查 + 逐个流程状态求值，生成 .pot/types.d.ts
-node devserver/cli.js test <游戏目录> [--update]        # 跑 tests/*.json，--update 写回哈希
-node devserver/cli.js open <游戏目录>                   # 让 Runner 打开，实机看效果
+```bash
+# 安装工具：npm install -g pot-dev（Runner 从 https://github.com/chexiongsheng/pot/releases 下载）
+pot-dev blocks --dir <游戏目录> [关键字]   # 先查有哪些积木、预制件、界面标签
+pot-dev check <游戏目录>                  # 自动生成 .pot/tsconfig.base.json 与 .pot/types.d.ts，做求值与 tsc 检查
+pot-dev test <游戏目录> [--update]        # 跑 tests/*.json，--update 写回哈希
+pot-dev dev                              # 启动 Dev Server，再启动 Runner
+pot-dev open <游戏目录>                   # 让 Runner 打开，实机看效果
+pot-dev web <游戏目录>                    # 构建静态网页版
 ```
 
-`.pot/` 是生成的，不入库。新增变量先写进 `vars` 再跑 `check`。
+`.pot/` 是生成的，不入库。新增变量先写进 `vars` 再跑 `pot-dev check`。

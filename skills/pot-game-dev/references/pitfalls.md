@@ -157,7 +157,7 @@
 ## 工具与环境
 
 ### 类型检查用错 tsc
-- 做法：用 `js/node_modules/.bin/tsc --noEmit -p games/<id>/tsconfig.json`，全局 tsc 版本可能不一致。
+- 做法：直接用 `pot-dev check <游戏目录>`（使用 `pot-dev` 内置的 TypeScript 版本并自动维护 `.pot/tsconfig.base.json`），不要混用版本不一致的全局 `tsc`。
 
 ### 自动化输入没反应
 - 原因：Runner 窗口不在前台时收不到系统按键。
