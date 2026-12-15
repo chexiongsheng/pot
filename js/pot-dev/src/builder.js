@@ -4,14 +4,14 @@
  *   连同 manifest.json、data/** 写入输出目录。@pot/core / cordis 保持 require，由运行时注入。
  * - packGame：再压成 .potg（zip），Runner 可直接打开 / 安装。
  * - checkGame：tsc 类型检查 + 试打包，发现 Runner 运行前就能看出的错误。
- * - 套件（004 第 17.2 节）：@pot/kit/<名字> 解析到套件目录（仓库 kits/ 或随 pot-dev 发布的 assets/kits/），
+ * - 套件（004 第 17.2 节）：@pot/kit/<名字> 解析到套件目录（优先 <游戏>/.pot/kits，其次仓库 kits/ 或内置 assets/kits/），
  *   打进 bundle，发布的游戏不依赖 Runner 里的套件。用到的套件资源（着色器、JSON 等，19.3 A）复制到 data/kits/<名字>/。
  */
 const esbuild = require('esbuild')
 const fs = require('fs')
 const path = require('path')
 const { spawnSync } = require('child_process')
-const { KITS_DIR, RUNTIME_SRC_DIR } = require('./paths')
+const { KITS_DIR, resolveKitsDir, resolveCoreTypes } = require('./paths')
 
 const externalPot = {
   name: 'pot-external',
@@ -24,10 +24,10 @@ const externalPot = {
 const KIT_SUFFIXES = ['', '.ts', '.tsx', '.js', '.json', '/index.ts', '/index.tsx', '/index.js']
 
 /** 把 @pot/kit/<名字>[/子路径] 解析到套件目录下的文件 */
-function resolveKitFile(id) {
+function resolveKitFile(id, kitsDir = KITS_DIR) {
   const m = /^@pot\/kit\/([a-z][a-z0-9-]*)(\/.*)?$/.exec(id)
   if (!m) return null
-  const root = path.join(KITS_DIR, m[1])
+  const root = path.join(kitsDir, m[1])
   const base = path.resolve(root, '.' + (m[2] ?? ''))
   if (base !== root && !base.startsWith(root + path.sep)) return null
   for (const suffix of KIT_SUFFIXES) {
@@ -37,15 +37,17 @@ function resolveKitFile(id) {
   return null
 }
 
-const kitResolver = {
-  name: 'pot-kit',
-  setup(build) {
-    build.onResolve({ filter: /^@pot\/kit\// }, (args) => {
-      const file = resolveKitFile(args.path)
-      if (!file) return { errors: [{ text: `找不到套件模块 "${args.path}"（套件目录 ${KITS_DIR}）` }] }
-      return { path: file }
-    })
-  },
+function makeKitResolver(kitsDir) {
+  return {
+    name: 'pot-kit',
+    setup(build) {
+      build.onResolve({ filter: /^@pot\/kit\// }, (args) => {
+        const file = resolveKitFile(args.path, kitsDir)
+        if (!file) return { errors: [{ text: `找不到套件模块 "${args.path}"（套件目录 ${kitsDir}）` }] }
+        return { path: file }
+      })
+    },
+  }
 }
 
 const IGNORED_DIRS = new Set(['.pot', 'node_modules', '.git'])
@@ -86,7 +88,7 @@ function readManifest(gameDir) {
 }
 
 /** 把全部单元打成一个 CJS 模块：module.exports = { units: { 名字: 模块导出 } } */
-async function bundleUnits(gameDir) {
+async function bundleUnits(gameDir, kitsDir = resolveKitsDir(gameDir)) {
   const units = listUnits(gameDir)
   const lines = units.map((u, i) => `import * as u${i} from ${JSON.stringify('./' + path.relative(gameDir, u.file).replace(/\\/g, '/'))}`)
   lines.push(`export const units = { ${units.map((u, i) => `${JSON.stringify(u.name)}: u${i}`).join(', ')} }`)
@@ -101,15 +103,15 @@ async function bundleUnits(gameDir) {
     logLevel: 'silent',
     jsx: 'automatic',
     jsxImportSource: '@pot/core',
-    plugins: [externalPot, kitResolver],
+    plugins: [externalPot, makeKitResolver(kitsDir)],
     metafile: true,
   })
   const kits = new Set()
   for (const input of Object.keys(result.metafile?.inputs ?? {})) {
-    const rel = path.relative(KITS_DIR, path.resolve(process.cwd(), input))
+    const rel = path.relative(kitsDir, path.resolve(process.cwd(), input))
     if (!rel.startsWith('..') && !path.isAbsolute(rel)) kits.add(rel.split(path.sep)[0])
   }
-  return { code: result.outputFiles[0].text, units: units.map((u) => u.name), kits: [...kits].sort() }
+  return { code: result.outputFiles[0].text, units: units.map((u) => u.name), kits: [...kits].sort(), kitsDir }
 }
 
 /** 套件里不是代码模块的文件（着色器、JSON 等），经 ctx.data / ctx.gfx 以 @pot/kit/<名字>/<路径> 读取（19.3 A） */
@@ -126,9 +128,10 @@ function kitResources(name, kitsDir = KITS_DIR) {
 async function buildRelease(gameDir, outDir) {
   gameDir = path.resolve(gameDir)
   readManifest(gameDir)
+  const kitsDir = resolveKitsDir(gameDir)
   let bundle
   try {
-    bundle = await bundleUnits(gameDir)
+    bundle = await bundleUnits(gameDir, kitsDir)
   } catch (error) {
     throw new Error(`构建失败：\n${formatErrors(error).join('\n')}`)
   }
@@ -143,11 +146,11 @@ async function buildRelease(gameDir, outDir) {
   // 用到的套件的资源复制到 data/kits/<名字>/，运行时先读这里（游戏自己的 data/kits 副本已在上面复制，优先）
   let resources = 0
   for (const kit of bundle.kits) {
-    for (const rel of kitResources(kit)) {
+    for (const rel of kitResources(kit, kitsDir)) {
       const target = path.join(outDir, 'data', 'kits', kit, rel)
       if (fs.existsSync(target)) continue
       fs.mkdirSync(path.dirname(target), { recursive: true })
-      fs.copyFileSync(path.join(KITS_DIR, kit, rel), target)
+      fs.copyFileSync(path.join(kitsDir, kit, rel), target)
       resources++
     }
   }
@@ -226,15 +229,22 @@ function findBlockedGlobals(gameDir, blocked) {
 }
 
 /**
- * 为独立游戏（未 clone pot 仓库）写入 .pot/tsconfig.base.json，把 @pot/core 与 @pot/kit/*
- * 指向当前 pot-dev 内置的运行时类型与套件目录，使 tsconfig.json 只需 extends "./.pot/tsconfig.base.json"。
+ * 为独立游戏（未 clone pot 仓库）写入 .pot/tsconfig.base.json：
+ * - @pot/core、jsx-runtime、jsx-dev-runtime 指向 pot-dev 打包的 .d.ts 声明文件（IDE 可直接跳转）；
+ * - @pot/kit/* 优先指向项目本地 .pot/kits/*（相对路径），否则指向解析到的套件目录。
  */
 function ensureTsconfigBase(gameDir) {
+  gameDir = path.resolve(gameDir)
   const tsconfigPath = path.join(gameDir, 'tsconfig.json')
   if (!fs.existsSync(tsconfigPath)) return null
   if (!fs.readFileSync(tsconfigPath, 'utf8').includes('tsconfig.base.json')) return null
-  const runtimeSrc = RUNTIME_SRC_DIR.replace(/\\/g, '/')
-  const kitsDir = KITS_DIR.replace(/\\/g, '/')
+  const core = resolveCoreTypes()
+  const kitsDir = resolveKitsDir(gameDir)
+  const potDir = path.join(gameDir, '.pot')
+  const relKit = path.relative(potDir, kitsDir).replace(/\\/g, '/')
+  const kitPattern = !relKit.startsWith('..') && !path.isAbsolute(relKit)
+    ? `./${relKit ? `${relKit}/` : ''}*`
+    : `${kitsDir.replace(/\\/g, '/')}/*`
   const base = {
     compilerOptions: {
       target: 'ES2022',
@@ -250,16 +260,16 @@ function ensureTsconfigBase(gameDir) {
       jsx: 'react-jsx',
       jsxImportSource: '@pot/core',
       paths: {
-        '@pot/core': [`${runtimeSrc}/index.ts`],
-        '@pot/core/jsx-runtime': [`${runtimeSrc}/jsx-runtime.ts`],
-        '@pot/core/jsx-dev-runtime': [`${runtimeSrc}/jsx-dev-runtime.ts`],
-        '@pot/kit/*': [`${kitsDir}/*`],
+        '@pot/core': [core.index.replace(/\\/g, '/')],
+        '@pot/core/jsx-runtime': [core.jsxRuntime.replace(/\\/g, '/')],
+        '@pot/core/jsx-dev-runtime': [core.jsxDevRuntime.replace(/\\/g, '/')],
+        '@pot/kit/*': [kitPattern],
       },
     },
   }
-  const file = path.join(gameDir, '.pot', 'tsconfig.base.json')
+  const file = path.join(potDir, 'tsconfig.base.json')
   const content = JSON.stringify(base, null, 2) + '\n'
-  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.mkdirSync(potDir, { recursive: true })
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== content) fs.writeFileSync(file, content, 'utf8')
   return file
 }
@@ -331,4 +341,4 @@ async function generateGameTypes(gameDir) {
   return { ok: true, file: headless.writeTypes(gameDir, result.types) }
 }
 
-module.exports = { buildRelease, packGame, checkGame, ensureTsconfigBase, findBlockedGlobals, generateGameTypes, listUnits, walk, KITS_DIR, resolveKitFile, isKitResource, kitResources }
+module.exports = { buildRelease, packGame, checkGame, ensureTsconfigBase, findBlockedGlobals, generateGameTypes, listUnits, walk, KITS_DIR, resolveKitsDir, resolveKitFile, isKitResource, kitResources }

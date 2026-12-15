@@ -1,0 +1,148 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { spawnSync } = require('child_process')
+
+const { createZip, extractZip } = require('../pot-dev/src/zip')
+const { initGame } = require('../pot-dev/src/init')
+const { checkGame } = require('../pot-dev/src/builder')
+const { testGame } = require('../pot-dev/src/gametest')
+const { KITS_DIR } = require('../pot-dev/src/paths')
+
+function withTemp(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-init-test-'))
+  return Promise.resolve().then(() => fn(dir)).finally(() => fs.rmSync(dir, { recursive: true, force: true }))
+}
+
+function packLocalKitsZip(outFile) {
+  const entries = []
+  const walk = (sub) => {
+    const dir = sub ? path.join(KITS_DIR, sub) : KITS_DIR
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = sub ? `${sub}/${e.name}` : e.name
+      if (e.isDirectory()) walk(rel)
+      else if (e.isFile()) entries.push({ name: `kits/${rel}`, data: fs.readFileSync(path.join(KITS_DIR, rel)) })
+    }
+  }
+  walk('')
+  fs.writeFileSync(outFile, createZip(entries))
+  return outFile
+}
+
+test('zip createZip / extractZip 支持 stripPrefix 并阻止路径穿越', async () => {
+  await withTemp((tmp) => {
+    const buf = createZip([
+      { name: 'kits/demo/index.ts', data: 'export default 42\n' },
+      { name: 'kits/demo/data.json', data: '{"ok":true}\n' },
+    ])
+    const out = path.join(tmp, 'out')
+    const written = extractZip(buf, out, { stripPrefix: 'kits' })
+    assert.deepEqual(written.sort(), ['demo/data.json', 'demo/index.ts'])
+    assert.equal(fs.readFileSync(path.join(out, 'demo/index.ts'), 'utf8'), 'export default 42\n')
+
+    const bad = createZip([{ name: '../escape.txt', data: 'nope' }])
+    assert.throws(() => extractZip(bad, out), /非法路径/)
+  })
+})
+
+test('pot-dev init 非交互模式缺必填参数会报错，交互模式通过 prompt 收集必填字段', async () => {
+  await withTemp(async (tmp) => {
+    const noTtyDir = path.join(tmp, 'no-tty')
+    const missing = await initGame({ dir: noTtyDir, skipKits: true })
+    assert.equal(missing.ok, false)
+    assert.match(missing.error, /--id/)
+    assert.match(missing.error, /--name/)
+
+    const answers = ['', 'bad id!', 'pot.prompt-game', 'Prompt Game']
+    const asked = []
+    const dir = path.join(tmp, 'prompt-game')
+    const res = await initGame({
+      dir,
+      skipKits: true,
+      prompt: async (q) => {
+        asked.push(q)
+        return answers.shift() ?? ''
+      },
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.manifest.id, 'pot.prompt-game')
+    assert.equal(res.manifest.name, 'Prompt Game')
+    assert.equal(res.manifest.version, '0.1.0')
+    assert.equal(res.manifest.apiVersion, '0.1')
+    assert.deepEqual(res.manifest.plugins, ['game'])
+    assert.ok(asked.length >= 4)
+
+    // 再次初始化不带 force 应拒绝覆盖
+    const again = await initGame({ dir, id: 'pot.other', name: 'Other', skipKits: true })
+    assert.equal(again.ok, false)
+    assert.match(again.error, /已存在/)
+  })
+})
+
+test('pot-dev init 生成完整合法 TS 项目：下载 kits、tsc 零错、IDE 类型可跳转、check 与 test 均通过', async () => {
+  await withTemp(async (tmp) => {
+    const zipFile = packLocalKitsZip(path.join(tmp, 'pot-kits-test.zip'))
+    const gameDir = path.join(tmp, 'my-coin-game')
+    const res = await initGame({
+      dir: gameDir,
+      id: 'pot.coin-demo',
+      name: 'Coin Demo',
+      kitsUrl: zipFile,
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.kits.source, 'release')
+    assert.ok(fs.existsSync(path.join(gameDir, 'manifest.json')))
+    assert.ok(fs.existsSync(path.join(gameDir, 'tsconfig.json')))
+    assert.ok(fs.existsSync(path.join(gameDir, 'src/plugins/game.tsx')))
+    assert.ok(fs.existsSync(path.join(gameDir, 'data/coins.json')))
+    assert.ok(fs.existsSync(path.join(gameDir, '.pot/kits/topdown/index.ts')))
+    assert.ok(fs.existsSync(path.join(gameDir, '.pot/tsconfig.base.json')))
+    assert.ok(fs.existsSync(path.join(gameDir, '.pot/types.d.ts')))
+
+    const baseCfg = JSON.parse(fs.readFileSync(path.join(gameDir, '.pot/tsconfig.base.json'), 'utf8'))
+    assert.deepEqual(baseCfg.compilerOptions.paths['@pot/kit/*'], ['./kits/*'])
+
+    // 直接运行 tsc --noEmit 验证独立 TS 项目可编译
+    const tsc = require.resolve('typescript/bin/tsc')
+    const tscRun = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', gameDir], { encoding: 'utf8' })
+    assert.equal(tscRun.status, 0, `${tscRun.stdout}\n${tscRun.stderr}`)
+
+    // 使用 TypeScript Language Service 验证 IDE 类型跳转（defineGame → @pot/core 声明，topdown → .pot/kits/topdown/index.ts）
+    const ts = require('typescript')
+    const configPath = path.join(gameDir, 'tsconfig.json')
+    const read = ts.readConfigFile(configPath, ts.sys.readFile)
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, gameDir)
+    const lsHost = {
+      getScriptFileNames: () => parsed.fileNames,
+      getScriptVersion: () => '1',
+      getScriptSnapshot: (f) => (fs.existsSync(f) ? ts.ScriptSnapshot.fromString(fs.readFileSync(f, 'utf8')) : undefined),
+      getCurrentDirectory: () => gameDir,
+      getCompilationSettings: () => parsed.options,
+      getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
+      fileExists: ts.sys.fileExists,
+      readFile: ts.sys.readFile,
+      readDirectory: ts.sys.readDirectory,
+      directoryExists: ts.sys.directoryExists,
+      getDirectories: ts.sys.getDirectories,
+    }
+    const ls = ts.createLanguageService(lsHost)
+    const gameFile = path.join(gameDir, 'src/plugins/game.tsx')
+    const srcText = fs.readFileSync(gameFile, 'utf8')
+    const posDefineGame = srcText.indexOf('defineGame(')
+    const defsCore = ls.getDefinitionAtPosition(gameFile, posDefineGame)
+    assert.ok(defsCore && defsCore.length > 0, 'IDE 无法跳转到 defineGame 定义')
+    assert.match(defsCore[0].fileName.replace(/\\/g, '/'), /world\/game\.(d\.)?ts$/)
+
+    const posTopdown = srcText.indexOf('topdown', srcText.indexOf('kits:'))
+    const defsKit = ls.getDefinitionAtPosition(gameFile, posTopdown)
+    assert.ok(defsKit && defsKit.length > 0, 'IDE 无法跳转到 topdown 定义')
+
+    const checkRes = await checkGame(gameDir)
+    assert.equal(checkRes.ok, true, JSON.stringify(checkRes))
+
+    const testRes = await testGame(gameDir)
+    assert.equal(testRes.ok, true, JSON.stringify(testRes))
+  })
+})

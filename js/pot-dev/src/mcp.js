@@ -8,6 +8,7 @@ const { client } = require('./client')
 const PROTOCOL_VERSION = '2024-11-05'
 
 const tools = [
+  { name: 'pot_init', description: '在指定目录创建新的 pot 游戏项目：生成 manifest.json、tsconfig.json、默认 src/plugins/game.tsx 与 data/coins.json，下载最新 kits 到 .pot/kits 并生成 .pot/tsconfig.base.json 与 .pot/types.d.ts', inputSchema: { type: 'object', properties: { dir: { type: 'string', description: '目标游戏目录（默认当前目录）' }, id: { type: 'string', description: '游戏唯一 ID（必填，如 pot.my-game）' }, name: { type: 'string', description: '游戏显示名称（必填）' }, version: { type: 'string', description: '版本号（默认 0.1.0）' }, apiVersion: { type: 'string', description: 'API 版本（默认 0.1）' }, plugin: { type: 'string', description: '入口插件名（默认 game）' }, force: { type: 'boolean' }, skipKits: { type: 'boolean' } }, required: ['id', 'name'] } },
   { name: 'pot_status', description: 'Dev Server 与 Runner 状态：是否连接、Runner 正在运行的游戏（id、来源、单元）、最近一次热重载结果。Runner 自己监听游戏文件并热重载，改完源码后用它或 pot_logs 看结果', inputSchema: { type: 'object', properties: {} } },
   { name: 'pot_logs', description: '读取日志（Runner 日志 + Dev Server 日志，报错栈直接指向 TS 源码行）。用 since 增量读取', inputSchema: { type: 'object', properties: { since: { type: 'number', description: '只返回 sn 大于此值的日志' }, level: { type: 'string', enum: ['debug', 'info', 'warn', 'error'] }, limit: { type: 'number' } } } },
   { name: 'pot_open', description: '让 Runner 打开游戏：本地游戏目录 / .potg 文件（绝对路径或相对 Dev Server root）或 http(s) URL。Runner 自己读取源码、监听变化、热重载。reset=true 清空该游戏存档', inputSchema: { type: 'object', properties: { target: { type: 'string' }, reset: { type: 'boolean' } }, required: ['target'] } },
@@ -35,6 +36,7 @@ const tools = [
 
 async function callTool(api, name, args = {}) {
   switch (name) {
+    case 'pot_init': return require('./init').initGame(args)
     case 'pot_status': return api.status()
     case 'pot_logs': return api.logs(args.since ?? 0, args.level, args.limit ?? 200)
     case 'pot_open': return api.open(args.target, { reset: !!args.reset })

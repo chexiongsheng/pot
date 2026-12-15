@@ -5,7 +5,7 @@
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
-const { walk, KITS_DIR } = require('./builder')
+const { walk, KITS_DIR, resolveKitsDir } = require('./builder')
 const { resolveDistFile } = require('./paths')
 
 /** 积木的原生布局（004 第 18.3 节）：没有 step 的积木不需要；推不出时给出原因 */
@@ -85,11 +85,11 @@ function wrapEngine(engine) {
 }
 
 /** 读套件目录下的套件文件（17.2）；kits 给了 Map 时只读它（测试用） */
-function kitReader(kits) {
+function kitReader(kits, kitsDir = KITS_DIR) {
   if (kits) return (p) => (kits.has(p) ? kits.get(p) : null)
   return (p) => {
-    const file = path.resolve(KITS_DIR, p)
-    if (!file.startsWith(KITS_DIR + path.sep)) return null
+    const file = path.resolve(kitsDir, p)
+    if (!file.startsWith(kitsDir + path.sep)) return null
     try {
       return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : null
     } catch {
@@ -99,15 +99,15 @@ function kitReader(kits) {
 }
 
 /** 全部套件名（套件目录下有 index 的目录） */
-function listKitNames() {
-  if (!fs.existsSync(KITS_DIR)) return []
-  return fs.readdirSync(KITS_DIR, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && ['index.ts', 'index.tsx', 'index.js'].some((f) => fs.existsSync(path.join(KITS_DIR, e.name, f))))
+function listKitNames(kitsDir = KITS_DIR) {
+  if (!fs.existsSync(kitsDir)) return []
+  return fs.readdirSync(kitsDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && ['index.ts', 'index.tsx', 'index.js'].some((f) => fs.existsSync(path.join(kitsDir, e.name, f))))
     .map((e) => e.name)
     .sort()
 }
 
-function createHeadlessHost(files, kits) {
+function createHeadlessHost(files, kits, kitsDir = KITS_DIR) {
   const engine = new HeadlessEngine()
   const logs = []
   return {
@@ -118,7 +118,7 @@ function createHeadlessHost(files, kits) {
     raw: engine,
     log(level, text) { logs.push({ level, text: String(text) }) },
     readText(p) { return files.has(p) ? files.get(p) : null },
-    readKit: kitReader(kits),
+    readKit: kitReader(kits, kitsDir),
     writeText(p, content) {
       if (content === null) files.delete(p)
       else files.set(p, content)
@@ -143,7 +143,8 @@ function usesWorld(dir) {
 async function loadGame(dir, options = {}) {
   const pot = loadPot()
   const files = options.files ?? readGameFiles(dir)
-  const host = createHeadlessHost(files, options.kits)
+  const kitsDir = options.kitsDir ?? resolveKitsDir(dir)
+  const host = createHeadlessHost(files, options.kits, kitsDir)
   const runtime = await pot.createRuntime(host, { loader: pot.devtools.createLoader(host), ...(options.state ? { state: options.state } : {}) })
   await runtime.start()
   return { pot, host, runtime, engine: host.raw }
@@ -179,12 +180,12 @@ function visitFlowStates(runtime, steps, errors = []) {
 const layerOf = (source) => (source?.startsWith('kit:') ? source.slice(4) : source ?? 'game')
 
 /** 加载一个套件（不登记），返回 defineKit 的结果；加载失败返回 null */
-async function loadKit(name) {
+async function loadKit(name, kitsDir = KITS_DIR) {
   const files = new Map([
     ['manifest.json', JSON.stringify({ id: 'pot.kit', plugins: ['kit'] })],
     ['src/plugins/kit.ts', `import kit from '@pot/kit/${name}'\nexport const name = 'kit'\nexport function apply() {}\nexport { kit }\n`],
   ])
-  const { pot, runtime } = await loadGame(null, { files })
+  const { pot, runtime } = await loadGame(null, { files, kitsDir })
   try {
     if (runtime.failures.length) return null
     return pot.knownKits().find((k) => k.name === name) ?? null
@@ -196,7 +197,8 @@ async function loadKit(name) {
 /** pot blocks：积木、预制件、界面标签、内置节点（16.8）；套件（17.2），未引入的标 available */
 async function listBlocks(dir) {
   const inGame = !!dir && fs.existsSync(path.join(dir, 'manifest.json')) && usesWorld(dir)
-  const { pot, runtime } = await loadGame(dir, inGame ? {} : { files: emptyGame() })
+  const kitsDir = resolveKitsDir(dir)
+  const { pot, runtime } = await loadGame(dir, inGame ? { kitsDir } : { files: emptyGame(), kitsDir })
   try {
     runtime.tick(1 / 60)
     if (inGame && !runtime.failures.length) visitFlowStates(runtime, 1)
@@ -218,8 +220,8 @@ async function listBlocks(dir) {
     for (const name of reg.prefabNames()) items.push(prefabItem(name, reg.prefab(name), layerOf(reg.sourceOf('prefab', name)), { chain: reg.chain(name) }))
     // 套件：引入了的列出组成，没引入的连同积木、预制件一起列出并给出引入写法
     const imported = new Set(items.map((i) => i.layer))
-    for (const kitName of listKitNames()) {
-      const kit = await loadKit(kitName)
+    for (const kitName of listKitNames(kitsDir)) {
+      const kit = await loadKit(kitName, kitsDir)
       if (!kit) continue
       const available = !imported.has(kitName)
       const usage = `import ${kitName.replace(/-(\w)/g, (_m, c) => c.toUpperCase())} from '@pot/kit/${kitName}'，并写进 defineGame 的 kits`

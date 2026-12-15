@@ -1,6 +1,6 @@
 # pot-dev
 
-面向 [pot](https://github.com/chexiongsheng/pot) 游戏开发的独立 CLI 与 MCP 工具包，无需 clone pot 仓库即可配合预编译 Runner 完成游戏开发、调试、测试与网页构建。
+面向 [pot](https://github.com/chexiongsheng/pot) 游戏开发的独立 CLI 与 MCP 工具包，无需 clone pot 仓库即可配合预编译 Runner 完成游戏项目初始化、开发、调试、测试与网页构建。
 
 ## 安装
 
@@ -15,6 +15,10 @@ npx pot-dev help
 ## 常用命令
 
 ```bash
+# 新建游戏项目（未传 --id / --name 时进入交互模式询问；自动下载 kits 并配置 TypeScript 类型声明）
+pot-dev init my-game --id pot.my-game --name "My Game"
+pot-dev kits update my-game              # 从 GitHub Releases 更新项目 .pot/kits
+
 pot-dev dev                              # 启动 Dev Server（默认 ws://127.0.0.1:7788/runner）
 pot-dev open <游戏目录|.potg|URL>         # 让已连接的 Runner 打开游戏
 pot-dev status                           # 查看 Runner 连接状态与最近一次热重载结果

@@ -8,7 +8,7 @@
  */
 const fs = require('fs')
 const path = require('path')
-const { KITS_DIR, walk, isKitResource } = require('./builder')
+const { resolveKitsDir, walk, isKitResource } = require('./builder')
 
 /** 字符串里的子路径是资源（有扩展名且不是代码）时不改写；无扩展名或 .ts/.tsx/.js 是模块 */
 function isResourceRef(sub) {
@@ -16,8 +16,9 @@ function isResourceRef(sub) {
   return /\.[A-Za-z0-9]+$/.test(last) && isKitResource(last)
 }
 
-function ejectKit(name, gameDir, kitsDir = KITS_DIR) {
+function ejectKit(name, gameDir, kitsDir) {
   gameDir = path.resolve(gameDir)
+  kitsDir = kitsDir ?? resolveKitsDir(gameDir)
   if (!/^[a-z][a-z0-9-]*$/.test(String(name ?? ''))) return { ok: false, error: `套件名不对：${name}` }
   if (!fs.existsSync(path.join(gameDir, 'manifest.json'))) return { ok: false, error: `${gameDir} 不是游戏目录（没有 manifest.json）` }
   const from = path.join(kitsDir, name)

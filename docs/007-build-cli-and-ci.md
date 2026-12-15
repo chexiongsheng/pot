@@ -103,6 +103,8 @@ CLI 拆分为两部分：面向游戏开发的独立 npm 包 `pot-dev`，以及�
 
 | 命令 | 说明 |
 |---|---|
+| `pot-dev init [目录] [--id <id>] [--name <名>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits]` | 新建独立 pot 游戏项目（别名 `new`/`create`；缺必填项时交互询问），生成 `manifest.json`、`tsconfig.json`、默认 `src/plugins/game.tsx` 与 `data/coins.json`，从 GitHub Releases 下载 kits 到 `.pot/kits/` 并生成 `.pot/tsconfig.base.json`（引用内置 `.d.ts`）与 `.pot/types.d.ts` |
+| `pot-dev kits update [游戏目录] [--kits-url <URL>]` | 从 GitHub Releases 重新下载/更新官方 kits 到 `.pot/kits/` 并刷新 `.pot/tsconfig.base.json` |
 | `pot-dev dev [--port 7788] [--root 目录]` | 启动 Dev Server（AI ↔ Runner 通道；`/files/` 提供 `--root` 下的文件给手机 Runner） |
 | `pot-dev open <游戏目录\|.potg\|URL> [--reset]` | 让已连接的 Runner 打开/切换游戏（`--reset` 清空存档） |
 | `pot-dev restart [--reset]` | 冷重启当前游戏（默认保留 state；`--reset` 清空 state 和存档） |
