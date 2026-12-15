@@ -78,7 +78,7 @@ xattr -dr com.apple.quarantine .pot-runner/PotRunner.app
 ### 3. 检查与创建游戏目录（核心流程）
 
 开发前，**先检查目标目录（默认当前目录）是否存在 `manifest.json`**：
-- 若**已有 `manifest.json`**：直接在该项目上继续开发（若缺少 `.pot/kits`，可执行 `pot-dev kits update <目录>` 拉取最新套件）。
+- 若**已有 `manifest.json`**：直接在该项目上继续开发（若缺少 `.pot/kits` 或 `.pot/types`，可分别执行 `pot-dev kits update <目录>` 与 `pot-dev types update <目录>` 拉取最新套件与 Runner API 类型声明）。
 - 若**没有 `manifest.json`**：必须调用 `pot-dev init` 命令创建新项目。**先根据用户的游戏描述自动拟定项目信息并向用户确认**（至少包含 `id`、`name` 及目标目录，以及需要修改时的 `version`），用户确认后执行：
 
 ```bash
@@ -89,8 +89,8 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 
 `pot-dev init` 会自动生成合法、可直接编译且 IDE 类型可跳转的 TypeScript 项目：
 - `manifest.json`、`tsconfig.json`、默认入口 `src/plugins/game.tsx`、`data/coins.json`、`.gitignore`
-- 从 `https://github.com/chexiongsheng/pot/releases/latest` 下载最新官方套件到 `.pot/kits/`
-- 生成 `.pot/tsconfig.base.json`（将 `@pot/core` 指向 `pot-dev` 内置的 `.d.ts` 声明、`@pot/kit/*` 指向 `./kits/*`）与 `.pot/types.d.ts`
+- 从 `https://github.com/chexiongsheng/pot/releases/latest` 下载最新官方套件到 `.pot/kits/`、Runner API `.d.ts` 类型声明到 `.pot/types/`
+- 生成 `.pot/tsconfig.base.json`（将 `@pot/core` 指向 `./types/index.d.ts`、`@pot/kit/*` 指向 `./kits/*`）与 `.pot/types.d.ts`
 
 `.pot/` 为自动生成目录，无需入库。
 
