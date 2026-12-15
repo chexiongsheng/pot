@@ -7,8 +7,8 @@
   "keywords": ["pot", "puerts", "cordis", "typescript"],
   "author": { "name": "pot" },
   "dependencies": {
-    "com.tencent.puerts.core": "3.0.3",
-    "com.tencent.puerts.v8": "3.0.3",
+    "com.tencent.puerts.core": "3.0.5",
+    "com.tencent.puerts.v8": "3.0.5",
     "com.unity.render-pipelines.universal": "14.0.11",
     "com.unity.modules.particlesystem": "1.0.0"
   }

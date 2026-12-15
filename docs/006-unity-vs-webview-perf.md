@@ -164,7 +164,7 @@ node js/scripts/view-timing.js 20 both   # 先测回退路径再测宿主插值�
 
 准备：
 
-- Unity iOS 构建：`pot release` 的平台列表还没有 iOS，但 `PotBuild` 已支持 `-potTarget=iOS`：`Unity -batchmode -quit -projectPath player -executeMethod Pot.Build.PotBuild.Build -potGame=<pot stage 的暂存目录或游戏目录> -potOut=<输出目录> -potTarget=iOS`，生成 Xcode 工程后在 Xcode 里签名、装机。Mac 上的 Runner 可用 `pot runner --platform macos` 先验证 Mac 本机。Puerts 3.0.4 的 v8 插件在 `third_party/puerts/v8/Plugins/iOS` 下有 iOS 的库（已存在，构建时会链进 Xcode 工程），iOS 上 V8 只能 jitless 运行。
+- Unity iOS 构建：`pot release` 的平台列表还没有 iOS，但 `PotBuild` 已支持 `-potTarget=iOS`：`Unity -batchmode -quit -projectPath player -executeMethod Pot.Build.PotBuild.Build -potGame=<pot stage 的暂存目录或游戏目录> -potOut=<输出目录> -potTarget=iOS`，生成 Xcode 工程后在 Xcode 里签名、装机。Mac 上的 Runner 可用 `pot runner --platform macos` 先验证 Mac 本机。Puerts 3.0.5 的 v8 插件在 `third_party/puerts/v8/Plugins/iOS` 下有 iOS 的库（已存在，构建时会链进 Xcode 工程），iOS 上 V8 只能 jitless 运行。
 - WKWebView 壳：仓库里还没有。Web 原生宿主页面用 `pot web games/saltline <输出目录>` 生成（index.html + pot-web.js + game.js）。最小壳是一个 Swift 工程，`WKWebView` 加载这个目录（本地文件或本机 HTTP），开启 `allowsInlineMediaPlayback`，帧率用 `CADisplayLink` 对照。
 - 测量口径：Unity 用 `pot perf 3`（手机上 Runner 连 Dev Server，见 `skills/pot-game-dev/references/unity-side.md`）；Web 宿主用同样的 `perfReport` 字段（frameMs、tickMs、uiMs、fps），没有接 Dev Server 时在页面里打印。
 - 场景：saltline 固定机位（同 5.1），外加一个压力场景：几百到上千个移动实体（第 1 项的收益随动态实体数增长，saltline 的 World 实体不多）。
