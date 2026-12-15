@@ -2,12 +2,12 @@
 /**
  * 跨语言开销实测（004 第 18.2 节）：在已连接的 Runner 里执行一段 JS，调用 C# 的 Pot.PotBench，输出耗时表。
  *
- *   node js/devserver/cli.js dev            # 先启动 Dev Server，再让 Runner 打开任意游戏
+ *   node js/pot-dev/cli.js dev              # 先启动 Dev Server，再让 Runner 打开任意游戏
  *   node js/scripts/bench-interop.js [--port 7788]
  *
  * 时间用 Date.now()，每项都重复到几十毫秒以上再除以次数。
  */
-const { client } = require('../devserver/client')
+const { client } = require('../pot-dev/src/client')
 
 /** 在 Runner 里执行的代码（pot eval 的函数体） */
 const BENCH = String.raw`

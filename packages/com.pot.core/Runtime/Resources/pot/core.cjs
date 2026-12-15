@@ -2002,7 +2002,10 @@ var pot = (() => {
   var raw = (o) => o?.[ORIGINAL] ?? o;
 
   // runtime/src/clock.ts
-  var now = () => typeof performance !== "undefined" && performance.now ? performance.now() / 1e3 : 0;
+  var now = () => {
+    const p = globalThis.performance;
+    return p && typeof p.now === "function" ? p.now() / 1e3 : 0;
+  };
   var ClockService = class extends Service {
     constructor(ctx) {
       super(ctx, "clock");

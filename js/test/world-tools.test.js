@@ -89,7 +89,7 @@ test('运行期补丁 pot world set / clear：立即重新挂载；补丁里的�
 })
 
 test('Dev Server 的 --save：补丁深合并写进游戏目录的 data/overrides.json；非本机目录报错', async () => {
-  const { DevServer } = require('../devserver/server')
+  const { DevServer } = require('../pot-dev/src/server')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-overrides-'))
   try {
     fs.writeFileSync(path.join(dir, 'manifest.json'), '{"id":"x"}')

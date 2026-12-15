@@ -11,8 +11,8 @@
     "build": "node scripts/build.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node scripts/build.js && node --expose-gc --test \"test/*.test.js\"",
-    "dev": "node devserver/cli.js dev ../games/hello",
-    "mcp": "node devserver/cli.js mcp"
+    "dev": "node pot-dev/cli.js dev",
+    "mcp": "node pot-dev/cli.js mcp"
   },
   "dependencies": {
     "cordis": "4.0.0-rc.8",

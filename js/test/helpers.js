@@ -273,7 +273,7 @@ const helloDir = path.resolve(__dirname, '../../games/hello')
 
 /** 读取游戏目录全部文件到 Map（与 Runner 读游戏目录相同的视图） */
 function readGameFiles(dir) {
-  const { walk } = require('../devserver/builder')
+  const { walk } = require('../pot-dev/src/builder')
   return new Map(walk(dir).map((rel) => [rel, fs.readFileSync(path.join(dir, rel), 'utf8')]))
 }
 

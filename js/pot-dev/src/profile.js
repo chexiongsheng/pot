@@ -7,13 +7,13 @@
 const fs = require('fs')
 const path = require('path')
 const WebSocket = require('ws')
+const { resolveCoreFile } = require('./paths')
 
-const CORE_FILE = path.resolve(__dirname, '../../packages/com.pot.core/Runtime/Resources/pot/core.cjs')
 const SPECIAL = new Set(['(root)', '(program)', '(idle)', '(garbage collector)'])
 
 /** core.cjs 的分段：[{ line（1 起）, file }]，按行升序 */
-function coreSegments(file = CORE_FILE) {
-  if (!fs.existsSync(file)) return []
+function coreSegments(file = resolveCoreFile()) {
+  if (!file || !fs.existsSync(file)) return []
   const out = []
   const lines = fs.readFileSync(file, 'utf8').split('\n')
   for (let i = 0; i < lines.length; i++) {

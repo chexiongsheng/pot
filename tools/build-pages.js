@@ -18,7 +18,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { releaseGame } = require('../js/devserver/release')
-const { buildWeb } = require('../js/devserver/web')
+const { buildWeb } = require('../js/pot-dev/src/web')
 
 const REPO = path.resolve(__dirname, '..')
 const UNITY_SUFFIX = '_unity'

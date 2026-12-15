@@ -38,7 +38,7 @@ function memoryStorage() {
 let built
 async function buildHello() {
   if (built) return built
-  const { buildWeb } = require('../devserver/web')
+  const { buildWeb } = require('../pot-dev/src/web')
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-web-host-'))
   try {
     await buildWeb(HELLO_TSX, out)
@@ -94,7 +94,7 @@ test('Web 宿主：hello-tsx 发布包启动，platform 为 web，读到 manifes
 
 test('Web 宿主：hello-tsx 的 tests/*.json 结果哈希与无画面宿主相同', async () => {
   const files = await buildHello()
-  const { runScript } = require('../devserver/gametest')
+  const { runScript } = require('../pot-dev/src/gametest')
   const dir = path.join(HELLO_TSX, 'tests')
   const names = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
   assert.ok(names.length >= 2)

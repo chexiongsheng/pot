@@ -8,7 +8,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { loadPot } = require('./helpers')
-const { findBlockedGlobals, checkGame } = require('../devserver/builder')
+const { findBlockedGlobals, checkGame } = require('../pot-dev/src/builder')
 
 const pot = loadPot()
 

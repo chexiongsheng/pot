@@ -5,11 +5,11 @@
  *
  *   node js/scripts/view-stress.js 2000 0.25   # 2000 个，25% 运动
  *   node js/scripts/view-stress.js 0           # 清掉
- *   node js/devserver/cli.js perf 3            # 然后测
+ *   node js/pot-dev/cli.js perf 3              # 然后测
  *
- * 需要 Dev Server（pot dev）和已连接的 Runner；游戏须处于 World 正在步进的状态（不是暂停菜单）。
+ * 需要 Dev Server（pot-dev dev）和已连接的 Runner；游戏须处于 World 正在步进的状态（不是暂停菜单）。
  */
-const { client } = require('../devserver/client')
+const { client } = require('../pot-dev/src/client')
 
 const n = Math.max(0, Math.floor(Number(process.argv[2] ?? 2000)))
 const ratio = Math.min(1, Math.max(0, Number(process.argv[3] ?? 0.25)))

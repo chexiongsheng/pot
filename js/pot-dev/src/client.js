@@ -25,7 +25,7 @@ function request(port, method, path, body, timeout = 65000) {
     })
     req.on('timeout', () => req.destroy(new Error('请求超时')))
     req.on('error', (e) => {
-      if (e.code === 'ECONNREFUSED') reject(new Error(`连不上 Dev Server（端口 ${port}）。先运行：pot dev`))
+      if (e.code === 'ECONNREFUSED') reject(new Error(`连不上 Dev Server（端口 ${port}）。先运行：pot-dev dev`))
       else reject(e)
     })
     if (data) req.write(data)

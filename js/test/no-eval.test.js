@@ -41,7 +41,7 @@ test('C# 入口：core/devtools 加载时向 PotRuntime.Bind 注册，参数经 
 })
 
 test('发布期：预加载的 __potBundle 工厂直接运行，不调用 eval / Function', async () => {
-  const { buildRelease } = require('../devserver/builder')
+  const { buildRelease } = require('../pot-dev/src/builder')
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-noeval-'))
   const pot = loadPot()
   const savedEval = globalThis.eval

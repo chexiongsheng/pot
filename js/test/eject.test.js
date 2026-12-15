@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { ejectKit } = require('../devserver/eject')
+const { ejectKit } = require('../pot-dev/src/eject')
 
 function write(root, files) {
   for (const [rel, text] of Object.entries(files)) {

@@ -85,8 +85,8 @@ test('套件资源：路径不对时报错，不能用 .. 越出套件', async (
 })
 
 test('pot build 与 pot eject 复制套件资源', async () => {
-  const { buildRelease, kitResources } = require('../devserver/builder')
-  const { ejectKit } = require('../devserver/eject')
+  const { buildRelease, kitResources } = require('../pot-dev/src/builder')
+  const { ejectKit } = require('../pot-dev/src/eject')
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-kitres-'))
   try {
     // 发布：hello-tsx 用 topdown，topdown 没有资源时不复制任何东西

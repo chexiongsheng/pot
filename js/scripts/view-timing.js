@@ -7,7 +7,7 @@
  * 输出每帧 frame（整个表现同步，含 enter 检查与 view.update）和 _sync（变换同步）的平均毫秒。
  * path 为 both 时先测回退路径（每帧 setTransforms）再测宿主插值路径。
  */
-const { client } = require('../devserver/client')
+const { client } = require('../pot-dev/src/client')
 
 const frames = Math.max(1, Math.floor(Number(process.argv[2] ?? 60)))
 const mode = process.argv[3] ?? 'both'

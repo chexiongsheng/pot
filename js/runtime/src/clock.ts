@@ -25,7 +25,10 @@ declare module 'cordis' {
 }
 
 /** 高精度当前时间（秒）；宿主没有 performance 时返回 0（关掉固定步预算判断） */
-const now = (): number => (typeof performance !== 'undefined' && performance.now ? performance.now() / 1000 : 0)
+const now = (): number => {
+  const p = (globalThis as any).performance
+  return p && typeof p.now === 'function' ? p.now() / 1000 : 0
+}
 
 interface Scheduled {
   at: number

@@ -32,7 +32,7 @@ export const portable = { setTimeout: typeof setTimeout, console: typeof console
 }
 
 test('pot web：产出三个文件，game.js 带文件表与屏蔽层包裹的 bundle', async () => {
-  const { buildWeb } = require('../devserver/web')
+  const { buildWeb } = require('../pot-dev/src/web')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-web-build-'))
   try {
     const dir = makeGame(root)
@@ -82,7 +82,7 @@ test('pot web：产出三个文件，game.js 带文件表与屏蔽层包裹的 b
  * sources 为 { 文件名: 脚本文本 }；fetchable(name) 为假时 fetch 返回 404。返回执行记录与进度文字。
  */
 async function runLoader({ protocol = 'http:', fetchable = () => true } = {}) {
-  const { webLoader } = require('../devserver/web')
+  const { webLoader } = require('../pot-dev/src/web')
   const { resolveObjectURL } = require('buffer')
   const sources = {
     'pot-web.js': 'order.push("web"); globalThis.pot = { web: { boot() { order.push("boot") } } }\n',

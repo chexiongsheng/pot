@@ -1,14 +1,12 @@
 /**
- * 无画面宿主（004 第 16.1、16.8 至 16.10 节）：在 Node 上加载游戏源码并运行，给 pot check、pot blocks、
- * pot types、pot test 用。引擎只记必要的状态（对象 id、界面命令），其余调用一律成功、不做事。
+ * 无画面宿主（004 第 16.1、16.8 至 16.10 节）：在 Node 上加载游戏源码并运行，给 pot-dev check、pot-dev blocks、
+ * pot-dev types、pot-dev test 用。引擎只记必要的状态（对象 id、界面命令），其余调用一律成功、不做事。
  */
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
 const { walk, KITS_DIR } = require('./builder')
-
-const DIST = path.resolve(__dirname, '../dist')
-const PACKAGES = path.resolve(__dirname, '../../packages')
+const { resolveDistFile } = require('./paths')
 
 /** 积木的原生布局（004 第 18.3 节）：没有 step 的积木不需要；推不出时给出原因 */
 function layoutInfo(b) {
@@ -19,12 +17,8 @@ function layoutInfo(b) {
 
 function loadPot() {
   if (globalThis.pot?.createRuntime && globalThis.pot?.devtools) return globalThis.pot
-  const pick = (name, pkg) => {
-    const dist = path.join(DIST, name)
-    return fs.existsSync(dist) ? dist : path.join(PACKAGES, pkg, 'Runtime/Resources/pot', name)
-  }
   for (const [name, pkg] of [['core.cjs', 'com.pot.core'], ['devtools.cjs', 'com.pot.devtools']]) {
-    const file = pick(name, pkg)
+    const file = resolveDistFile(name, pkg)
     vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: `pot/${name}` })
   }
   return globalThis.pot
@@ -90,7 +84,7 @@ function wrapEngine(engine) {
   })
 }
 
-/** 读仓库 kits/ 下的套件文件（17.2）；kits 给了 Map 时只读它（测试用） */
+/** 读套件目录下的套件文件（17.2）；kits 给了 Map 时只读它（测试用） */
 function kitReader(kits) {
   if (kits) return (p) => (kits.has(p) ? kits.get(p) : null)
   return (p) => {
@@ -104,7 +98,7 @@ function kitReader(kits) {
   }
 }
 
-/** 仓库里的全部套件名（kits/ 下有 index 的目录） */
+/** 全部套件名（套件目录下有 index 的目录） */
 function listKitNames() {
   if (!fs.existsSync(KITS_DIR)) return []
   return fs.readdirSync(KITS_DIR, { withFileTypes: true })

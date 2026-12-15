@@ -1,6 +1,6 @@
 /**
  * 最小 zip 写入器（无第三方依赖）：deflate 压缩，UTF-8 文件名。
- * 用于 pot pack 生成 .potg 游戏包；Runner 端用 System.IO.Compression.ZipArchive 读取。
+ * 用于 pot-dev pack 生成 .potg 游戏包；Runner 端用 System.IO.Compression.ZipArchive 读取。
  */
 const zlib = require('zlib')
 

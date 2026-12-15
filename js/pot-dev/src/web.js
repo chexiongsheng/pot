@@ -1,15 +1,14 @@
 /**
  * pot web（004 第 20.6、20.7 节）：把游戏构建成可直接静态托管的网页。
  *   index.html   全屏画布与加载界面，按字节显示下载进度地加载 pot-web.js、game.js，再调 pot.web.boot()
- *   pot-web.js   dist/web.js 的副本（运行时核心 + Web 宿主，globalThis.pot）
+ *   pot-web.js   web.js 的副本（运行时核心 + Web 宿主，globalThis.pot）
  *   game.js      globalThis.__potFiles = { 路径: 文本 } 与屏蔽层包裹的 globalThis.__potBundle
  * 浏览器里只跑发布包：先 buildRelease 到临时目录，再把产物转成上面三个文件。
  */
 const fs = require('fs')
 const path = require('path')
 const { buildRelease, walk } = require('./builder')
-
-const WEB_DIST = path.resolve(__dirname, '../dist/web.js')
+const { resolveWebDist } = require('./paths')
 
 /** 按 UTF-8 解码；不是合法文本（含 NUL 或解码失败）时返回 null */
 function asText(buf) {
@@ -159,7 +158,8 @@ function indexHtml(title, files = [['pot-web.js', 0], ['game.js', 0]]) {
 async function buildWeb(gameDir, outDir) {
   gameDir = path.resolve(gameDir)
   outDir = path.resolve(outDir ?? path.join(gameDir, '.pot/web'))
-  if (!fs.existsSync(WEB_DIST)) throw new Error(`找不到 ${WEB_DIST}：先在 js 目录执行 npm run build`)
+  const webDist = resolveWebDist()
+  if (!fs.existsSync(webDist)) throw new Error(`找不到 ${webDist}：仓库内请先在 js 目录执行 npm run build`)
   const stage = path.join(gameDir, '.pot/web-stage')
   try {
     const release = await buildRelease(gameDir, stage)
@@ -181,7 +181,7 @@ async function buildWeb(gameDir, outDir) {
 
     fs.rmSync(outDir, { recursive: true, force: true })
     fs.mkdirSync(outDir, { recursive: true })
-    fs.copyFileSync(WEB_DIST, path.join(outDir, 'pot-web.js'))
+    fs.copyFileSync(webDist, path.join(outDir, 'pot-web.js'))
     fs.writeFileSync(path.join(outDir, 'game.js'), game)
     const scripts = ['pot-web.js', 'game.js'].map((f) => [f, fs.statSync(path.join(outDir, f)).size])
     fs.writeFileSync(path.join(outDir, 'index.html'), indexHtml(manifest.name ?? manifest.id ?? 'pot', scripts))

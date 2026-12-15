@@ -4,13 +4,14 @@
  *   连同 manifest.json、data/** 写入输出目录。@pot/core / cordis 保持 require，由运行时注入。
  * - packGame：再压成 .potg（zip），Runner 可直接打开 / 安装。
  * - checkGame：tsc 类型检查 + 试打包，发现 Runner 运行前就能看出的错误。
- * - 套件（004 第 17.2 节）：@pot/kit/<名字> 解析到仓库的 kits/，打进 bundle，发布的游戏不依赖 Runner 里的套件。
- *   用到的套件的资源（着色器、JSON 等非代码文件，19.3 A）复制到发布包的 data/kits/<名字>/。
+ * - 套件（004 第 17.2 节）：@pot/kit/<名字> 解析到套件目录（仓库 kits/ 或随 pot-dev 发布的 assets/kits/），
+ *   打进 bundle，发布的游戏不依赖 Runner 里的套件。用到的套件资源（着色器、JSON 等，19.3 A）复制到 data/kits/<名字>/。
  */
 const esbuild = require('esbuild')
 const fs = require('fs')
 const path = require('path')
 const { spawnSync } = require('child_process')
+const { KITS_DIR, RUNTIME_SRC_DIR } = require('./paths')
 
 const externalPot = {
   name: 'pot-external',
@@ -20,11 +21,9 @@ const externalPot = {
   },
 }
 
-/** 仓库的套件目录（Dev Server 与 Runner 编辑器下用同一份） */
-const KITS_DIR = path.resolve(__dirname, '../../kits')
 const KIT_SUFFIXES = ['', '.ts', '.tsx', '.js', '.json', '/index.ts', '/index.tsx', '/index.js']
 
-/** 把 @pot/kit/<名字>[/子路径] 解析到 kits/ 下的文件 */
+/** 把 @pot/kit/<名字>[/子路径] 解析到套件目录下的文件 */
 function resolveKitFile(id) {
   const m = /^@pot\/kit\/([a-z][a-z0-9-]*)(\/.*)?$/.exec(id)
   if (!m) return null
@@ -227,6 +226,45 @@ function findBlockedGlobals(gameDir, blocked) {
 }
 
 /**
+ * 为独立游戏（未 clone pot 仓库）写入 .pot/tsconfig.base.json，把 @pot/core 与 @pot/kit/*
+ * 指向当前 pot-dev 内置的运行时类型与套件目录，使 tsconfig.json 只需 extends "./.pot/tsconfig.base.json"。
+ */
+function ensureTsconfigBase(gameDir) {
+  const tsconfigPath = path.join(gameDir, 'tsconfig.json')
+  if (!fs.existsSync(tsconfigPath)) return null
+  if (!fs.readFileSync(tsconfigPath, 'utf8').includes('tsconfig.base.json')) return null
+  const runtimeSrc = RUNTIME_SRC_DIR.replace(/\\/g, '/')
+  const kitsDir = KITS_DIR.replace(/\\/g, '/')
+  const base = {
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      lib: ['ES2022', 'ESNext.Disposable'],
+      strict: true,
+      noImplicitAny: false,
+      strictFunctionTypes: false,
+      skipLibCheck: true,
+      noEmit: true,
+      types: [],
+      jsx: 'react-jsx',
+      jsxImportSource: '@pot/core',
+      paths: {
+        '@pot/core': [`${runtimeSrc}/index.ts`],
+        '@pot/core/jsx-runtime': [`${runtimeSrc}/jsx-runtime.ts`],
+        '@pot/core/jsx-dev-runtime': [`${runtimeSrc}/jsx-dev-runtime.ts`],
+        '@pot/kit/*': [`${kitsDir}/*`],
+      },
+    },
+  }
+  const file = path.join(gameDir, '.pot', 'tsconfig.base.json')
+  const content = JSON.stringify(base, null, 2) + '\n'
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== content) fs.writeFileSync(file, content, 'utf8')
+  return file
+}
+
+/**
  * 检查：manifest、单元与 manifest 对应、试打包（语法/模块解析）；
  * 用了 defineGame 的游戏再在无画面宿主上求值（树求值、规则、界面的报错与告警）并生成 .pot/types.d.ts；
  * 最后 tsc 类型检查（有 tsconfig.json 时）。告警放在 warnings 里，不影响 ok。
@@ -273,6 +311,7 @@ async function checkGame(gameDir) {
     }
   }
   if (fs.existsSync(path.join(gameDir, 'tsconfig.json'))) {
+    ensureTsconfigBase(gameDir)
     const tsc = require.resolve('typescript/bin/tsc')
     const result = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', gameDir], { encoding: 'utf8' })
     const out = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
@@ -281,9 +320,10 @@ async function checkGame(gameDir) {
   return { ok: errors.length === 0, errors, ...(warnings.length ? { warnings } : {}), ...(types ? { types } : {}) }
 }
 
-/** pot types：只生成 .pot/types.d.ts */
+/** pot types：生成 .pot/types.d.ts（以及独立游戏用的 .pot/tsconfig.base.json） */
 async function generateGameTypes(gameDir) {
   gameDir = path.resolve(gameDir)
+  ensureTsconfigBase(gameDir)
   const headless = require('./headless')
   if (!headless.usesWorld(gameDir)) return { ok: false, errors: ['游戏没有用 defineGame，不需要生成类型'] }
   const result = await headless.evaluateGame(gameDir)
@@ -291,4 +331,4 @@ async function generateGameTypes(gameDir) {
   return { ok: true, file: headless.writeTypes(gameDir, result.types) }
 }
 
-module.exports = { buildRelease, packGame, checkGame, findBlockedGlobals, generateGameTypes, listUnits, walk, KITS_DIR, resolveKitFile, isKitResource, kitResources }
+module.exports = { buildRelease, packGame, checkGame, ensureTsconfigBase, findBlockedGlobals, generateGameTypes, listUnits, walk, KITS_DIR, resolveKitFile, isKitResource, kitResources }

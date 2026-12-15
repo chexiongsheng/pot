@@ -1,0 +1,68 @@
+name: Publish pot-dev to npmjs
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - js/pot-dev/**
+      - js/runtime/**
+      - js/devtools/**
+      - kits/**
+      - .github/workflows/npm_publish.yml
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24' # 自动支持 Trusted Publishing 的 Node 版本
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false # 发布构建时建议禁用缓存
+
+      - name: Check if version has been updated
+        id: check
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: EndBug/version-check@v3
+        with:
+          file-name: js/pot-dev/package.json
+          file-url: '::before'
+          static-checking: localIsNew
+
+      - name: Check if version is unpublished (release / manual)
+        id: registry
+        if: github.event_name != 'push'
+        shell: bash
+        run: |
+          ver=$(node -p "require('./js/pot-dev/package.json').version")
+          if npm view "pot-dev@$ver" version >/dev/null 2>&1; then
+            echo "pot-dev@$ver 已在 npm 发布，跳过"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pot-dev@$ver 尚未发布，准备发布"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build JS runtime
+        working-directory: js
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.js
+
+      - name: Install dependencies & Build pot-dev
+        working-directory: js/pot-dev
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Publish to NPM
+        if: steps.check.outputs.changed == 'true' || steps.registry.outputs.should_publish == 'true'
+        working-directory: js/pot-dev
+        run: npm publish

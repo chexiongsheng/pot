@@ -9,8 +9,8 @@ const http = require('http')
 const os = require('os')
 const path = require('path')
 const WebSocket = require('ws')
-const { DevServer } = require('../devserver/server')
-const { client } = require('../devserver/client')
+const { DevServer } = require('../pot-dev/src/server')
+const { client } = require('../pot-dev/src/client')
 const { loadPot, createHost, startGame, readGameFiles, helloDir } = require('./helpers')
 
 class FakeRunner {
@@ -200,7 +200,7 @@ function bareRunner(port, device, query = '') {
 }
 
 test('Dev Server：已有 Runner 在线时拒绝第二个（4409），旧的不受影响；takeover 与失效连接可接管', async (t) => {
-  const { BUSY_CODE } = require('../devserver/server')
+  const { BUSY_CODE } = require('../pot-dev/src/server')
   const server = new DevServer({ root: os.tmpdir(), port: 0, host: '127.0.0.1', quiet: true })
   await server.start()
   t.after(() => server.close())
@@ -236,7 +236,7 @@ test('Dev Server：已有 Runner 在线时拒绝第二个（4409），旧的不�
 })
 
 test('发布构建：bundle.cjs 在没有源码加载器（发布包）时运行，共享模块只有一份', async () => {
-  const { buildRelease } = require('../devserver/builder')
+  const { buildRelease } = require('../pot-dev/src/builder')
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-release-'))
   try {
     const result = await buildRelease(helloDir, out)
@@ -257,7 +257,7 @@ test('发布构建：bundle.cjs 在没有源码加载器（发布包）时运行
 })
 
 test('发布构建：hello-tsx（TSX + defineGame）打包后在 Node 宿主上可玩', async () => {
-  const { buildRelease } = require('../devserver/builder')
+  const { buildRelease } = require('../pot-dev/src/builder')
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-release-tsx-'))
   try {
     const result = await buildRelease(path.resolve(helloDir, '../hello-tsx'), out)
@@ -293,7 +293,7 @@ test('发布构建：hello-tsx（TSX + defineGame）打包后在 Node 宿主上�
 })
 
 test('pot check：hello 通过；缺单元、语法错误、类型错误都能报出', async () => {
-  const { checkGame } = require('../devserver/builder')
+  const { checkGame } = require('../pot-dev/src/builder')
   const ok = await checkGame(helloDir)
   assert.deepEqual(ok.errors, [])
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-check-'))
@@ -333,8 +333,8 @@ function copyHelloTsx(prefix) {
 }
 
 test('pot check（defineGame 游戏）：求值报错带行号、列表缺 key 告警、生成 .pot/types.d.ts；pot blocks 列出游戏的积木', async () => {
-  const { checkGame } = require('../devserver/builder')
-  const { listBlocks } = require('../devserver/headless')
+  const { checkGame } = require('../pot-dev/src/builder')
+  const { listBlocks } = require('../pot-dev/src/headless')
   const dir = copyHelloTsx('pot-check-tsx-')
   try {
     const ok = await checkGame(dir)
@@ -383,7 +383,7 @@ test('pot check（defineGame 游戏）：求值报错带行号、列表缺 key �
 
 test('MCP：initialize / tools/list', async () => {
   const { spawn } = require('child_process')
-  const child = spawn(process.execPath, [path.join(__dirname, '../devserver/cli.js'), 'mcp', '--port', '1'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, [path.join(__dirname, '../pot-dev/cli.js'), 'mcp', '--port', '1'], { stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = []
   child.stdout.on('data', (d) => lines.push(...d.toString().split('\n').filter(Boolean)))
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }) + '\n')
@@ -398,4 +398,23 @@ test('MCP：initialize / tools/list', async () => {
   assert.ok(names.includes('pot_open') && names.includes('pot_restart') && names.includes('pot_eval'))
   assert.ok(!names.includes('pot_load') && !names.includes('pot_sync'))
   assert.equal(call.result.isError, true, '端口 1 上没有 Dev Server，应返回错误而不是崩溃')
+})
+
+test('pot-dev check：独立游戏（extends ./.pot/tsconfig.base.json）自动生成 tsconfig.base.json 并通过 tsc 检查', async () => {
+  const { checkGame } = require('../pot-dev/src/builder')
+  const src = path.resolve(helloDir, '../hello-tsx')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-standalone-'))
+  try {
+    fs.cpSync(src, dir, { recursive: true, filter: (f) => !f.includes(`${path.sep}.pot`) })
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
+      extends: './.pot/tsconfig.base.json',
+      include: ['src', '.pot/*.d.ts'],
+    }, null, 2) + '\n', 'utf8')
+    const ok = await checkGame(dir)
+    assert.deepEqual(ok.errors, [])
+    assert.ok(fs.existsSync(path.join(dir, '.pot/tsconfig.base.json')))
+    assert.ok(fs.existsSync(path.join(dir, '.pot/types.d.ts')))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

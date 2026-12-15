@@ -26,6 +26,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
+js/pot-dev/assets/
 
 # pot
 third_party/puerts/

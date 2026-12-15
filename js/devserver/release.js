@@ -22,7 +22,7 @@ const fs = require('fs')
 const path = require('path')
 const os = require('os')
 const { spawn } = require('child_process')
-const { buildRelease } = require('./builder')
+const { buildRelease } = require('../pot-dev/src/builder')
 const { stageFont } = require('./font')
 const { ensureNative } = require('./native')
 

@@ -76,7 +76,7 @@ test('录制：World 记下每一步的指令（含界面事件与暂停状态�
   assert.deepEqual(stop.data.input.map((i) => [i.at, i.axis ?? i.emit]), [[0, { move: [0.8320502943378437, 0.5547001962252291] }], [10, 'pause'], [13, { move: [0, 0] }], [13, 'resume']])
   assert.equal(stop.data.expect.flow, 'play')
   assert.match(stop.data.expect.hash, /^[0-9a-f]{8}$/)
-  const { testGame } = require('../devserver/gametest')
+  const { testGame } = require('../pot-dev/src/gametest')
   const dir = gameDir({ 'rec.json': stop.data })
   try {
     const replay = await testGame(dir)
@@ -87,7 +87,7 @@ test('录制：World 记下每一步的指令（含界面事件与暂停状态�
 })
 
 test('pot test：脚本按步注入指令，检查 vars、count、flow、hash；--update 写回哈希；改坏后失败', async () => {
-  const { testGame } = require('../devserver/gametest')
+  const { testGame } = require('../pot-dev/src/gametest')
   const script = {
     name: '吃两个金币，暂停时不动',
     steps: 120,
@@ -128,7 +128,7 @@ test('pot test：脚本按步注入指令，检查 vars、count、flow、hash；
 })
 
 test('pot test：没有 tests/ 时跑冒烟；运行中有错误日志即失败', async () => {
-  const { testGame } = require('../devserver/gametest')
+  const { testGame } = require('../pot-dev/src/gametest')
   const dir = gameDir()
   try {
     const smoke = await testGame(dir)

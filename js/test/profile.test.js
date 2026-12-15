@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { analyze, format } = require('../devserver/profile')
+const { analyze, format } = require('../pot-dev/src/profile')
 
 // (root) → tick（runtime/src/runtime.ts）→ emit（cordis）→ 匿名代理（cordis，自身耗时）
 //                                     → frame（runtime/src/world/view.ts，自身耗时）

@@ -1,0 +1,43 @@
+{
+  "name": "pot-dev",
+  "version": "0.1.0",
+  "description": "Game development CLI and MCP toolkit for pot (Dev Server, Runner control, type check, headless test, blocks, web build)",
+  "license": "MIT",
+  "author": "chexiongsheng <chexiongsheng@gmail.com>",
+  "keywords": [
+    "pot",
+    "unity",
+    "puerts",
+    "gamedev",
+    "hot-reload",
+    "mcp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chexiongsheng/pot.git",
+    "directory": "js/pot-dev"
+  },
+  "type": "commonjs",
+  "bin": {
+    "pot-dev": "cli.js",
+    "pot": "cli.js"
+  },
+  "files": [
+    "cli.js",
+    "src/",
+    "assets/",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/prepare.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "cordis": "4.0.0-rc.8",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "ws": "^8.23.0"
+  }
+}
