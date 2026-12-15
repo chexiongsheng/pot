@@ -19,7 +19,7 @@ name: build & publish
 #        由 tools/build-pages.js 汇总成静态站点部署到 GitHub Pages
 #   build-macos（只在发 Release 时）：等 build 结束（其 post 步骤已归还授权）后再激活，
 #     构建 macOS（IL2CPP，arm64+x86_64）的 Runner 与各游戏，打 zip 作为 artifact
-#   release：手动运行且填了版本号、且上面都成功时，发布 GitHub Release v<版本号>（附 Win64、macOS 与 pot-game-dev skill 的 zip）
+#   release：手动运行且填了版本号、且上面都成功时，发布 GitHub Release v<版本号>（附 Win64、macOS、pot-game-dev skill 与 kits 的 zip）
 # 需要的 secrets：UNITY_USERNAME、UNITY_PASSWORD。
 # 仓库 Settings → Pages → Build and deployment → Source 需选 "GitHub Actions"。
 
@@ -504,6 +504,12 @@ jobs:
         run: |
           mkdir -p dist
           (cd skills && zip -r "$OLDPWD/dist/pot-game-dev-$VERSION-skill.zip" pot-game-dev)
+
+      - name: Package kits
+        shell: bash
+        run: |
+          mkdir -p dist
+          zip -r "dist/pot-kits-$VERSION.zip" kits -x "*/node_modules/*" "*/.git/*" "*/.DS_Store"
 
       - name: Publish release
         shell: bash
