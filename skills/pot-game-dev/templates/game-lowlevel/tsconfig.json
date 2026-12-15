@@ -1,4 +1,0 @@
-{
-  "extends": "./.pot/tsconfig.base.json",
-  "include": ["src"]
-}

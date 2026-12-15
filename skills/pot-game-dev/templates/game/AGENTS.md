@@ -1,31 +1,26 @@
 # 写这个游戏之前
 
-本游戏用 pot 的高层写法（`defineGame` + TSX）。完整说明见 Skill `pot-game-dev`（`SKILL.md` 的“高层写法”一节和 `references/world.md`）。
+本游戏使用 pot 高层 DSL（`defineGame` + TSX）。完整指南与速查见 Skill `pot-game-dev`（`SKILL.md`）。
 
-## 五条规矩
+## 选型顺序与核心规矩
 
-1. 属性是初值，不是受控值。`<Player at={[0, 0.5, 0]} />` 不会每帧把玩家拉回原点。
-2. 世界不走“每帧渲染再对比”。逐帧逻辑写在积木的 `step` 里，`scene` 不读运行状态。
-3. 没有 hooks。`scene`、`ui` 和函数组件是纯函数；运行状态只放 `vars` 和积木状态，界面本地状态放 `ui.local`。
-4. 能换成 C# 实现的只有 `defineBlock` 定义的积木，大写的函数组件永远是 TS。
-5. 积木名、预制件名、事件名用驼峰标识符，不用点号和连字符。
+1. **优先纯 DSL**：用 `defineGame`、系统积木（`shape`/`spin`/`trigger`/`lifetime`/`projectile`/`light`/`body`）、`<stage>`、`<rule>`、`flow` 和界面标签能实现的，直接用 DSL 完成。
+2. **其次用现成套件**：DSL 不够时先跑 `pot-dev blocks --dir .` 查看官方套件（`topdown`、`fps`、`realistic`、`harbor`、`mech`），按需 `import x from '@pot/kit/<名字>'` 并写进 `defineGame({ kits: [x] })`。
+3. **最后才自定义扩展**：现成套件仍满足不了时，再用 `defineBlock`、`definePrefab`、`defineKit` 构造新积木、预制件或套件（定制渲染/着色器/音频写在积木的 `view` 钩子或 `load` 里）。
+4. **属性是初值，不是受控值**：`scene(s)` 只在启动、非暂停状态切换、热重载或打补丁时执行，不是每帧运行；逐帧模拟逻辑写在积木的 `step` 里。
+5. **没有 React hooks**：`scene`、`ui` 和函数组件是纯函数；运行状态只放 `vars` 和积木 `state`，纯界面本地状态放 `ui.local`。界面回调只改 `ui.local` 或调 `ui.emit`，不直接改 `w.vars`。
+6. **标识符规范**：积木名、预制件名、事件名用驼峰标识符，不用点号和连字符。
 
-界面回调（`onPress`、`onChange`、`onSubmit`）只改 `ui.local` 或调 `ui.emit`，不直接改 `w.vars`；要改 World 就发事件，由 `<rule on="事件名">` 或 `flow` 的 `on` 处理。
-
-## 套件
-
-玩法与风格按需引入：`import x from '@pot/kit/<名字>'`，再写进 `defineGame({ kits: [x] })`。现有 `topdown`（俯视角移动与跟随相机）、`fps`（第一人称、生命值、简单 AI）、`realistic`（写实天空、雾与材质预设，天气积木管雨与闪电）、`harbor`、`mech`。`pot-dev blocks` 会列出全部套件的积木。耗时的预载写进 `defineGame` 的 `load(ctx, step)`。
-
-## 命令（使用 npm 包 `pot-dev`，Runner 从 GitHub Releases 下载）
+## 常用命令（`pot-dev`）
 
 ```bash
-# 安装工具：npm install -g pot-dev（Runner 从 https://github.com/chexiongsheng/pot/releases 下载）
-pot-dev blocks --dir <游戏目录> [关键字]   # 先查有哪些积木、预制件、界面标签
-pot-dev check <游戏目录>                  # 自动生成 .pot/tsconfig.base.json 与 .pot/types.d.ts，做求值与 tsc 检查
-pot-dev test <游戏目录> [--update]        # 跑 tests/*.json，--update 写回哈希
-pot-dev dev                              # 启动 Dev Server，再启动 Runner
-pot-dev open <游戏目录>                   # 让 Runner 打开，实机看效果
-pot-dev web <游戏目录>                    # 构建静态网页版
+pot-dev blocks --dir . [关键字]    # 查系统、套件与游戏自写的积木、预制件、界面标签
+pot-dev check .                   # 自动维护 .pot/tsconfig.base.json 与 .pot/types.d.ts，做求值与 tsc 检查
+pot-dev test . [--update]         # 跑 tests/*.json，--update 写回 World 哈希
+pot-dev dev                       # 启动 Dev Server，再启动 Runner
+pot-dev open .                    # 让 Runner 打开游戏实测
+pot-dev web .                     # 构建静态网页版
+pot-dev pack .                    # 打包为 .potg
 ```
 
-`.pot/` 是生成的，不入库。新增变量先写进 `vars` 再跑 `pot-dev check`。
+`.pot/` 是自动生成的目录（含 `.pot/kits/`、`.pot/tsconfig.base.json`、`.pot/types.d.ts`），无需入库。新增变量先写进 `vars` 再跑 `pot-dev check .`。

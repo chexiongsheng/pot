@@ -14,7 +14,7 @@
 
 - `update` 的 dt 是真实帧间隔，窗口在后台时约 0.25 s（运行时钳到 0.1 s 仍可能跨墙）。自写的 AABB 移动若一帧位移超过"盒厚 + 2×半径"，就会跨过薄盒（空气墙、栏杆）。新代码把移动与碰撞放进 `ctx.on('fixed-update')`（固定 1/60 秒一步，低帧率一帧补多步）；已有代码可按子步推进（每步不超过半径），并加"出了可玩区域就拉回 lastSafe"的兜底。
 - 出界后看到的单层集装箱、薄墙通常是远景面片（只建了朝向地图内的一面），不是建模错误。
-- 存档会原样恢复坏位置：在 `state.define` 里给 `validate`（如“是否在区域内、坐标是否有限”），不通过会自动回到 `init`（见 saltline 的 `player.ts`），不要在 define 之后手写一遍修补。
+- 存档会原样恢复坏位置：在 `state.define` 里给 `validate`（如“是否在区域内、坐标是否有限”），不通过会自动回到 `init`，不要在 define 之后手写一遍修补。
 - 移植的原版代码经常把 three 的 `Vector3` 传给期望数组的适配函数（`addBox(box.min, box.max)`），按下标取会得到 NaN，碰撞盒静默失效。适配层同时接受 `[x,y,z]` 和 `{x,y,z}`，并在启动时统计非有限值。
 
 ### 热重载后旧版本泄漏
@@ -32,7 +32,7 @@
 ### 用了 npm 包或 Node API
 - 现象：报“不支持 require”或“找不到模块”。
 - 原因：Runner 只解析相对路径（自动补 `.ts`、`.js`、`.json`、`/index.ts`）和 `@pot/core`。
-- 做法：需要的算法自己写进 `src/lib/`。纯计算、无副作用的第三方库（如 Three.js 的几何与数学部分）可以用 esbuild 打成单个 CJS 文件放进 `src/vendor/`，配一个 `.d.ts`，按相对路径 import。打包时只从库的具体源文件导入，不要从主入口导入：主入口常带模块级副作用（three 的 `LoadingManager` 一加载就 `new AbortController`，Puerts 里没有这个全局对象，单元直接启动失败）。参考 `tools/vendor/build-three-geo.js`。
+- 做法：需要的算法自己写进 `src/lib/`。纯计算、无副作用的第三方库（如 Three.js 的几何与数学部分）可以用 esbuild 打成单个 CJS 文件放进 `src/vendor/`，配一个 `.d.ts`，按相对路径 import。打包时只从库的具体源文件导入，不要从主入口导入：主入口常带模块级副作用（例如 `LoadingManager` 一加载就 `new AbortController`，运行时里没有这个全局对象，单元直接启动失败）。
 - 来源：saltline 移植原版枪模。
 
 ### 移植 Three.js 建模代码后模型镜像、全黑或颜色发灰
@@ -174,25 +174,13 @@
 
 ### 帧率低，profile 里 cordis 的匿名函数和 createShadow 自身耗时很高
 - 原因：单元、积木钩子、规则、界面拿到的 `ctx.world` 等服务是 cordis 的追踪代理，每次访问方法或 getter 都要包一层（约 10~15µs），方法里的 `this` 也是代理。每帧对几百个实体逐个调服务方法，开销就到毫秒级。World 的纯读方法（query、get、chain、matches、count）和 data、dt、vars 等 getter 已在内部绕过代理。
-- 做法：`pot profile 3` 看“库内耗时按最近的项目调用方归并”表，找到是哪个项目函数触发的；把循环内的服务调用提到循环外（先取一次 `w.data` 或一次 `query` 的结果再遍历），或换成一次调用的批量写法。
+- 做法：`pot-dev profile 3` 看“库内耗时按最近的项目调用方归并”表，找到是哪个项目函数触发的；把循环内的服务调用提到循环外（先取一次 `w.data` 或一次 `query` 的结果再遍历），或换成一次调用的批量写法。
 
 ### PowerShell 改含中文的文件后乱码
 - 原因：Windows PowerShell 5 的 `Set-Content`/`Get-Content` 默认不是 UTF-8。
-- 做法：用编辑器或文件工具修改源码；`.ps1` 脚本保持纯 ASCII（PS5 按 ANSI 读取无 BOM 文件）。C++ 源码被这样改坏后，中文注释会吞掉换行，表现为大量莫名其妙的编译错误。
+- 做法：用编辑器、文件工具或 Node 脚本（UTF-8）修改源码，不要直接用 PowerShell 5 默认编码写含中文的文件。
 
-### 改了 pot_gfx 原生代码，WebGL 包没变化
-- 原因：WebGL 插件是 `packages/com.pot.core/Plugins/WebGL/pot_gfx` 下的源码副本。
-- 做法：改完 `native/pot_gfx/src` 后执行 `node native/pot_gfx/sync-webgl.js` 再出包；浏览器的 UnityCache 可能缓存旧包，验证时给页面 URL 加个参数。
-
-### WebGL 上 gfx.post 不生效、画面发灰偏亮
-- 原因：Unity GL 设备的 `CommandBuffer.SetRenderTarget` 惰性生效，要到 Unity 自己下一次绘制或清屏才绑定 FBO，插件事件发生时仍是相机目标。
-- 做法：Runner 已处理（GL 上 post pass 用事件 1，帧数据前缀带输出贴图，后端自行绑定 FBO 和视口）。新增“插件画到指定 RT”的路径时同样要这么做，或像 `gfx.bake` 那样先 `ClearRenderTarget` 强制绑定。
-
-### cordis 内部错误没有日志
-- 原因：cordis 默认 logger 不输出。
-- 做法：Runner 已把 logger 接到 `logs`（已由框架保证）。
-
-## Unity 侧
+### Runner 相关与性能排查
 
 见 `unity-side.md`。
 
@@ -202,19 +190,19 @@
 
 ## 自建粒子：把实例数据塞进普通顶点属性
 
-粒子、广告牌这类每顶点要带很多数据的效果，用 `scene.mesh` 的 `attributes` 加 `gfx.shader` 的 `attributes` 声明自定义顶点属性（最多 7 个 vec4，Float32 原样传），不要再把数据塞进 normal/uv/color：color 的 rgb 会被逐分量 sRGB→线性，HDR 颜色要放进自定义属性。参考 `kits/realistic/fx.ts` 与 `kits/realistic/shaders/fx.vert`（aAxis、aCol、aMisc）。
+粒子、广告牌这类每顶点要带很多数据的效果，用 `scene.mesh` 的 `attributes` 加 `gfx.shader` 的 `attributes` 声明自定义顶点属性（最多 7 个 vec4，Float32 原样传），不要再把数据塞进 normal/uv/color：color 的 rgb 会被逐分量 sRGB→线性，HDR 颜色要放进自定义属性（如 `aAxis`、`aCol`、`aMisc`）。
 
 ## 射线打地面"未命中"
 
-地坪若用 `collider: false` 的大平面（如 saltline 的 apron），`scene.raycast` 打不到地面。给射线传 `planes`，例如 `scene.raycast(o, d, { planes: [{ y: 0, region: { maxX: 30 }, tag: 'ground' }, { y: -1.6, region: { minX: 30 }, tag: 'water' }] })`，与碰撞体命中一起取最近，平面命中带回 `tag`（见 saltline 的 `weapon.ts`）。
+地坪若用 `collider: false` 的大平面，`scene.raycast` 打不到地面。给射线传 `planes`，例如 `scene.raycast(o, d, { planes: [{ y: 0, region: { maxX: 30 }, tag: 'ground' }, { y: -1.6, region: { minX: 30 }, tag: 'water' }] })`，与碰撞体命中一起取最近，平面命中带回 `tag`。
 
 ## 积水算了涟漪法线，倒影却纹丝不动
 
-`pot_Lit` 只按法线把倒影采样点平移约 0.05·距离，细小涟漪几乎看不出。要让倒影晃动，给 `s.planarOffset` 赋屏幕 uv 偏移（原版 three 的 RR 做法：法线投到视线前方/侧方，乘 `(积水 + 0.03)/(1 + 距离·0.07)`，钳到 ±0.12）。参考 `kits/realistic/shaders/apron.frag`。
+`pot_Lit` 只按法线把倒影采样点平移约 0.05·距离，细小涟漪几乎看不出。要让倒影晃动，给 `s.planarOffset` 赋屏幕 uv 偏移（法线投到视线前方/侧方，乘 `(积水 + 0.03)/(1 + 距离·0.07)`，钳到 ±0.12）。
 
 ## 刚性多足角色传送后腿被拉直、身体悬空
 
-步态记录的是落脚点的世界坐标，实体被直接改位置（出生、复活、存档恢复、调试传送）后脚还停在旧处，IK 把腿拉到极限。每帧检查脚与机身标准落点的水平距离，超过一步长（saltline 猎犬取 1.2 m）就整体重置落脚点并清步态相位。参考 `kits/mech/hound.ts`。
+步态记录的是落脚点的世界坐标，实体被直接改位置（出生、复活、存档恢复、调试传送）后脚还停在旧处，IK 把腿拉到极限。每帧检查脚与机身标准落点的水平距离，超过一步长（如 1.2 m）就整体重置落脚点并清步态相位。
 
 ## 四足/车式移动横着走、倒着走
 
@@ -244,14 +232,14 @@
 
 ## 启动很慢、窗口像卡死
 
-启动时所有单元的 apply 在一次同步调用里跑完，期间窗口不刷新。做法：把重的单元写成 `async apply`，阶段之间 `await ctx.loading.step('阶段', 进度)`；大循环用 `for` 并在循环体里 step（不要用 `forEach`，回调里不能 await）。父单元按顺序 `await ctx.use('子单元')`。高层写法把耗时工作写进 `defineGame` 的 `load(ctx, step)`（见 `world.md`“加载进度”），场景实体的表现由框架在启动期间预热（按积木的 `view.cost` 加权推进进度条，日志“预热最慢：…”列出单个超过 100 毫秒的实体；一个积木建得太久就拆成几个实体，如 harbor 的 `harborStatics` 按 `chunk`、`of` 分份）。注意：
+启动时所有单元的 apply 在一次同步调用里跑完，期间窗口不刷新。做法：在高层写法里把耗时工作写进 `defineGame` 的 `load(ctx, step)`（见 `SKILL.md`“加载进度”），场景实体的表现由框架在启动期间预热（按积木的 `view.cost` 加权推进进度条，日志“预热最慢：…”列出单个超过 100 毫秒的实体；一个积木建得太久就拆成几个实体）。注意：
 - 在 await 之后注册的 `ctx.on('update')`、`ctx.effect` 照常生效，`update` 用到的变量在 await 前后都可访问。
 - 其他单元在启动期间读 `ctx.state` 时，被 await 中的单元可能还没 define 好，读时要判空。
-- 运行时着色器的编译结果缓存在 `persistentDataPath/cache/shaders`（按后端、编译器版本和源码哈希），第二次打开不再编译。怀疑缓存有问题时删掉这个目录即可；启动日志 `[pot] 游戏已启动（X 秒，着色器缓存命中 a/b）` 可以看命中情况。saltline 由此从 9.8 秒降到 3.8 秒。
+- 运行时着色器的编译结果缓存在 `persistentDataPath/cache/shaders`（按后端、编译器版本和源码哈希），第二次打开不再编译。怀疑缓存有问题时删掉这个目录即可；启动日志 `[pot] 游戏已启动（X 秒，着色器缓存命中 a/b）` 可以看命中情况。
 
-## Web 原生宿主（pot web）与 Unity 版的差异
+## Web 原生宿主（pot-dev web）与 Unity 版的差异
 
-目标是观感与玩法一致，做不到逐像素一致。来源：004 第 20.12 节。
+目标是观感与玩法一致，做不到逐像素一致。
 
 - `ctx.gfx.backend` 是 `'webgl2'`，不是 Unity WebGL 包的 `'gles3'`；按后端分支时两者都当 GLES 处理（`gl_FragCoord.y` 原点在左下）。
 - 着色器版本头由宿主换成 `#version 300 es`；采样器从纹理单元 8 起分配，单个着色器的采样器不要超过 16 个。
@@ -261,4 +249,4 @@
 - 雨丝、粒子迸发、内置后处理由运行时用 gfx 实现，与 Unity 版走同一份代码；文字、界面字形由浏览器栅格化，宽度可能略有出入，布局要靠 `uiMeasure` 而不是写死宽度。
 - 物理：convex 碰撞体按双面网格处理（不求凸包）。
 - 浏览器要求用户手势后才能出声、锁指针：第一次点击前没有声音，`cursor(true)` 会在下一次点击画布时生效。
-- 触屏与 Unity 一致：第一根手指当 `mouse0`（拖动计入 `look`），左侧按下的手指是 `move` 浮动摇杆；手机没有指针锁，触屏时 `cursor()` 返回游戏最近一次请求的状态，所以“`cursor() !== 想要的` 就再调一次”的写法不会每帧重复请求。开火、跳跃、暂停等屏幕按钮用 `controls.touch` 配（见 world.md），不要自己在界面里画；不用 World 的游戏调 `ctx.input.touchControls(配置)`，按钮只能用 `key`。按钮缺省只在锁定鼠标时显示（`show: 'lock'`），菜单里放开鼠标后按钮隐藏，手指照常点界面。只在特定时机出现的按钮（交互、拾取）写 `hidden: true`，在界面组件里每帧调 `ui.input.touchButton(名字, 条件)`；组件有提前 `return` 时，调用要放在 `return` 之前，否则按钮会停在上一帧的状态。
+- 触屏与 Unity 一致：第一根手指当 `mouse0`（拖动计入 `look`），左侧按下的手指是 `move` 浮动摇杆；手机没有指针锁，触屏时 `cursor()` 返回游戏最近一次请求的状态，所以“`cursor() !== 想要的` 就再调一次”的写法不会每帧重复请求。开火、跳跃、暂停等屏幕按钮用 `controls.touch` 配（见 `SKILL.md`“按键与触屏”），不要自己在界面里画。按钮缺省只在锁定鼠标时显示（`show: 'lock'`），菜单里放开鼠标后按钮隐藏，手指照常点界面。只在特定时机出现的按钮（交互、拾取）写 `hidden: true`，在界面组件里每帧调 `ui.input.touchButton(名字, 条件)`；组件有提前 `return` 时，调用要放在 `return` 之前，否则按钮会停在上一帧的状态。
