@@ -35,6 +35,7 @@ pot 的游戏包是一个独立的 TypeScript 目录：`manifest.json` + `tsconf
 
 ```bash
 npm install -g pot-dev
+pot-dev --version
 # 或不全局安装，直接用：npx pot-dev <命令>
 ```
 
@@ -50,11 +51,29 @@ npm install -g pot-dev
 - **Windows（x64）**：`PotRunner-<版本>-win64.zip` → `PotRunner.exe`
 - **macOS（Universal）**：`PotRunner-<版本>-macos.zip` → `PotRunner.app`（可执行文件为 `PotRunner.app/Contents/MacOS/PotRunner`；若首次运行被系统隔离拦截，先执行 `xattr -dr com.apple.quarantine PotRunner.app`）
 
-```bash
-# 有 gh CLI 时可直接下载（否则从 Releases 页面或 API 获取下载链接用 curl / Invoke-WebRequest 下载）
-gh release download --repo chexiongsheng/pot --pattern "PotRunner-*-win64.zip" -D .pot-runner
-gh release download --repo chexiongsheng/pot --pattern "PotRunner-*-macos.zip" -D .pot-runner
+注意：**不要匿名调用 `api.github.com`**（容易触发 403 速率限制）。推荐通过 `releases/latest` 的重定向解析最新版本号并直接下载：
+
+```powershell
+# Windows (PowerShell)：免 gh、免 API 限流
+$tag = (Invoke-WebRequest -UseBasicParsing 'https://github.com/chexiongsheng/pot/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location -replace '.*/tag/', ''
+if (-not $tag) { $tag = (Invoke-WebRequest -UseBasicParsing 'https://github.com/chexiongsheng/pot/releases/latest').BaseResponse.ResponseUri.AbsolutePath -replace '.*/tag/', '' }
+$ver = $tag -replace '^v', ''
+New-Item -ItemType Directory -Force -Path .pot-runner | Out-Null
+Invoke-WebRequest -UseBasicParsing "https://github.com/chexiongsheng/pot/releases/download/$tag/PotRunner-$ver-win64.zip" -OutFile .pot-runner/runner.zip
+Expand-Archive -Path .pot-runner/runner.zip -DestinationPath .pot-runner -Force
 ```
+
+```bash
+# macOS (bash/zsh)：免 gh、免 API 限流
+TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/chexiongsheng/pot/releases/latest | sed 's|.*/tag/||')
+VER=${TAG#v}
+mkdir -p .pot-runner
+curl -fL "https://github.com/chexiongsheng/pot/releases/download/${TAG}/PotRunner-${VER}-macos.zip" -o .pot-runner/runner.zip
+unzip -o .pot-runner/runner.zip -d .pot-runner
+xattr -dr com.apple.quarantine .pot-runner/PotRunner.app
+```
+
+若本机已安装并登录 `gh` CLI，也可直接：`gh release download --repo chexiongsheng/pot --pattern "PotRunner-*-win64.zip" -D .pot-runner`（macOS 将 `win64` 换为 `macos`）。
 
 ### 3. 检查与创建游戏目录（核心流程）
 
@@ -101,7 +120,7 @@ pot-dev open <游戏目录>
 - `pot-dev logs --since <sn> [--level error]`：增量读日志，报错行号即源码行号
 - `pot-dev input axis move 1 0 30` / `pot-dev input key jump tap` / `pot-dev input text "abc\n"` / `pot-dev input clear`
 - `pot-dev time step 10`（暂停并精确推进 10 个固定步，结果可复现）/ `pause` / `resume` / `scale`
-- `pot-dev query world` / `pot-dev query tree` / `pot-dev state get <key>` / `pot-dev eval "<js>"`
+- `pot-dev query world` / `pot-dev query tree` / `pot-dev state get <key>` / `pot-dev eval "<js>"`（远程触发界面或流程事件用 `pot-dev eval "ctx.world.emitUI('start')"`，会进入指令流并被 `pot-dev record` 录制；用 `ctx.world.emit` 不会进录像）
 - `pot-dev screenshot out.png [宽度]`
 - `pot-dev restart`（保留 state 冷重启）/ `pot-dev restart --reset`（清空存档新开一局）
 - `pot-dev record start --reset` → 试玩 → `pot-dev record stop tests/play.json`（录制回放脚本）

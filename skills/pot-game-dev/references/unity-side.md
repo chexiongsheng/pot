@@ -2,7 +2,7 @@
 
 ## 获取预编译 Runner
 
-无需 clone pot 仓库，直接从 `https://github.com/chexiongsheng/pot/releases` 下载当前平台的最新版本压缩包并解压（如放到 `./.pot-runner/` 或 `~/.pot/runner/`）：
+无需 clone pot 仓库，直接从 `https://github.com/chexiongsheng/pot/releases` 下载当前平台的最新版本压缩包并解压（如放到 `./.pot-runner/` 或 `~/.pot/runner/`）。获取最新版本号时，请通过 `https://github.com/chexiongsheng/pot/releases/latest` 的重定向解析 tag（不要匿名调用 `api.github.com`，容易遇到 403 速率限制），具体下载命令见 `SKILL.md` 第二节：
 
 - **Windows（x64）**：`PotRunner-<版本>-win64.zip` → 主程序 `PotRunner.exe`
 - **macOS（Universal）**：`PotRunner-<版本>-macos.zip` → `PotRunner.app`（可执行文件位于 `PotRunner.app/Contents/MacOS/PotRunner`；首次运行若被系统拦截，先执行 `xattr -dr com.apple.quarantine PotRunner.app`）
