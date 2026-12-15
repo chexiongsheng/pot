@@ -9,111 +9,22 @@ const os = require('os')
 const path = require('path')
 const { extractZip } = require('./zip')
 const { resolveFallbackKitsDir, hasAnyKit } = require('./paths')
+const {
+  DEFAULT_RELEASES_API,
+  RELEASES_PAGE,
+  copyDirSync,
+  resolveLatestAssetFromWeb,
+  resolveLatestAssetFromApi,
+  fetchLatestReleaseZip,
+} = require('./release-asset')
 
-const DEFAULT_RELEASES_API = 'https://api.github.com/repos/chexiongsheng/pot/releases/latest'
-const RELEASES_PAGE = 'https://github.com/chexiongsheng/pot/releases/latest'
 const KITS_ASSET_RE = /^pot-kits-.*\.zip$/i
 
-function copyDirSync(src, dst) {
-  let count = 0
-  fs.mkdirSync(dst, { recursive: true })
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue
-    const s = path.join(src, entry.name)
-    const d = path.join(dst, entry.name)
-    if (entry.isDirectory()) count += copyDirSync(s, d)
-    else if (entry.isFile()) {
-      fs.copyFileSync(s, d)
-      count++
-    }
-  }
-  return count
-}
+const resolveLatestTagFromWeb = (releasesPage = RELEASES_PAGE, timeoutMs = 20000) =>
+  resolveLatestAssetFromWeb((ver) => `pot-kits-${ver}.zip`, releasesPage, timeoutMs)
 
-async function fetchWithTimeout(url, headers = {}, timeoutMs = 20000) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'User-Agent': 'pot-dev', ...headers },
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} (${url})`)
-    return res
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-/** 通过 github.com/.../releases/latest 重定向获取最新 tag，无 API 限流 */
-async function resolveLatestTagFromWeb(releasesPage = RELEASES_PAGE, timeoutMs = 20000) {
-  const res = await fetchWithTimeout(releasesPage, {}, timeoutMs)
-  const finalUrl = res.url || ''
-  const m = /\/releases\/tag\/([^/?#]+)$/.exec(finalUrl)
-  if (!m) throw new Error(`无法从 ${finalUrl || releasesPage} 解析最新 Release 标签`)
-  const tag = decodeURIComponent(m[1])
-  const ver = tag.replace(/^v/i, '')
-  const base = finalUrl.replace(/\/releases\/tag\/[^/?#]+$/, '')
-  return {
-    version: tag,
-    name: `pot-kits-${ver}.zip`,
-    url: `${base}/releases/download/${encodeURIComponent(tag)}/pot-kits-${ver}.zip`,
-  }
-}
-
-/** 通过 GitHub Releases API 查找最新 Release 中的 pot-kits-*.zip 资产 */
-async function resolveLatestKitsAssetFromApi(apiUrl = process.env.POT_RELEASES_API || DEFAULT_RELEASES_API, timeoutMs = 20000) {
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN
-  const headers = { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }
-  const res = await fetchWithTimeout(apiUrl, headers, timeoutMs)
-  const data = await res.json()
-  const assets = Array.isArray(data?.assets) ? data.assets : []
-  const asset = assets.find((a) => KITS_ASSET_RE.test(String(a?.name ?? '')))
-  if (!asset || !asset.browser_download_url) {
-    throw new Error(`最新 Release（${data?.tag_name ?? 'unknown'}）中未找到 pot-kits-*.zip 产物`)
-  }
-  return {
-    version: String(data.tag_name ?? 'latest'),
-    name: String(asset.name),
-    url: String(asset.browser_download_url),
-  }
-}
-
-async function readZipSource(urlOrFile, timeoutMs = 30000) {
-  if (/^https?:\/\//i.test(urlOrFile)) {
-    const res = await fetchWithTimeout(urlOrFile, {}, timeoutMs)
-    return Buffer.from(await res.arrayBuffer())
-  }
-  const filePath = urlOrFile.startsWith('file://') ? new URL(urlOrFile) : path.resolve(urlOrFile)
-  return fs.readFileSync(filePath)
-}
-
-/** 解析并下载最新 kits zip Buffer */
-async function fetchLatestKitsZip(options = {}) {
-  const timeoutMs = options.timeoutMs ?? 20000
-  if (options.kitsUrl) {
-    return { version: 'custom', url: options.kitsUrl, zipBuf: await readZipSource(options.kitsUrl, Math.max(timeoutMs, 30000)) }
-  }
-  const errors = []
-  if (!options.apiUrl && !process.env.POT_RELEASES_API) {
-    try {
-      const web = await resolveLatestTagFromWeb(RELEASES_PAGE, timeoutMs)
-      const zipBuf = await readZipSource(web.url, Math.max(timeoutMs, 30000))
-      return { version: web.version, url: web.url, zipBuf }
-    } catch (err) {
-      errors.push(err?.message ?? String(err))
-    }
-  }
-  try {
-    const api = await resolveLatestKitsAssetFromApi(options.apiUrl, timeoutMs)
-    const zipBuf = await readZipSource(api.url, Math.max(timeoutMs, 30000))
-    return { version: api.version, url: api.url, zipBuf }
-  } catch (err) {
-    errors.push(err?.message ?? String(err))
-  }
-  throw new Error(errors.join('；'))
-}
+const resolveLatestKitsAssetFromApi = (apiUrl, timeoutMs = 20000) =>
+  resolveLatestAssetFromApi(KITS_ASSET_RE, 'pot-kits-*.zip', apiUrl, timeoutMs)
 
 /**
  * 下载并解压官方 kits 到 destDir。
@@ -129,7 +40,14 @@ async function downloadKits(destDir, options = {}) {
   let downloadError = null
 
   try {
-    const { version, url, zipBuf } = await fetchLatestKitsZip(options)
+    const { version, url, zipBuf } = await fetchLatestReleaseZip({
+      customUrl: options.kitsUrl,
+      apiUrl: options.apiUrl,
+      assetNameForVer: (ver) => `pot-kits-${ver}.zip`,
+      assetRe: KITS_ASSET_RE,
+      label: 'pot-kits-*.zip',
+      timeoutMs: options.timeoutMs ?? 20000,
+    })
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-kits-'))
     try {
       const files = extractZip(zipBuf, tmp, { stripPrefix: 'kits' })

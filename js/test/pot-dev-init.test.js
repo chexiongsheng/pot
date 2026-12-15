@@ -10,6 +10,7 @@ const { initGame } = require('../pot-dev/src/init')
 const { checkGame } = require('../pot-dev/src/builder')
 const { testGame } = require('../pot-dev/src/gametest')
 const { KITS_DIR } = require('../pot-dev/src/paths')
+const { buildCoreTypes } = require('../scripts/build-types')
 
 function withTemp(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-init-test-'))
@@ -24,6 +25,24 @@ function packLocalKitsZip(outFile) {
       const rel = sub ? `${sub}/${e.name}` : e.name
       if (e.isDirectory()) walk(rel)
       else if (e.isFile()) entries.push({ name: `kits/${rel}`, data: fs.readFileSync(path.join(KITS_DIR, rel)) })
+    }
+  }
+  walk('')
+  fs.writeFileSync(outFile, createZip(entries))
+  return outFile
+}
+
+function packLocalTypesZip(tmpDir, outFile) {
+  const typesDir = path.join(tmpDir, 'built-types')
+  const count = buildCoreTypes(typesDir)
+  assert.ok(count > 10, `生成的 .d.ts 数量过少：${count}`)
+  const entries = []
+  const walk = (sub) => {
+    const dir = sub ? path.join(typesDir, sub) : typesDir
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = sub ? `${sub}/${e.name}` : e.name
+      if (e.isDirectory()) walk(rel)
+      else if (e.isFile()) entries.push({ name: `types/${rel}`, data: fs.readFileSync(path.join(typesDir, rel)) })
     }
   }
   walk('')
@@ -50,7 +69,7 @@ test('zip createZip / extractZip 支持 stripPrefix 并阻止路径穿越', asyn
 test('pot-dev init 非交互模式缺必填参数会报错，交互模式通过 prompt 收集必填字段', async () => {
   await withTemp(async (tmp) => {
     const noTtyDir = path.join(tmp, 'no-tty')
-    const missing = await initGame({ dir: noTtyDir, skipKits: true })
+    const missing = await initGame({ dir: noTtyDir, skipKits: true, skipTypes: true })
     assert.equal(missing.ok, false)
     assert.match(missing.error, /--id/)
     assert.match(missing.error, /--name/)
@@ -61,6 +80,7 @@ test('pot-dev init 非交互模式缺必填参数会报错，交互模式通过 
     const res = await initGame({
       dir,
       skipKits: true,
+      skipTypes: true,
       prompt: async (q) => {
         asked.push(q)
         return answers.shift() ?? ''
@@ -75,41 +95,50 @@ test('pot-dev init 非交互模式缺必填参数会报错，交互模式通过 
     assert.ok(asked.length >= 4)
 
     // 再次初始化不带 force 应拒绝覆盖
-    const again = await initGame({ dir, id: 'pot.other', name: 'Other', skipKits: true })
+    const again = await initGame({ dir, id: 'pot.other', name: 'Other', skipKits: true, skipTypes: true })
     assert.equal(again.ok, false)
     assert.match(again.error, /已存在/)
   })
 })
 
-test('pot-dev init 生成完整合法 TS 项目：下载 kits、tsc 零错、IDE 类型可跳转、check 与 test 均通过', async () => {
+test('pot-dev init 生成完整合法 TS 项目：下载 kits 与 Runner API .d.ts、tsc 零错、IDE 类型可跳转、check 与 test 均通过', async () => {
   await withTemp(async (tmp) => {
-    const zipFile = packLocalKitsZip(path.join(tmp, 'pot-kits-test.zip'))
+    const kitsZip = packLocalKitsZip(path.join(tmp, 'pot-kits-test.zip'))
+    const typesZip = packLocalTypesZip(tmp, path.join(tmp, 'pot-types-test.zip'))
     const gameDir = path.join(tmp, 'my-coin-game')
     const res = await initGame({
       dir: gameDir,
       id: 'pot.coin-demo',
       name: 'Coin Demo',
-      kitsUrl: zipFile,
+      kitsUrl: kitsZip,
+      typesUrl: typesZip,
     })
     assert.equal(res.ok, true, JSON.stringify(res))
     assert.equal(res.kits.source, 'release')
+    assert.equal(res.coreTypes.source, 'release')
     assert.ok(fs.existsSync(path.join(gameDir, 'manifest.json')))
     assert.ok(fs.existsSync(path.join(gameDir, 'tsconfig.json')))
     assert.ok(fs.existsSync(path.join(gameDir, 'src/plugins/game.tsx')))
     assert.ok(fs.existsSync(path.join(gameDir, 'data/coins.json')))
     assert.ok(fs.existsSync(path.join(gameDir, '.pot/kits/topdown/index.ts')))
+    assert.ok(fs.existsSync(path.join(gameDir, '.pot/types/index.d.ts')))
+    assert.ok(fs.existsSync(path.join(gameDir, '.pot/types/.pot-types-meta.json')))
     assert.ok(fs.existsSync(path.join(gameDir, '.pot/tsconfig.base.json')))
     assert.ok(fs.existsSync(path.join(gameDir, '.pot/types.d.ts')))
 
     const baseCfg = JSON.parse(fs.readFileSync(path.join(gameDir, '.pot/tsconfig.base.json'), 'utf8'))
+    assert.deepEqual(baseCfg.compilerOptions.paths['@pot/core'], ['./types/index.d.ts'])
+    assert.deepEqual(baseCfg.compilerOptions.paths['@pot/core/jsx-runtime'], ['./types/jsx-runtime.d.ts'])
+    assert.deepEqual(baseCfg.compilerOptions.paths['@pot/core/jsx-dev-runtime'], ['./types/jsx-dev-runtime.d.ts'])
     assert.deepEqual(baseCfg.compilerOptions.paths['@pot/kit/*'], ['./kits/*'])
+    assert.ok(Array.isArray(baseCfg.compilerOptions.paths.cordis) && baseCfg.compilerOptions.paths.cordis.length === 1)
 
     // 直接运行 tsc --noEmit 验证独立 TS 项目可编译
     const tsc = require.resolve('typescript/bin/tsc')
     const tscRun = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', gameDir], { encoding: 'utf8' })
     assert.equal(tscRun.status, 0, `${tscRun.stdout}\n${tscRun.stderr}`)
 
-    // 使用 TypeScript Language Service 验证 IDE 类型跳转（defineGame → @pot/core 声明，topdown → .pot/kits/topdown/index.ts）
+    // 使用 TypeScript Language Service 验证 IDE 类型跳转（defineGame → .pot/types/world/game.d.ts，topdown → .pot/kits/topdown/index.ts）
     const ts = require('typescript')
     const configPath = path.join(gameDir, 'tsconfig.json')
     const read = ts.readConfigFile(configPath, ts.sys.readFile)
@@ -133,7 +162,7 @@ test('pot-dev init 生成完整合法 TS 项目：下载 kits、tsc 零错、IDE
     const posDefineGame = srcText.indexOf('defineGame(')
     const defsCore = ls.getDefinitionAtPosition(gameFile, posDefineGame)
     assert.ok(defsCore && defsCore.length > 0, 'IDE 无法跳转到 defineGame 定义')
-    assert.match(defsCore[0].fileName.replace(/\\/g, '/'), /world\/game\.(d\.)?ts$/)
+    assert.match(defsCore[0].fileName.replace(/\\/g, '/'), /\.pot\/types\/world\/game\.d\.ts$/)
 
     const posTopdown = srcText.indexOf('topdown', srcText.indexOf('kits:'))
     const defsKit = ls.getDefinitionAtPosition(gameFile, posTopdown)
@@ -150,9 +179,10 @@ test('pot-dev init 生成完整合法 TS 项目：下载 kits、tsc 零错、IDE
 test('pot-dev CLI 支持 --version 且 parseArgs 不吞布尔开关后的位置参数', () => {
   const { parseArgs } = require('../pot-dev/cli')
   const pkg = require('../pot-dev/package.json')
-  const r1 = parseArgs(['--force', 'my-game', '--id', 'pot.a', '--kits-url=https://example.com/a.zip?sig=x=1'])
+  const r1 = parseArgs(['--force', 'my-game', '--id', 'pot.a', '--kits-url=https://example.com/a.zip?sig=x=1', '--skip-types'])
   assert.deepEqual(r1.args, ['my-game'])
   assert.equal(r1.flags.force, true)
+  assert.equal(r1.flags['skip-types'], true)
   assert.equal(r1.flags.id, 'pot.a')
   assert.equal(r1.flags['kits-url'], 'https://example.com/a.zip?sig=x=1')
 
@@ -167,4 +197,3 @@ test('pot-dev CLI 支持 --version 且 parseArgs 不吞布尔开关后的位置�
     assert.equal(out.stdout.trim(), pkg.version)
   }
 })
-

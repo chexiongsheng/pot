@@ -1,8 +1,8 @@
 /**
  * pot-dev init：创建独立 pot 游戏项目（合法的 TypeScript 项目，开箱可编译、IDE 类型可跳转）：
  * - 生成 manifest.json、tsconfig.json、src/plugins/<plugin>.tsx（基于 hello-tsx）、data/coins.json、.gitignore
- * - 从 https://github.com/chexiongsheng/pot/releases/latest 下载 kits 到 .pot/kits/（失败时回退内置副本）
- * - 自动生成 .pot/tsconfig.base.json（指向 pot-dev 内置的 .d.ts 声明文件与 .pot/kits/*）和 .pot/types.d.ts
+ * - 从 https://github.com/chexiongsheng/pot/releases/latest 下载最新 kits 到 .pot/kits/ 与 Runner API .d.ts 到 .pot/types/
+ * - 自动生成 .pot/tsconfig.base.json（指向 .pot/types/*.d.ts 与 .pot/kits/*）和 .pot/types.d.ts
  *
  * 必填字段（id、name）支持通过参数传入；未传入时自动进入交互模式提示用户输入。
  * 可选字段带默认值：version="0.1.0"、apiVersion="0.1"、plugin="game"。
@@ -12,6 +12,7 @@ const path = require('path')
 const readline = require('readline/promises')
 const { ensureTsconfigBase, generateGameTypes } = require('./builder')
 const { downloadKits } = require('./kits')
+const { downloadTypes } = require('./types')
 
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 const PLUGIN_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/
@@ -138,8 +139,11 @@ function validateName(v) {
  *   force?: boolean        目标已有 manifest.json 时是否覆盖
  *   skipKits?: boolean     跳过从 Releases 下载 kits
  *   kitsUrl?: string       自定义 kits zip 下载地址或本地路径
+ *   skipTypes?: boolean    跳过从 Releases 下载 Runner API .d.ts
+ *   typesUrl?: string      自定义 types zip 下载地址或本地路径
  *   apiUrl?: string        自定义 GitHub releases/latest API 地址
  *   fallbackKits?: boolean 下载失败时是否回退本地内置 kits（默认 true）
+ *   fallbackTypes?: boolean 下载失败时在仓库内是否回退本地源码类型（默认 true）
  *   prompt?: (q: string) => Promise<string>  自定义交互输入（测试用）
  */
 async function initGame(options = {}) {
@@ -224,15 +228,24 @@ async function initGame(options = {}) {
     write('.gitignore', '.pot/\n')
   }
 
-  let kits = { skipped: true }
-  if (!options.skipKits) {
-    kits = await downloadKits(path.join(dir, '.pot/kits'), {
-      kitsUrl: options.kitsUrl,
-      apiUrl: options.apiUrl,
-      fallback: options.fallbackKits !== false,
-    })
-    if (!kits.ok) return { ok: false, dir, files: written, error: kits.error }
-  }
+  const [kits, coreTypes] = await Promise.all([
+    options.skipKits
+      ? Promise.resolve({ skipped: true })
+      : downloadKits(path.join(dir, '.pot/kits'), {
+          kitsUrl: options.kitsUrl,
+          apiUrl: options.apiUrl,
+          fallback: options.fallbackKits !== false,
+        }),
+    options.skipTypes
+      ? Promise.resolve({ skipped: true })
+      : downloadTypes(path.join(dir, '.pot/types'), {
+          typesUrl: options.typesUrl,
+          apiUrl: options.apiUrl,
+          fallback: options.fallbackTypes !== false,
+        }),
+  ])
+  if (!options.skipKits && !kits.ok) return { ok: false, dir, files: written, error: kits.error }
+  if (!options.skipTypes && !coreTypes.ok) return { ok: false, dir, files: written, kits, error: coreTypes.error }
 
   const tsconfigBase = ensureTsconfigBase(dir)
   let types = null
@@ -247,6 +260,7 @@ async function initGame(options = {}) {
 
   const warnings = []
   if (kits.warning) warnings.push(kits.warning)
+  if (coreTypes.warning) warnings.push(coreTypes.warning)
   if (typesWarning) warnings.push(`生成 .pot/types.d.ts 失败：${typesWarning}`)
 
   return {
@@ -255,6 +269,7 @@ async function initGame(options = {}) {
     manifest,
     files: written,
     kits,
+    coreTypes,
     tsconfigBase,
     ...(types ? { types } : {}),
     ...(warnings.length ? { warnings } : {}),

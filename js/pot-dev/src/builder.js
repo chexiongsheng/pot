@@ -11,7 +11,7 @@ const esbuild = require('esbuild')
 const fs = require('fs')
 const path = require('path')
 const { spawnSync } = require('child_process')
-const { KITS_DIR, resolveKitsDir, resolveCoreTypes } = require('./paths')
+const { KITS_DIR, resolveKitsDir, resolveCoreTypes, resolveCordisTypes } = require('./paths')
 
 const externalPot = {
   name: 'pot-external',
@@ -230,7 +230,9 @@ function findBlockedGlobals(gameDir, blocked) {
 
 /**
  * 为独立游戏（未 clone pot 仓库）写入 .pot/tsconfig.base.json：
- * - @pot/core、jsx-runtime、jsx-dev-runtime 指向 pot-dev 打包的 .d.ts 声明文件（IDE 可直接跳转）；
+ * - @pot/core、jsx-runtime、jsx-dev-runtime 优先指向项目本地 .pot/types/*.d.ts（从 GitHub Releases 下载，相对路径），
+ *   仓库内开发时回退到 js/runtime/src/*.ts；
+ * - cordis 指向 pot-dev 依赖中的 cordis .d.ts，保证独立项目目录（无 node_modules）下 .pot/types/*.d.ts 可解析 'cordis'；
  * - @pot/kit/* 优先指向项目本地 .pot/kits/*（相对路径），否则指向解析到的套件目录。
  */
 function ensureTsconfigBase(gameDir) {
@@ -238,13 +240,27 @@ function ensureTsconfigBase(gameDir) {
   const tsconfigPath = path.join(gameDir, 'tsconfig.json')
   if (!fs.existsSync(tsconfigPath)) return null
   if (!fs.readFileSync(tsconfigPath, 'utf8').includes('tsconfig.base.json')) return null
-  const core = resolveCoreTypes()
+  const core = resolveCoreTypes(gameDir)
+  const cordisDts = resolveCordisTypes()
   const kitsDir = resolveKitsDir(gameDir)
   const potDir = path.join(gameDir, '.pot')
+  const toPotRef = (target) => {
+    const rel = path.relative(potDir, target).replace(/\\/g, '/')
+    return !rel.startsWith('..') && !path.isAbsolute(rel) ? `./${rel}` : target.replace(/\\/g, '/')
+  }
   const relKit = path.relative(potDir, kitsDir).replace(/\\/g, '/')
   const kitPattern = !relKit.startsWith('..') && !path.isAbsolute(relKit)
     ? `./${relKit ? `${relKit}/` : ''}*`
     : `${kitsDir.replace(/\\/g, '/')}/*`
+  const paths = {
+    ...(core ? {
+      '@pot/core': [toPotRef(core.index)],
+      '@pot/core/jsx-runtime': [toPotRef(core.jsxRuntime)],
+      '@pot/core/jsx-dev-runtime': [toPotRef(core.jsxDevRuntime)],
+    } : {}),
+    ...(cordisDts ? { cordis: [cordisDts.replace(/\\/g, '/')] } : {}),
+    '@pot/kit/*': [kitPattern],
+  }
   const base = {
     compilerOptions: {
       target: 'ES2022',
@@ -259,12 +275,7 @@ function ensureTsconfigBase(gameDir) {
       types: [],
       jsx: 'react-jsx',
       jsxImportSource: '@pot/core',
-      paths: {
-        '@pot/core': [core.index.replace(/\\/g, '/')],
-        '@pot/core/jsx-runtime': [core.jsxRuntime.replace(/\\/g, '/')],
-        '@pot/core/jsx-dev-runtime': [core.jsxDevRuntime.replace(/\\/g, '/')],
-        '@pot/kit/*': [kitPattern],
-      },
+      paths,
     },
   }
   const file = path.join(potDir, 'tsconfig.base.json')
@@ -321,11 +332,16 @@ async function checkGame(gameDir) {
     }
   }
   if (fs.existsSync(path.join(gameDir, 'tsconfig.json'))) {
+    const tsconfigText = fs.readFileSync(path.join(gameDir, 'tsconfig.json'), 'utf8')
     ensureTsconfigBase(gameDir)
-    const tsc = require.resolve('typescript/bin/tsc')
-    const result = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', gameDir], { encoding: 'utf8' })
-    const out = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
-    if (result.status !== 0) errors.push(...out.split(/\r?\n/).filter(Boolean))
+    if (tsconfigText.includes('tsconfig.base.json') && !resolveCoreTypes(gameDir)) {
+      errors.push(`缺少 @pot/core 类型声明（.pot/types/index.d.ts）；请运行 pot-dev types update "${gameDir}" 从 GitHub Releases 下载`)
+    } else {
+      const tsc = require.resolve('typescript/bin/tsc')
+      const result = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', gameDir], { encoding: 'utf8' })
+      const out = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
+      if (result.status !== 0) errors.push(...out.split(/\r?\n/).filter(Boolean))
+    }
   }
   return { ok: errors.length === 0, errors, ...(warnings.length ? { warnings } : {}), ...(types ? { types } : {}) }
 }

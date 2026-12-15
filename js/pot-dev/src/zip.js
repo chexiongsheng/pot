@@ -1,7 +1,7 @@
 /**
  * 最小 zip 读写器（无第三方依赖）：deflate 压缩/解压，UTF-8 文件名。
  * - createZip：用于 pot-dev pack 生成 .potg 游戏包；Runner 端用 System.IO.Compression.ZipArchive 读取。
- * - extractZip：用于解压从 GitHub Releases 下载的 pot-kits-*.zip。
+ * - extractZip：用于解压从 GitHub Releases 下载的 pot-kits-*.zip 与 pot-types-*.zip。
  */
 const fs = require('fs')
 const path = require('path')
