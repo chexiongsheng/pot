@@ -63,6 +63,6 @@ jobs:
           npm run build
 
       - name: Publish to NPM
-        if: steps.check.outputs.changed == 'true' || steps.registry.outputs.should_publish == 'true'
+        if: github.event_name == 'workflow_dispatch' || steps.check.outputs.changed == 'true' || steps.registry.outputs.should_publish == 'true'
         working-directory: js/pot-dev
         run: npm publish
