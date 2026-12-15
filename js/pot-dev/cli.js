@@ -41,16 +41,25 @@ const fs = require('fs')
 const path = require('path')
 const { client } = require('./src/client')
 
+const BOOLEAN_FLAGS = new Set(['force', 'skip-kits', 'reset', 'update', 'follow', 'json', 'save'])
+
 function parseArgs(argv) {
   const args = []
   const flags = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a.startsWith('--')) {
-      const [k, v] = a.slice(2).split('=')
-      if (v !== undefined) flags[k] = v
-      else if (argv[i + 1] && !argv[i + 1].startsWith('--')) flags[k] = argv[++i]
-      else flags[k] = true
+      const body = a.slice(2)
+      const eq = body.indexOf('=')
+      if (eq >= 0) {
+        flags[body.slice(0, eq)] = body.slice(eq + 1)
+      } else if (BOOLEAN_FLAGS.has(body)) {
+        flags[body] = true
+      } else if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
+        flags[body] = argv[++i]
+      } else {
+        flags[body] = true
+      }
     } else {
       args.push(a)
     }
@@ -92,6 +101,12 @@ async function main() {
   const api = client(port)
 
   switch (command) {
+    case 'version':
+    case '--version':
+    case '-v': {
+      console.log(require('./package.json').version)
+      return
+    }
     case 'init':
     case 'new':
     case 'create': {
@@ -311,7 +326,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error?.message ?? error)
-  process.exit(1)
-})
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error?.message ?? String(error))
+    process.exit(1)
+  })
+}
+
+module.exports = { parseArgs }

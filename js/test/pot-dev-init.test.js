@@ -146,3 +146,25 @@ test('pot-dev init 生成完整合法 TS 项目：下载 kits、tsc 零错、IDE
     assert.equal(testRes.ok, true, JSON.stringify(testRes))
   })
 })
+
+test('pot-dev CLI 支持 --version 且 parseArgs 不吞布尔开关后的位置参数', () => {
+  const { parseArgs } = require('../pot-dev/cli')
+  const pkg = require('../pot-dev/package.json')
+  const r1 = parseArgs(['--force', 'my-game', '--id', 'pot.a', '--kits-url=https://example.com/a.zip?sig=x=1'])
+  assert.deepEqual(r1.args, ['my-game'])
+  assert.equal(r1.flags.force, true)
+  assert.equal(r1.flags.id, 'pot.a')
+  assert.equal(r1.flags['kits-url'], 'https://example.com/a.zip?sig=x=1')
+
+  const r2 = parseArgs(['--reset', 'games/demo'])
+  assert.deepEqual(r2.args, ['games/demo'])
+  assert.equal(r2.flags.reset, true)
+
+  const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+  for (const arg of ['--version', '-v', 'version']) {
+    const out = spawnSync(process.execPath, [cliPath, arg], { encoding: 'utf8' })
+    assert.equal(out.status, 0, `${arg}: ${out.stderr}`)
+    assert.equal(out.stdout.trim(), pkg.version)
+  }
+})
+

@@ -24,14 +24,14 @@ const tools = [
   { name: 'pot_record', description: '在 Runner 里录制指令。action: start | stop | status；stop 返回 { steps, input, expect }，可直接存成 tests/*.json', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'stop', 'status'] } }, required: ['action'] } },
   { name: 'pot_query', description: '查询运行时。what: info（总体）| objects（场景对象，可按 unit 过滤）| data（数据文件依赖）| cache | modules（源码模块依赖图）| world（tick、流程、vars、实体；unit 作为标签或预制件筛选）| tree（场景树视图：key 路径、属性、源位置；unit 作为挂载 id）', inputSchema: { type: 'object', properties: { what: { type: 'string', enum: ['info', 'objects', 'data', 'cache', 'modules', 'world', 'tree'] }, unit: { type: 'string' } } } },
   { name: 'pot_world', description: '运行期按 key 路径改场景属性（写法同标签属性）。action: set（path、patch）| clear | list；mount 缺省 game；save 为真时写进游戏的 data/overrides.json（覆盖层）', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['set', 'clear', 'list'] }, path: { type: 'string' }, patch: { type: 'object' }, mount: { type: 'string' }, save: { type: 'boolean' } }, required: ['action'] } },
-  { name: 'pot_block_verify', description: '在 Runner 里用同一段输入分别跑积木的 TS 与原生（C#）实现，逐步比较 World 哈希与积木字段，并给出两种实现的耗时。test 为 pot test 脚本路径（绝对路径或相对游戏目录），没有时零输入；steps 缺省取脚本的 steps 或 600', inputSchema: { type: 'object', properties: { block: { type: 'string' }, test: { type: 'string' }, steps: { type: 'number' }, tolerance: { type: 'number' } }, required: ['block'] } },
+  { name: 'pot_block_verify', description: '在 Runner 里用同一段输入分别跑积木的 TS 与原生（C#）实现，逐步比较 World 哈希与积木字段，并给出两种实现的耗时。test 为 pot-dev test 脚本路径（绝对路径或相对游戏目录），没有时零输入；steps 缺省取脚本的 steps 或 600', inputSchema: { type: 'object', properties: { block: { type: 'string' }, test: { type: 'string' }, steps: { type: 'number' }, tolerance: { type: 'number' } }, required: ['block'] } },
   { name: 'pot_plugins', description: '已加载单元及其挂载点', inputSchema: { type: 'object', properties: {} } },
   { name: 'pot_leaks', description: '泄漏检查：最近一次热重载未回收的旧版本、对象数、定时器数', inputSchema: { type: 'object', properties: {} } },
   { name: 'pot_time', description: '控制游戏时间。action: get | pause | resume | step（frames）| scale（value）', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['get', 'pause', 'resume', 'step', 'scale'] }, frames: { type: 'number' }, value: { type: 'number' } } } },
   { name: 'pot_input', description: '注入虚拟输入。action: axis（name,x,y,frames 可选）| key（name, mode: down/up/tap）| text（text：键入的文字，\\b 退格、\\n 回车）| clear', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['axis', 'key', 'text', 'clear'] }, name: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, frames: { type: 'number' }, mode: { type: 'string', enum: ['down', 'up', 'tap'] }, text: { type: 'string' } }, required: ['action'] } },
   { name: 'pot_screenshot', description: '截取 Runner 当前画面（PNG）', inputSchema: { type: 'object', properties: { width: { type: 'number', description: '缩放到的宽度，默认 640' } } } },
   { name: 'pot_perf', description: '性能概况：采样 seconds 秒（默认 3）的帧率、帧间隔、JS tick 与其中 UI 提交耗时、tick 之外的时间，附宿主快照（窗口是否激活、帧率上限、vSync、分辨率、画质、gfx 统计、V8 inspector 端口）和判读提示。先用它分清是 JS 还是渲染的问题；窗口未激活时 Runner 会被限速，数据不可比', inputSchema: { type: 'object', properties: { seconds: { type: 'number' } } } },
-  { name: 'pot_profile', description: 'JS CPU profile：连 Runner 的 V8 inspector（Runner 需以 -potJsDebug=9229 启动）采样 seconds 秒（默认 3），存 .cpuprofile，返回自身耗时、包含耗时、库内耗时（cordis 代理、vendor、Puerts 胶水）按最近的项目调用方归并，以及同期 pot perf 的每帧毫秒。focus 为函数名或“文件:行”片段时再给出它的调用方与三层调用链', inputSchema: { type: 'object', properties: { seconds: { type: 'number' }, focus: { type: 'string' }, top: { type: 'number' }, out: { type: 'string', description: '.cpuprofile 输出路径，默认当前目录 profile.cpuprofile' }, inspect: { type: 'number', description: 'inspector 端口，默认取 Runner 上报的' }, host: { type: 'string' } } } },
+  { name: 'pot_profile', description: 'JS CPU profile：连 Runner 的 V8 inspector（Runner 需以 -potJsDebug=9229 启动）采样 seconds 秒（默认 3），存 .cpuprofile，返回自身耗时、包含耗时、库内耗时（cordis 代理、vendor、Puerts 胶水）按最近的项目调用方归并，以及同期 pot-dev perf 的每帧毫秒。focus 为函数名或“文件:行”片段时再给出它的调用方与三层调用链', inputSchema: { type: 'object', properties: { seconds: { type: 'number' }, focus: { type: 'string' }, top: { type: 'number' }, out: { type: 'string', description: '.cpuprofile 输出路径，默认当前目录 profile.cpuprofile' }, inspect: { type: 'number', description: 'inspector 端口，默认取 Runner 上报的' }, host: { type: 'string' } } } },
 ]
 
 async function callTool(api, name, args = {}) {
@@ -114,7 +114,7 @@ function runMcp(port = 7788) {
       let result
       switch (method) {
         case 'initialize':
-          result = { protocolVersion: params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'pot', version: '0.1.0' } }
+          result = { protocolVersion: params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'pot', version: require('../package.json').version } }
           break
         case 'ping':
           result = {}

@@ -175,9 +175,9 @@ function format(result) {
   lines.push(`采样 ${a.totalMs}ms（${a.samples} 个样本${per}），JS 执行 ${a.jsMs}ms，JS 外（C# 与等待）${a.idleMs}ms，GC ${a.gcMs}ms`)
   if (result.perf?.ok) {
     const p = result.perf.data
-    lines.push(`同期 pot perf：${p.fps} 帧/秒，帧 ${p.frameMs.avg}ms，JS tick ${p.tickMs.avg}ms（UI 提交 ${p.uiMs.avg}ms），tick 之外 ${p.otherMs}ms`)
+    lines.push(`同期 pot-dev perf：${p.fps} 帧/秒，帧 ${p.frameMs.avg}ms，JS tick ${p.tickMs.avg}ms（UI 提交 ${p.uiMs.avg}ms），tick 之外 ${p.otherMs}ms`)
     for (const h of p.hints ?? []) lines.push(`  提示：${h}`)
-  } else if (result.perf) lines.push(`（同期 pot perf 失败：${result.perf.error}）`)
+  } else if (result.perf) lines.push(`（同期 pot-dev perf 失败：${result.perf.error}）`)
   lines.push(`profile 已存：${result.file}（可拖进 Chrome DevTools 的 Performance 面板）`)
   const table = (title, rows) => {
     if (!rows?.length) return
@@ -246,7 +246,7 @@ function formatPerf(p) {
       const [draws, fetches, hits] = String(h.gfx).split(',')
       lines.push(`gfx（上一次渲染）：${draws} 个 draw，取原生指针 ${fetches} 次，缓存命中 ${hits} 次`)
     }
-    lines.push(h.jsDebugPort > 0 ? `V8 inspector：端口 ${h.jsDebugPort}（可用 pot profile）` : 'V8 inspector 未开（pot profile 需要 Runner 以 -potJsDebug=9229 启动）')
+    lines.push(h.jsDebugPort > 0 ? `V8 inspector：端口 ${h.jsDebugPort}（可用 pot-dev profile）` : 'V8 inspector 未开（pot-dev profile 需要 Runner 以 -potJsDebug=9229 启动）')
   } else if (h?.error) lines.push(`宿主快照失败：${h.error}`)
   for (const x of p.hints ?? []) lines.push(`提示：${x}`)
   return lines.join('\n')

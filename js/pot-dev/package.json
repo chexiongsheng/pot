@@ -1,6 +1,6 @@
 {
   "name": "pot-dev",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Game development CLI and MCP toolkit for pot (Dev Server, Runner control, type check, headless test, blocks, web build)",
   "license": "MIT",
   "author": "chexiongsheng <chexiongsheng@gmail.com>",

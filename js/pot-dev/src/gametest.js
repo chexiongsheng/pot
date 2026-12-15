@@ -72,7 +72,7 @@ async function runScript(dir, script, load = loadGame) {
 async function testGame(dir, options = {}) {
   dir = path.resolve(dir)
   if (!fs.existsSync(path.join(dir, 'manifest.json'))) return { ok: false, results: [], error: `${dir} 不是游戏目录` }
-  if (!usesWorld(dir)) return { ok: false, results: [], error: 'pot test 只支持用 defineGame 的游戏' }
+  if (!usesWorld(dir)) return { ok: false, results: [], error: 'pot-dev test 只支持用 defineGame 的游戏' }
   const results = []
   for (const { file, script } of readScripts(dir)) {
     const r = await runScript(dir, script)
