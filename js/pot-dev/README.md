@@ -15,10 +15,10 @@ npx pot-dev help
 ## 常用命令
 
 ```bash
-# 新建游戏项目（未传 --id / --name 时进入交互模式询问；自动下载 kits 与 Runner API .d.ts 并配置 TypeScript 类型声明）
+# 新建游戏项目（未传 --id / --name 时进入交互模式询问；按当前 pot-dev 版本自动下载对应 kits 与 Runner API .d.ts 并配置 TypeScript 类型声明）
 pot-dev init my-game --id pot.my-game --name "My Game"
-pot-dev kits update my-game              # 从 GitHub Releases 更新项目 .pot/kits
-pot-dev types update my-game             # 从 GitHub Releases 更新项目 .pot/types（Runner API .d.ts）
+pot-dev kits update my-game              # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/kits
+pot-dev types update my-game             # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/types（Runner API .d.ts）
 
 pot-dev dev                              # 启动 Dev Server（默认 ws://127.0.0.1:7788/runner）
 pot-dev open <游戏目录|.potg|URL>         # 让已连接的 Runner 打开游戏

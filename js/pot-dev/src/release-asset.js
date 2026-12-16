@@ -1,14 +1,29 @@
 /**
- * 从 GitHub Releases（https://github.com/chexiongsheng/pot/releases/latest）下载 zip 产物的共用实现：
- * - 优先通过 releases/latest 页面重定向直接解析最新 tag 与下载直链，避免触发 api.github.com 匿名限流；
- * - 若直连失败，再回退到 GitHub Releases API（若存在 GITHUB_TOKEN / GH_TOKEN 自动附带鉴权）；
+ * 从 GitHub Releases 按当前 pot-dev 自身版本号下载对应版本 zip 产物的共用实现：
+ * - 默认锁定到 pot-dev/package.json 的 version（对应 Release tag v<version>），保证 pot-dev、kits、.d.ts、Runner 版本严格一致；
+ * - 优先直接请求 https://github.com/chexiongsheng/pot/releases/download/v<ver>/<asset>，无需调用 api.github.com，避免匿名限流；
+ * - 若直连失败或配置了 apiUrl / POT_RELEASES_API，再回退查询对应 tag 的 GitHub Releases API（/releases/tags/v<ver>，同样锁定版本）；
  * - 支持传入自定义 URL 或本地文件路径，便于离线与测试。
  */
 const fs = require('fs')
 const path = require('path')
 
-const DEFAULT_RELEASES_API = 'https://api.github.com/repos/chexiongsheng/pot/releases/latest'
-const RELEASES_PAGE = 'https://github.com/chexiongsheng/pot/releases/latest'
+const POT_DEV_VERSION = require('../package.json').version
+const RELEASES_BASE = 'https://github.com/chexiongsheng/pot'
+const RELEASES_API_BASE = 'https://api.github.com/repos/chexiongsheng/pot/releases/tags'
+
+function normalizeReleaseVersion(version = POT_DEV_VERSION) {
+  const raw = String(version ?? '').trim()
+  if (!raw) throw new Error('Release 版本号不能为空')
+  const ver = raw.replace(/^v/i, '')
+  const tag = `v${ver}`
+  return { ver, tag }
+}
+
+function releaseTagPage(version = POT_DEV_VERSION, releasesBase = process.env.POT_RELEASES_BASE || RELEASES_BASE) {
+  const { tag } = normalizeReleaseVersion(version)
+  return `${releasesBase.replace(/\/+$/, '')}/releases/tag/${encodeURIComponent(tag)}`
+}
 
 function copyDirSync(src, dst) {
   let count = 0
@@ -33,7 +48,7 @@ async function fetchWithTimeout(url, headers = {}, timeoutMs = 20000) {
     const res = await fetch(url, {
       redirect: 'follow',
       signal: controller.signal,
-      headers: { 'User-Agent': 'pot-dev', ...headers },
+      headers: { 'User-Agent': `pot-dev/${POT_DEV_VERSION}`, ...headers },
     })
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} (${url})`)
     return res
@@ -42,15 +57,10 @@ async function fetchWithTimeout(url, headers = {}, timeoutMs = 20000) {
   }
 }
 
-/** 通过 github.com/.../releases/latest 重定向获取最新 tag 及拼出的资产直链（无 API 限流） */
-async function resolveLatestAssetFromWeb(assetNameForVer, releasesPage = RELEASES_PAGE, timeoutMs = 20000) {
-  const res = await fetchWithTimeout(releasesPage, {}, timeoutMs)
-  const finalUrl = res.url || ''
-  const m = /\/releases\/tag\/([^/?#]+)$/.exec(finalUrl)
-  if (!m) throw new Error(`无法从 ${finalUrl || releasesPage} 解析最新 Release 标签`)
-  const tag = decodeURIComponent(m[1])
-  const ver = tag.replace(/^v/i, '')
-  const base = finalUrl.replace(/\/releases\/tag\/[^/?#]+$/, '')
+/** 根据锁定版本号直接拼出 GitHub Release 资产直链（无 API 限流） */
+function buildReleaseAssetUrl(assetNameForVer, version = POT_DEV_VERSION, releasesBase = process.env.POT_RELEASES_BASE || RELEASES_BASE) {
+  const { ver, tag } = normalizeReleaseVersion(version)
+  const base = releasesBase.replace(/\/+$/, '')
   const name = assetNameForVer(ver, tag)
   return {
     version: tag,
@@ -59,19 +69,21 @@ async function resolveLatestAssetFromWeb(assetNameForVer, releasesPage = RELEASE
   }
 }
 
-/** 通过 GitHub Releases API 查找最新 Release 中匹配 assetRe 的 zip 资产 */
-async function resolveLatestAssetFromApi(assetRe, label, apiUrl = process.env.POT_RELEASES_API || DEFAULT_RELEASES_API, timeoutMs = 20000) {
+/** 通过指定 tag 的 GitHub Releases API 查找匹配 assetRe 的 zip 资产 */
+async function resolveReleaseAssetFromApi(assetRe, label, version = POT_DEV_VERSION, apiUrl, timeoutMs = 20000) {
+  const { tag } = normalizeReleaseVersion(version)
+  const targetApi = apiUrl || process.env.POT_RELEASES_API || `${RELEASES_API_BASE}/${encodeURIComponent(tag)}`
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN
   const headers = { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }
-  const res = await fetchWithTimeout(apiUrl, headers, timeoutMs)
+  const res = await fetchWithTimeout(targetApi, headers, timeoutMs)
   const data = await res.json()
   const assets = Array.isArray(data?.assets) ? data.assets : []
   const asset = assets.find((a) => assetRe.test(String(a?.name ?? '')))
   if (!asset || !asset.browser_download_url) {
-    throw new Error(`最新 Release（${data?.tag_name ?? 'unknown'}）中未找到 ${label} 产物`)
+    throw new Error(`Release ${data?.tag_name ?? tag} 中未找到 ${label} 产物`)
   }
   return {
-    version: String(data.tag_name ?? 'latest'),
+    version: String(data.tag_name ?? tag),
     name: String(asset.name),
     url: String(asset.browser_download_url),
   }
@@ -86,23 +98,23 @@ async function readZipSource(urlOrFile, timeoutMs = 30000) {
   return fs.readFileSync(filePath)
 }
 
-/** 解析并下载最新 Release zip Buffer（优先 customUrl → web 重定向直链 → API） */
-async function fetchLatestReleaseZip({ customUrl, apiUrl, assetNameForVer, assetRe, label, timeoutMs = 20000 }) {
+/** 解析并下载对应版本 Release zip Buffer（优先 customUrl → 指定版本直链 → 指定 tag API） */
+async function fetchReleaseZip({ customUrl, version = POT_DEV_VERSION, releasesBase, apiUrl, assetNameForVer, assetRe, label, timeoutMs = 20000 }) {
   if (customUrl) {
     return { version: 'custom', url: customUrl, zipBuf: await readZipSource(customUrl, Math.max(timeoutMs, 30000)) }
   }
   const errors = []
   if (!apiUrl && !process.env.POT_RELEASES_API) {
     try {
-      const web = await resolveLatestAssetFromWeb(assetNameForVer, RELEASES_PAGE, timeoutMs)
-      const zipBuf = await readZipSource(web.url, Math.max(timeoutMs, 30000))
-      return { version: web.version, url: web.url, zipBuf }
+      const direct = buildReleaseAssetUrl(assetNameForVer, version, releasesBase)
+      const zipBuf = await readZipSource(direct.url, Math.max(timeoutMs, 30000))
+      return { version: direct.version, url: direct.url, zipBuf }
     } catch (err) {
       errors.push(err?.message ?? String(err))
     }
   }
   try {
-    const api = await resolveLatestAssetFromApi(assetRe, label, apiUrl, timeoutMs)
+    const api = await resolveReleaseAssetFromApi(assetRe, label, version, apiUrl, timeoutMs)
     const zipBuf = await readZipSource(api.url, Math.max(timeoutMs, 30000))
     return { version: api.version, url: api.url, zipBuf }
   } catch (err) {
@@ -112,12 +124,15 @@ async function fetchLatestReleaseZip({ customUrl, apiUrl, assetNameForVer, asset
 }
 
 module.exports = {
-  DEFAULT_RELEASES_API,
-  RELEASES_PAGE,
+  POT_DEV_VERSION,
+  RELEASES_BASE,
+  RELEASES_API_BASE,
+  normalizeReleaseVersion,
+  releaseTagPage,
   copyDirSync,
   fetchWithTimeout,
-  resolveLatestAssetFromWeb,
-  resolveLatestAssetFromApi,
+  buildReleaseAssetUrl,
+  resolveReleaseAssetFromApi,
   readZipSource,
-  fetchLatestReleaseZip,
+  fetchReleaseZip,
 }

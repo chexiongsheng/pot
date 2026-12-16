@@ -2,11 +2,11 @@
 /**
  * pot-dev 命令行（游戏开发工具，独立 npm 包，无需 clone pot 仓库）：
  *   pot-dev init [目录] [--id <id>] [--name <名称>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits] [--skip-types]
- *                                                新建游戏项目（缺必填项时进入交互模式；生成 manifest.json、tsconfig.json、默认游戏模块、下载 kits 与 Runner API .d.ts 并生成类型）
+ *                                                新建游戏项目（缺必填项时进入交互模式；生成 manifest.json、tsconfig.json、默认游戏模块、按当前 pot-dev 版本下载对应 kits 与 Runner API .d.ts 并生成类型）
  *   pot-dev kits update [游戏目录] [--kits-url <URL>]
- *                                                从 GitHub Releases 下载/更新官方 kits 到 <游戏目录>/.pot/kits 并刷新 tsconfig 引用
+ *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应官方 kits 到 <游戏目录>/.pot/kits 并刷新 tsconfig 引用
  *   pot-dev types update [游戏目录] [--types-url <URL>]
- *                                                从 GitHub Releases 下载/更新 Runner API .d.ts 到 <游戏目录>/.pot/types 并刷新 tsconfig 引用
+ *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应 Runner API .d.ts 到 <游戏目录>/.pot/types 并刷新 tsconfig 引用
  *   pot-dev dev [--port 7788] [--root 目录]      启动 Dev Server（AI ↔ Runner 通道；/files/ 提供 root 下的文件给手机 Runner）
  *   pot-dev open <游戏目录|.potg|URL> [--reset]   让已连接的 Runner 打开游戏（--reset 清空存档）
  *   pot-dev restart [--reset]                    冷重启当前游戏（默认保留 state）

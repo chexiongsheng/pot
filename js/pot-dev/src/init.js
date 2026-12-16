@@ -1,7 +1,7 @@
 /**
  * pot-dev init：创建独立 pot 游戏项目（合法的 TypeScript 项目，开箱可编译、IDE 类型可跳转）：
  * - 生成 manifest.json、tsconfig.json、src/plugins/<plugin>.tsx（基于 hello-tsx）、data/coins.json、.gitignore
- * - 从 https://github.com/chexiongsheng/pot/releases/latest 下载最新 kits 到 .pot/kits/ 与 Runner API .d.ts 到 .pot/types/
+ * - 按当前 pot-dev 自身版本号从 GitHub Releases 下载对应版本的 kits 到 .pot/kits/ 与 Runner API .d.ts 到 .pot/types/
  * - 自动生成 .pot/tsconfig.base.json（指向 .pot/types/*.d.ts 与 .pot/kits/*）和 .pot/types.d.ts
  *
  * 必填字段（id、name）支持通过参数传入；未传入时自动进入交互模式提示用户输入。
@@ -141,7 +141,8 @@ function validateName(v) {
  *   kitsUrl?: string       自定义 kits zip 下载地址或本地路径
  *   skipTypes?: boolean    跳过从 Releases 下载 Runner API .d.ts
  *   typesUrl?: string      自定义 types zip 下载地址或本地路径
- *   apiUrl?: string        自定义 GitHub releases/latest API 地址
+ *   releasesBase?: string  自定义 GitHub 仓库根 URL（测试用）
+ *   apiUrl?: string        自定义对应 tag 的 GitHub Releases API 地址
  *   fallbackKits?: boolean 下载失败时是否回退本地内置 kits（默认 true）
  *   fallbackTypes?: boolean 下载失败时在仓库内是否回退本地源码类型（默认 true）
  *   prompt?: (q: string) => Promise<string>  自定义交互输入（测试用）
@@ -233,6 +234,7 @@ async function initGame(options = {}) {
       ? Promise.resolve({ skipped: true })
       : downloadKits(path.join(dir, '.pot/kits'), {
           kitsUrl: options.kitsUrl,
+          releasesBase: options.releasesBase,
           apiUrl: options.apiUrl,
           fallback: options.fallbackKits !== false,
         }),
@@ -240,6 +242,7 @@ async function initGame(options = {}) {
       ? Promise.resolve({ skipped: true })
       : downloadTypes(path.join(dir, '.pot/types'), {
           typesUrl: options.typesUrl,
+          releasesBase: options.releasesBase,
           apiUrl: options.apiUrl,
           fallback: options.fallbackTypes !== false,
         }),

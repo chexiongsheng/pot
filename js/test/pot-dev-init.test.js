@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
+const http = require('http')
 const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
@@ -11,6 +12,8 @@ const { checkGame } = require('../pot-dev/src/builder')
 const { testGame } = require('../pot-dev/src/gametest')
 const { KITS_DIR } = require('../pot-dev/src/paths')
 const { buildCoreTypes } = require('../scripts/build-types')
+const { buildKitsAssetUrl, downloadKits } = require('../pot-dev/src/kits')
+const { buildTypesAssetUrl, downloadTypes } = require('../pot-dev/src/types')
 
 function withTemp(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-init-test-'))
@@ -197,3 +200,60 @@ test('pot-dev CLI 支持 --version 且 parseArgs 不吞布尔开关后的位置�
     assert.equal(out.stdout.trim(), pkg.version)
   }
 })
+
+test('pot-dev 下载 kits 与 .d.ts 默认严格锁定自身版本号（不请求 releases/latest）', async () => {
+  await withTemp(async (tmp) => {
+    const pkg = require('../pot-dev/package.json')
+    const ver = pkg.version
+    const kitsZipBuf = fs.readFileSync(packLocalKitsZip(path.join(tmp, `pot-kits-${ver}.zip`)))
+    const typesZipBuf = fs.readFileSync(packLocalTypesZip(tmp, path.join(tmp, `pot-types-${ver}.zip`)))
+
+    const kitsUrlInfo = buildKitsAssetUrl()
+    const typesUrlInfo = buildTypesAssetUrl()
+    assert.equal(kitsUrlInfo.version, `v${ver}`)
+    assert.equal(kitsUrlInfo.url, `https://github.com/chexiongsheng/pot/releases/download/v${ver}/pot-kits-${ver}.zip`)
+    assert.equal(typesUrlInfo.version, `v${ver}`)
+    assert.equal(typesUrlInfo.url, `https://github.com/chexiongsheng/pot/releases/download/v${ver}/pot-types-${ver}.zip`)
+
+    const requested = []
+    const server = http.createServer((req, res) => {
+      requested.push(req.url)
+      if (req.url === `/releases/download/v${ver}/pot-kits-${ver}.zip`) {
+        res.writeHead(200, { 'Content-Type': 'application/zip' })
+        return res.end(kitsZipBuf)
+      }
+      if (req.url === `/releases/download/v${ver}/pot-types-${ver}.zip`) {
+        res.writeHead(200, { 'Content-Type': 'application/zip' })
+        return res.end(typesZipBuf)
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address()
+      const base = `http://127.0.0.1:${port}`
+      const kitsDir = path.join(tmp, 'kits-out')
+      const typesDir = path.join(tmp, 'types-out')
+
+      const kRes = await downloadKits(kitsDir, { releasesBase: base, fallback: false })
+      assert.equal(kRes.ok, true, JSON.stringify(kRes))
+      assert.equal(kRes.version, `v${ver}`)
+      assert.equal(kRes.url, `${base}/releases/download/v${ver}/pot-kits-${ver}.zip`)
+
+      const tRes = await downloadTypes(typesDir, { releasesBase: base, fallback: false })
+      assert.equal(tRes.ok, true, JSON.stringify(tRes))
+      assert.equal(tRes.version, `v${ver}`)
+      assert.equal(tRes.url, `${base}/releases/download/v${ver}/pot-types-${ver}.zip`)
+
+      assert.deepEqual(requested, [
+        `/releases/download/v${ver}/pot-kits-${ver}.zip`,
+        `/releases/download/v${ver}/pot-types-${ver}.zip`,
+      ])
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+})
+
