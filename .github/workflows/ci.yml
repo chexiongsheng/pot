@@ -4,7 +4,7 @@ name: build & publish
 #   web：只出各游戏的 Web 原生宿主版本并部署到 Pages（pages-web job，ubuntu，几分钟，不用 Unity）。
 #        站点整体替换，之前部署的 <游戏>_unity/ 会消失
 #   all：下面的完整流程（Win64 + Unity WebGL + Web 原生，发 Release 时再加 macOS）
-# 判定顺序：填了版本号 → all；手动运行选了 target（web / all）→ 按选择；
+# 判定顺序：勾选了 release → all；手动运行选了 target（web / all）→ 按选择；
 #   否则看仓库变量 POT_CI_TARGET（Settings → Secrets and variables → Actions → Variables）；都没有 → web
 #   想让推送恢复完整构建，把 POT_CI_TARGET 设为 all 即可，不用改本文件
 #
@@ -19,7 +19,8 @@ name: build & publish
 #        由 tools/build-pages.js 汇总成静态站点部署到 GitHub Pages
 #   build-macos（只在发 Release 时）：等 build 结束（其 post 步骤已归还授权）后再激活，
 #     构建 macOS（IL2CPP，arm64+x86_64）的 Runner 与各游戏，打 zip 作为 artifact
-#   release：手动运行且填了版本号、且上面都成功时，发布 GitHub Release v<版本号>（附 Win64、macOS、pot-game-dev skill、kits 与 Runner API .d.ts 类型声明的 zip）
+#   release：手动运行且勾选 release、且上面都成功时，以 js/pot-dev/package.json 的 version 发布 GitHub Release v<版本号>
+#     （附 Win64、macOS、自动替换版本占位符后的 pot-game-dev skill、kits 与 Runner API .d.ts 类型声明的 zip）
 # 需要的 secrets：UNITY_USERNAME、UNITY_PASSWORD。
 # 仓库 Settings → Pages → Build and deployment → Source 需选 "GitHub Actions"。
 
@@ -40,16 +41,17 @@ on:
 
   workflow_dispatch:
     inputs:
-      version:
-        description: '版本号（如 0.2.0）。留空只构建；填写则发布 Release v<版本号>'
+      release:
+        description: '是否发布 GitHub Release（版本号自动采用 js/pot-dev/package.json 的 version；勾选则完整构建并发布 v<version>）'
+        type: boolean
         required: false
-        default: ''
+        default: false
       games:
         description: '只构建这些游戏的桌面版（Win64/macOS 用，games 下的目录名，逗号分隔；留空则跳过全部游戏的桌面构建，只出 Runner。GitHub Pages 始终发全部游戏）'
         required: false
         default: ''
       target:
-        description: '构建目标：default 按仓库变量 POT_CI_TARGET（缺省 web）；web 只部署 Web 原生到 Pages；all 完整构建（填了版本号时总是 all）'
+        description: '构建目标：default 按仓库变量 POT_CI_TARGET（缺省 web）；web 只部署 Web 原生到 Pages；all 完整构建（勾选 release 时总是 all）'
         type: choice
         options: [default, web, all]
         default: default
@@ -63,13 +65,12 @@ permissions:
 # web：单独一组，不占 Unity 授权，也不用等完整构建
 # 这里的判定表达式必须与 plan job 的 TARGET 保持一致
 concurrency:
-  group: ${{ ((inputs.version && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web') == 'all' && 'unity-license' || 'pages-web' }}
+  group: ${{ ((inputs.release && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web') == 'all' && 'unity-license' || 'pages-web' }}
   cancel-in-progress: false
 
 env:
   PUERTS_VERSION: 3.0.5
   UNITY_VERSION: 6000.6.8f1
-  VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
   GAMES: ${{ github.event_name == 'workflow_dispatch' && inputs.games || '' }}
 
 jobs:
@@ -77,18 +78,47 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.target.outputs.target }}
+      release: ${{ steps.target.outputs.release }}
+      version: ${{ steps.target.outputs.version }}
     steps:
+      - name: Checkout pot-dev package.json
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            js/pot-dev/package.json
+          sparse-checkout-cone-mode: false
+
       - id: target
         shell: bash
         env:
-          TARGET: ${{ (inputs.version && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web' }}
+          TARGET: ${{ (inputs.release && 'all') || (inputs.target != 'default' && inputs.target) || vars.POT_CI_TARGET || 'web' }}
+          DO_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.release && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$TARGET" in
             web|all) ;;
             *) echo "构建目标只能是 web 或 all：$TARGET（检查仓库变量 POT_CI_TARGET）"; exit 1 ;;
           esac
+          VERSION=""
+          if [ "$DO_RELEASE" = "true" ]; then
+            VERSION=$(node -p "require('./js/pot-dev/package.json').version")
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "js/pot-dev/package.json 版本号格式不对：$VERSION（应为 1.2.3 或 1.2.3-beta.1）"
+              exit 1
+            fi
+            if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release v$VERSION 已存在（请先递增 js/pot-dev/package.json 的 version）"
+              exit 1
+            fi
+          fi
           echo "构建目标：$TARGET" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$VERSION" ]; then
+            echo "发布版本：v$VERSION（来自 js/pot-dev/package.json）" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          echo "release=$DO_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   # ---------- 只部署 Web 原生宿主版本（target = web） ----------
   pages-web:
@@ -161,23 +191,14 @@ jobs:
     if: ${{ needs.plan.outputs.target == 'all' }}
     runs-on: windows-2022
     timeout-minutes: 340
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     outputs:
       pages: ${{ steps.webgl.outcome }}
       # 只重跑 deploy 时沿用 build 那次尝试的产物，所以名字经 outputs 传过去，不在 deploy 里按自己的尝试次数拼
       pages_artifact: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check version
-        if: ${{ env.VERSION != '' }}
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$') { throw "版本号格式不对：$env:VERSION（应为 1.2.3 或 1.2.3-beta.1）" }
-          gh release view "v$env:VERSION" 2>$null
-          if ($LASTEXITCODE -eq 0) { throw "Release v$env:VERSION 已存在" }
-          exit 0
 
       - uses: actions/setup-node@v4
         with:
@@ -345,12 +366,13 @@ jobs:
 
   # ---------- macOS（只在发 Release 时构建） ----------
   # needs: build 保证 Windows 的 job（含归还授权的 post 步骤）结束后才开始，两台机器不会同时占用授权。
-  # job 级 if 不能用 env 上下文，直接判断 inputs.version
   build-macos:
-    needs: build
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' && needs.build.result == 'success' }}
+    needs: [plan, build]
+    if: ${{ needs.plan.outputs.release == 'true' && needs.build.result == 'success' }}
     runs-on: macos-latest
     timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -487,9 +509,11 @@ jobs:
 
   # 只有 Win64、WebGL、macOS 全部成功才发 Release
   release:
-    needs: [build, build-macos]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+    needs: [plan, build, build-macos]
+    if: ${{ needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -507,7 +531,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          (cd skills && zip -r "$OLDPWD/dist/pot-game-dev-$VERSION-skill.zip" pot-game-dev)
+          stage="$RUNNER_TEMP/skill-pkg"
+          node js/scripts/stamp-skill.js --version "$VERSION" --out "$stage"
+          (cd "$stage" && zip -r "$OLDPWD/dist/pot-game-dev-$VERSION-skill.zip" pot-game-dev)
 
       - name: Package kits
         shell: bash

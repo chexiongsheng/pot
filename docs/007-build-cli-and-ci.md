@@ -103,9 +103,9 @@ CLI 拆分为两部分：面向游戏开发的独立 npm 包 `pot-dev`，以及�
 
 | 命令 | 说明 |
 |---|---|
-| `pot-dev init [目录] [--id <id>] [--name <名>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits] [--skip-types]` | 新建独立 pot 游戏项目（别名 `new`/`create`；缺必填项时交互询问），生成 `manifest.json`、`tsconfig.json`、默认 `src/plugins/game.tsx` 与 `data/coins.json`，从 GitHub Releases 下载 kits 到 `.pot/kits/`、Runner API `.d.ts` 到 `.pot/types/`，并生成 `.pot/tsconfig.base.json` 与 `.pot/types.d.ts` |
-| `pot-dev kits update [游戏目录] [--kits-url <URL>]` | 从 GitHub Releases 重新下载/更新官方 kits 到 `.pot/kits/` 并刷新 `.pot/tsconfig.base.json` |
-| `pot-dev types update [游戏目录] [--types-url <URL>]` | 从 GitHub Releases 重新下载/更新 Runner API `.d.ts` 到 `.pot/types/` 并刷新 `.pot/tsconfig.base.json` |
+| `pot-dev init [目录] [--id <id>] [--name <名>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits] [--skip-types]` | 新建独立 pot 游戏项目（别名 `new`/`create`；缺必填项时交互询问），生成 `manifest.json`、`tsconfig.json`、默认 `src/plugins/game.tsx` 与 `data/coins.json`，按当前 `pot-dev` 自身版本号从 GitHub Releases 下载对应版本的 kits 到 `.pot/kits/`、Runner API `.d.ts` 到 `.pot/types/`，并生成 `.pot/tsconfig.base.json` 与 `.pot/types.d.ts` |
+| `pot-dev kits update [游戏目录] [--kits-url <URL>]` | 按当前 `pot-dev` 版本号从 GitHub Releases 重新下载/更新对应版本的官方 kits 到 `.pot/kits/` 并刷新 `.pot/tsconfig.base.json` |
+| `pot-dev types update [游戏目录] [--types-url <URL>]` | 按当前 `pot-dev` 版本号从 GitHub Releases 重新下载/更新对应版本的 Runner API `.d.ts` 到 `.pot/types/` 并刷新 `.pot/tsconfig.base.json` |
 | `pot-dev dev [--port 7788] [--root 目录]` | 启动 Dev Server（AI ↔ Runner 通道；`/files/` 提供 `--root` 下的文件给手机 Runner） |
 | `pot-dev open <游戏目录\|.potg\|URL> [--reset]` | 让已连接的 Runner 打开/切换游戏（`--reset` 清空存档） |
 | `pot-dev restart [--reset]` | 冷重启当前游戏（默认保留 state；`--reset` 清空 state 和存档） |
@@ -206,16 +206,16 @@ node tools/build-pages.js --out site --unity "D:\...\Unity.exe"
 - **触发方式**：
   - `push` 到 `master`（命中 `games/**`、`packages/**`、`player/**`、`runner/**`、`native/**`、`js/**`、`tools/build-pages.js`、`tools/install-puerts.ps1`、`tools/puerts-patches/**`、`.github/workflows/ci.yml`）。
   - `workflow_dispatch` 手动触发，支持三个输入：
-    - `version`：版本号（如 `0.2.0`）。留空只构建；填写则执行完整构建并发布 GitHub Release `v<版本号>`。
+    - `release`：布尔开关（默认 `false`）。勾选后执行完整构建，并直接采用 `js/pot-dev/package.json` 的 `version` 发布 GitHub Release `v<version>`（与 `pot-dev` npm 包、Skill、Runner、kits、Runner API `.d.ts` 严格版本锁定）。
     - `games`：逗号分隔的游戏目录名，只作用于桌面端（Win64 / macOS）；留空则跳过游戏桌面版，只构建 Runner。GitHub Pages 不受此项影响，始终发布全部游戏。
-    - `target`：`default` / `web` / `all`。判定顺序：填了 `version` → `all`；手动选了 `web`/`all` → 按选择；否则读仓库变量 `POT_CI_TARGET`；未设置时默认 `web`。
+    - `target`：`default` / `web` / `all`。判定顺序：勾选了 `release` → `all`；手动选了 `web`/`all` → 按选择；否则读仓库变量 `POT_CI_TARGET`；未设置时默认 `web`。
 - **并发与授权**：Unity Personal 授权同一时间只能激活一台机器，因此 `all` 走全局串行组 `unity-license`，`web` 走独立组 `pages-web`。
 - **各 Job 职责**：
-  1. `plan`：计算构建目标 `web` 或 `all`。
+  1. `plan`：计算构建目标 `web` 或 `all`；勾选 `release` 时读取 `js/pot-dev/package.json` 的 `version`，立即校验版本号格式与 Release 查重并输出 `release` 与 `version`。
   2. `pages-web`（`target == web`，`ubuntu-latest`）：`js/` 下 `npm ci` + `node scripts/build.js` → `node tools/build-pages.js --out site --skip-unity` → 上传并部署 GitHub Pages（带重试，规避 Pages 产物最终一致性）。
-  3. `build`（`target == all`，`windows-2022`）：校验版本号格式与 Release 查重 → 下载并安装 Puerts `3.0.5`（`Core`/`V8`/`Webgl`）→ 下载 `NotoSansSC-Regular.otf` 写入 `POT_FONT` → 构建 JS 运行时 → 同步 WebGL `pot_gfx` 源码 → 安装 Unity `6000.6.8f1`（`windows-il2cpp`、`webgl`）并激活授权 → 安装微软官方 VC++ 2010 运行时（补齐 Unity `OpenRL.dll` 所需的 `MSVCP100.dll`）→ `--force` 编译 `pot_gfx.dll` → 构建 Win64 Runner 与指定游戏 → 构建 Pages（Web 原生 + Unity WebGL）→ 打包 `PotRunner[-<版本>]-win64.zip` 等上传 artifact。
-  4. `build-macos`（仅填写 `version` 发 Release 且 `build` 成功后运行，`macos-latest`）：待 Windows job 归还 Unity 授权后执行；同样安装 Puerts 与字体、构建 JS 运行时、安装 Unity（`mac-il2cpp`）并激活授权 → `--force` 编译 Metal 版 `pot_gfx.bundle` → 构建 macOS Universal Runner 与指定游戏 → 使用 `ditto -c -k --sequesterRsrc --keepParent` 打包 `PotRunner-<版本>-macos.zip`（保留 `.app` 内符号链接与权限）上传 artifact。
-  5. `release`（仅填写 `version` 且 `build`、`build-macos` 均成功后运行，`ubuntu-latest`）：签出仓库 → 下载全部 `pot-*` artifact 到 `dist/` → 将 `skills/pot-game-dev` 打包为 `dist/pot-game-dev-<版本>-skill.zip`、将 `kits/` 打包为 `dist/pot-kits-<版本>.zip`、运行 `node js/scripts/build-types.js --out types` 生成并打包 `dist/pot-types-<版本>.zip` → 调用 `gh release create "v<版本>" dist/*.zip` 发布 GitHub Release。
+  3. `build`（`target == all`，`windows-2022`）：下载并安装 Puerts `3.0.5`（`Core`/`V8`/`Webgl`）→ 下载 `NotoSansSC-Regular.otf` 写入 `POT_FONT` → 构建 JS 运行时 → 同步 WebGL `pot_gfx` 源码 → 安装 Unity `6000.6.8f1`（`windows-il2cpp`、`webgl`）并激活授权 → 安装微软官方 VC++ 2010 运行时（补齐 Unity `OpenRL.dll` 所需的 `MSVCP100.dll`）→ `--force` 编译 `pot_gfx.dll` → 构建 Win64 Runner 与指定游戏 → 构建 Pages（Web 原生 + Unity WebGL）→ 打包 `PotRunner[-<版本>]-win64.zip` 等上传 artifact。
+  4. `build-macos`（仅勾选 `release` 且 `build` 成功后运行，`macos-latest`）：待 Windows job 归还 Unity 授权后执行；同样安装 Puerts 与字体、构建 JS 运行时、安装 Unity（`mac-il2cpp`）并激活授权 → `--force` 编译 Metal 版 `pot_gfx.bundle` → 构建 macOS Universal Runner 与指定游戏 → 使用 `ditto -c -k --sequesterRsrc --keepParent` 打包 `PotRunner-<版本>-macos.zip`（保留 `.app` 内符号链接与权限）上传 artifact。
+  5. `release`（仅勾选 `release` 且 `build`、`build-macos` 均成功后运行，`ubuntu-latest`）：签出仓库 → 下载全部 `pot-*` artifact 到 `dist/` → 运行 `node js/scripts/stamp-skill.js --version "$VERSION"` 将 `skills/pot-game-dev/SKILL.md` 中的版本占位符（`0.1.0`）替换为当前版本号并打包为 `dist/pot-game-dev-<版本>-skill.zip` → 将 `kits/` 打包为 `dist/pot-kits-<版本>.zip` → 运行 `node js/scripts/build-types.js --out types` 生成并打包 `dist/pot-types-<版本>.zip` → 调用 `gh release create "v<版本>" dist/*.zip` 发布 GitHub Release。
   6. `deploy`：将 `build` 产出的 Pages 产物部署到 GitHub Pages（带重试）。
 - **仓库配置要求**：
   - Secrets：`UNITY_USERNAME`、`UNITY_PASSWORD`。
