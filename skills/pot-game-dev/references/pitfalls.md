@@ -273,7 +273,33 @@
 - 做法：场景树中必须放入 `<entity key="env" atmosphere={{ preset: 'dusk' | 'overcast' | 'night' }} />`。
 
 ### PowerShell `Set-Content` 写的 `tests/*.json` 报 JSON 解析错误
-- 现象：`pot-dev test` 报 `Unexpected token ... is not valid JSON`。
+- 现象：旧版 `pot-dev test` 报 `Unexpected token ... is not valid JSON`。
 - 原因：Windows PowerShell 5.1 的 `Set-Content -Encoding UTF8` 默认写入 UTF-8 BOM。
-- 做法：用文件写入工具或 Node 脚本写 UTF-8 无 BOM 文件。
+- 做法：`pot-dev test` 已内置 UTF-8 BOM 剥离容错；仍建议用文件写入工具或 Node 脚本写无 BOM UTF-8 文件。
+
+### 直接前台运行 `pot-dev dev` 导致会话卡死，或加管道后端口立刻消失
+- 现象：在 AI 终端里直接同步跑 `pot-dev dev` 会一直阻塞等待返回；尝试 `pot-dev dev | Select-Object -First 3` 后 `pot-dev status` 报 `ECONNRESET`/连不上 7788。
+- 原因：`pot-dev dev` 默认是常驻前台进程、永不退出；管道读完前几行后会立刻发信号终止上游进程，把 Dev Server 一起杀掉。
+- 做法：始终使用 `pot-dev dev --daemon`（后台启动并等端口就绪后立即返回 JSON；已在运行则自动复用）；调试结束用 `pot-dev dev stop` 关闭。
+
+### `<rule on="gunHit">` 命中了却始终不计分（误写 `w.get(p.target)`）
+- 现象：子弹射线确实命中了靶子，弹药减少、日志无报错，但 `<rule on="gunHit">` 中分数始终为 0。
+- 原因：`gunHit` 载荷里的 `p.target` 和 `p.entity` **均已是 `EntityData` 对象，不是数字 ID**；把对象传给 `w.get(p.target)` 会返回 `undefined`，后续判断静默跳过。
+- 做法：直接读 `p.target.tags`、`p.target.name`、`p.target.pos`、`p.target.b`；`w.raycast` 的 `hit.entity` 同理。
+
+### `pot-dev eval` 返回 `null` 或在 `time pause` 下 `emitUI` 不生效
+- 现象：执行 `pot-dev eval "const x = ...; x"` 返回 `null`；或在 `pot-dev time pause` 状态下执行 `pot-dev eval "ctx.world.emitUI('start')"` 后场景仍停在标题界面。
+- 原因：`eval` 含分号/声明等多语句时不会隐式返回最后一个表达式，需显式 `return`；`emitUI` 在下一步模拟的第 1 步才采样入队，暂停时不推步就不会生效。
+- 做法：多语句写成 `pot-dev eval "const x = ...; return x"`；在暂停模式下发完 `emitUI` / `goto` 后紧跟 `pot-dev time step 1` 推一步；有倒计时玩法截图前建议 `emitUI('start')` 后立刻 `pot-dev time step 2` 冻结在局内，防止后台跑完倒计时进入 `over`。
+
+### `scene` 列表为消 `<#fragment>` 缺 `key` 告警误用 `<row>` 包 3D 实体，或在 `<entity>` 上写 `data-*`
+- 现象：`pot-dev check` 报“界面标签不能放进场景树”或“未知的积木 data-id”。
+- 原因：场景标签与界面标签不可混用；`<entity>` 除 `key`/`at`/`rot`/`scale`/`name`/`tags`/`keep` 7 个保留属性外，所有属性均按积木名解析。
+- 做法：列表每项要渲染多个 3D 实体时，用 `list.flatMap((t) => [<entity key={`${t.id}-a`} ... />, <entity key={`${t.id}-b`} ... />])` 返回带 `key` 的扁平数组，或抽成带 `key` 的函数组件；实体业务标识放在 `name`、`tags` 或自定义积木的 `props`。
+
+### `<rule on="start">` 里再次 `w.emit('start')` 引发事件死循环
+- 现象：单步触发超 8 轮报错并丢弃事件。
+- 原因：事件会按 `<rule>` → `w.on` → `flow.on` 的顺序自动向下流转，不需要在 `<rule>` 中重发同名事件给 `flow.on`。
+- 做法：`<rule on="start">` 只做副作用（初始化变量等），绝不再调 `w.emit('start')`。
+
 

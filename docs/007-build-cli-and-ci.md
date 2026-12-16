@@ -106,12 +106,12 @@ CLI 拆分为两部分：面向游戏开发的独立 npm 包 `pot-dev`，以及�
 | `pot-dev init [目录] [--id <id>] [--name <名>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits] [--skip-types]` | 新建独立 pot 游戏项目（别名 `new`/`create`；缺必填项时交互询问），生成 `manifest.json`、`tsconfig.json`、默认 `src/plugins/game.tsx` 与 `data/coins.json`，按当前 `pot-dev` 自身版本号从 GitHub Releases 下载对应版本的 kits 到 `.pot/kits/`、Runner API `.d.ts` 到 `.pot/types/`，并生成 `.pot/tsconfig.base.json` 与 `.pot/types.d.ts` |
 | `pot-dev kits update [游戏目录] [--kits-url <URL>]` | 按当前 `pot-dev` 版本号从 GitHub Releases 重新下载/更新对应版本的官方 kits 到 `.pot/kits/` 并刷新 `.pot/tsconfig.base.json` |
 | `pot-dev types update [游戏目录] [--types-url <URL>]` | 按当前 `pot-dev` 版本号从 GitHub Releases 重新下载/更新对应版本的 Runner API `.d.ts` 到 `.pot/types/` 并刷新 `.pot/tsconfig.base.json` |
-| `pot-dev dev [--port 7788] [--root 目录]` | 启动 Dev Server（AI ↔ Runner 通道；`/files/` 提供 `--root` 下的文件给手机 Runner） |
+| `pot-dev dev [--daemon \| start \| stop \| status] [--port 7788] [--root 目录]` | 启动/管理 Dev Server（AI ↔ Runner 通道；加 `--daemon` 或 `dev start` 后台启动并立即返回，`dev stop` 停止；`/files/` 提供 `--root` 下的文件给手机 Runner） |
 | `pot-dev open <游戏目录\|.potg\|URL> [--reset]` | 让已连接的 Runner 打开/切换游戏（`--reset` 清空存档） |
 | `pot-dev restart [--reset]` | 冷重启当前游戏（默认保留 state；`--reset` 清空 state 和存档） |
 | `pot-dev check <游戏目录>` | 自动维护 `.pot/tsconfig.base.json`，执行试打包、可移植全局对象检查、`defineGame` 无画面求值、生成 `.pot/types.d.ts` 与 `tsc` 类型检查 |
 | `pot-dev types <游戏目录>` | 仅生成 `.pot/tsconfig.base.json` 与 `.pot/types.d.ts` |
-| `pot-dev test [游戏目录] [--update]` | 在无画面宿主上运行 `tests/*.json` 输入脚本（没有脚本时跑冒烟）；`--update` 写回 World 哈希 |
+| `pot-dev test [游戏目录] [测试文件或关键字] [--filter <过滤>] [--verbose] [--update]` | 在无画面宿主上运行 `tests/*.json` 输入脚本（没有脚本时跑冒烟）；支持单测过滤、`--verbose` 输出终态 `vars`/实体/日志、`--update` 写回 World 哈希 |
 | `pot-dev record start [--reset]` / `record stop <文件.json> [--name 名字]` | 在 Runner 中录制操作并保存为 `pot-dev test` 脚本 |
 | `pot-dev blocks [关键字] [--name 名字] [--dir 游戏目录] [--json]` | 列出系统级、套件与游戏自写的积木、预制件、界面标签、内置节点（不依赖 Runner） |
 | `pot-dev eject --kit <名字> [游戏目录]` | 把官方套件源码与资源复制进游戏 `src/kits/<名字>/` 并改写 import |

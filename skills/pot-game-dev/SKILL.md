@@ -123,27 +123,35 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 1. **先查再写**：`pot-dev blocks --dir <游戏目录> [关键字]`（加 `--name <名>` 查单项详情），确认系统、套件与游戏自写积木/预制件/界面标签，不要凭记忆猜字段。需要看更多类型或套件源码时，**直接用文件读取工具一次性读项目的 `.pot/types/*.d.ts` 或 `.pot/kits/<套件>/*.ts`**，不要连续发几十条短 shell 命令逐行切片，也不要去翻 `node_modules/pot-dev/assets/dist/*.cjs` 等打包产物。
 2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。写 TS/JSON 文件一律使用 UTF-8 无 BOM（Windows 上**不要用 PowerShell `Set-Content` 写 JSON**，会带 BOM 导致 `pot-dev test` 报 JSON 解析错误）。
 3. **静态与求值校验**：`pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查）。
-4. **无画面自动化测试**：`pot-dev test <游戏目录>`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；改玩法后用 `--update` 写回哈希）。
+4. **无画面自动化测试**：`pot-dev test <游戏目录> [测试文件或关键字] [--verbose]`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；支持直接传 `pot-dev test tests/aim.json` 跑单测；失败时自动输出终态 `flow`/`vars`，加 `--verbose` 输出完整 `vars`、实体列表与日志；改玩法后用 `--update` 写回哈希）。
 5. **Runner 实机验证与截图验收（有桌面环境时强烈建议执行）**：即使提示词只提了 `check`/`test`/`web`，仍建议用 Runner 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）：
 
+> **【严禁前台阻塞】启动 Dev Server 必须用 `pot-dev dev --daemon`（后台启动并立即返回），绝不要前台直接运行 `pot-dev dev`！**
+> `pot-dev dev` 默认是前台常驻进程、永不退出，直接执行会卡死整个会话等待返回；也**不要用管道截断输出**（如 `pot-dev dev | Select-Object -First 3`，读完前几行即终止进程导致端口断开）。同理，启动桌面 Runner 进程也须用非阻塞方式（如 Windows `Start-Process` 或后台模式），不要前台等待窗口关闭。
+
 ```bash
-# 启动 Dev Server（后台运行，默认端口 7788）
-pot-dev dev
-# 启动 Runner（自动连接 ws://127.0.0.1:7788/runner）
-# 确认连接并打开游戏
+# 1. 后台启动 Dev Server（就绪后立即返回 JSON 并退出；已在运行则直接复用）
+pot-dev dev --daemon
+# 2. 非阻塞启动 Runner（自动连接 ws://127.0.0.1:7788/runner）
+#    Windows PowerShell: Start-Process .\.pot-runner\0.1.0\PotRunner.exe
+#    macOS:              open .pot-runner/0.1.0/PotRunner.app
+# 3. 确认连接并打开游戏
 pot-dev status
 pot-dev open <游戏目录>
-# 进局并截一张图肉眼验收画面（确认没有物体趴地/朝向错/缺少写实氛围等）
+# 4. 进局并截一张图肉眼验收画面（有倒计时玩法先 time step 2 暂停在局内再截，防后台跑完进 over）
 pot-dev eval "ctx.world.emitUI('start')"
+pot-dev time step 2
 pot-dev screenshot .pot/preview.png 1280
+# 5. 验收结束可关闭后台 Dev Server
+pot-dev dev stop
 ```
 
-改源码保存后 Runner 自动热重载，无需手动重载；常用调试命令：
-- `pot-dev status`：看当前游戏与 `lastReload`（`ok`、`phase`、`rolledBack`、`error`、`leaks`）
+改源码保存后 Runner 自动热重载，无需手动重载；记不清参数时直接跑 `pot-dev <子命令> --help`。常用调试命令：
+- `pot-dev status` / `pot-dev dev status`：看 Runner 连接状态、当前游戏与 `lastReload`（`ok`、`phase`、`rolledBack`、`error`、`leaks`）
 - `pot-dev logs --since <sn> [--level error]`：增量读日志，报错行号即源码行号
-- `pot-dev input axis move 1 0 30` / `pot-dev input key jump tap` / `pot-dev input text "abc\n"` / `pot-dev input clear`
-- `pot-dev time step 10`（暂停并精确推进 10 个固定步，结果可复现）/ `pause` / `resume` / `scale`
-- `pot-dev query world` / `pot-dev query tree` / `pot-dev state get <key>` / `pot-dev eval "<js>"`（远程触发界面或流程事件用 `pot-dev eval "ctx.world.emitUI('start')"`，会进入指令流并被 `pot-dev record` 录制；用 `ctx.world.emit` 不会进录像）
+- `pot-dev input axis move 1 0 30` / `pot-dev input key fire tap`（按键必须带 `key`：`input key <动作名> down|up|tap`，不是 `input down`）/ `pot-dev input text "abc\n"` / `pot-dev input clear`
+- `pot-dev time step 10`（暂停并精确推进 10 个固定步，结果可复现）/ `pause` / `resume` / `scale`（**注意：在 `pause` 或 `scale 0` 下调用 `emitUI`/`goto` 不会立刻生效，需紧跟 `pot-dev time step 1` 推进模拟步**）
+- `pot-dev query world` / `pot-dev query tree` / `pot-dev state get <key>` / `pot-dev eval "<js>"`（**单表达式直接返回值；含分号/`const` 等多语句必须显式 `return`，否则返回 `null`**。远程触发界面或流程事件用 `pot-dev eval "ctx.world.emitUI('start')"`，会进入指令流并被 `pot-dev record` 录制；用 `ctx.world.emit` 不会进录像）
 - `pot-dev screenshot out.png [宽度]`
 - `pot-dev restart`（保留 state 冷重启）/ `pot-dev restart --reset`（清空存档新开一局）
 - `pot-dev record start --reset` → 试玩 → `pot-dev record stop tests/play.json`（录制回放脚本）
@@ -390,10 +398,10 @@ const level = (n: number, next: string): FlowStateDef => ({
 
 ### 4.4 场景树（`scene(s)`）
 
-- **实体保留属性**：`key`（身份）、`at`（`[x, y, z]`）、`rot`（欧拉角，度）、`scale`（单数或 `[x, y, z]`）、`name`、`tags`（数组，与预制件自带 `tags` 合并去重）、`keep`。
+- **实体保留属性**：`key`（身份）、`at`（`[x, y, z]`）、`rot`（欧拉角，度）、`scale`（单数或 `[x, y, z]`）、`name`、`tags`（数组，与预制件自带 `tags` 合并去重）、`keep`。**除上述 7 个保留属性外，写在 `<entity>` 或预制件标签上的其他属性一律按积木名解析**（写 `data-id` 等任意自定义属性会直接报“未知的积木”；标识实体请用 `name`、`tags` 或自定义积木的 `props`）。
 - **积木属性写法**：`blockName` 或 `blockName={true}`（用默认字段）；`blockName={{ color: 'red' }}`（按字段合并覆盖）；`blockName={false}` 或 `null`（移除预制件自带的该积木）。写错名或字段会直接报错并提示拼写。
 - **`scene(s)` 只在 4 种时刻运行**：冷启动、非暂停状态切换、热重载、`pot-dev world set`。游玩中动态增删靠 `w.spawn`/`w.destroy`；已被 `w.destroy` 的 key 在同父子状态重求值时不会复活。
-- **`key` 路径与列表**：框架按 key 路径 diff 实体（有 `key` 为 `coin:3`，无 `key` 为 `coin#0`，函数组件加一层前缀）。**`map` 出的列表务必写 `key`**（否则 `pot-dev check` 告警，热重载增删项会错位）。
+- **`key` 路径与列表**：框架按 key 路径 diff 实体（有 `key` 为 `coin:3`，无 `key` 为 `coin#0`，函数组件加一层前缀）。**`map` 出的列表务必写 `key`**（否则 `pot-dev check` 告警，热重载增删项会错位）；列表每项包含多个 3D 实体时，用 `list.flatMap((t) => [<entity key={`${t.id}-a`} ... />, <entity key={`${t.id}-b`} ... />])` 返回扁平带 `key` 数组，或抽成带 `key` 的函数组件 `<Target key={t.id} ... />`（切勿返回无 `key` 的 `<>...</>`，更**绝不要用 `<row>`/`<column>` 等界面标签包裹 3D 实体**）。
 - **`<stage>`**（每棵场景树至多一个，不需要 `key`）：
   - `background`：颜色串（不写保持原样）。
   - `sun`：欧拉角 `[x,y,z]` 或 `{ rot, intensity, color }`，默认 `[50,-30,0]` / `1` / `'#ffffff'`；不写或 `false`/`null` 则无太阳。
@@ -428,7 +436,7 @@ const level = (n: number, next: string): FlowStateDef => ({
 - 模拟代码 `w.emit` 进入**本步**队列；界面（`<button emit>`、`ui.emit`）与表现层（`w.emitUI`）在**下一步第 1 步**采样入队（保证进指令流与录像，载荷必须可 JSON 序列化）。
 - 分发顺序：**1. 所有匹配的 `<rule>` → 2. `w.on` 处理器（含套件 `on`）→ 3. `flow` 的 `on` 状态切换**（`touch`/`death` 不触发第 3 步）。
 - `<rule>` 跟场景挂载走；`w.on(event, filter?, fn)` 跟代码单元走（只在 `load` 注册一次，**不要**在 `step` 或规则里反复调用）。
-- 为防事件死循环，单步最多连续处理 **8 轮**，超出丢弃剩余并打错误日志。
+- 为防事件死循环，单步最多连续处理 **8 轮**，超出丢弃剩余并打错误日志（**不要在 `<rule on="x">` 中再次 `w.emit('x')` 转发给 `flow.on`**，同一事件会自动流向第 3 步 `flow.on`）。
 - **分工**：单个实体自身的持续能力写积木 `step`；跨实体交互或关卡/界面事件响应写 `<rule>`。
 
 ---
@@ -591,7 +599,7 @@ const BigCoin = definePrefab('bigCoin', {
   - `<canvas w={...} h={...} draw={(d, box) => ...}>`：自绘区（准星、罗盘、进度环、渐变遮罩）；`box` 为 `{ x, y, w, h, alpha }`。`d` 支持 `rect`、`border`、`gradient(x,y,w,h,stops,{angle,alpha,radius})`、`line`、`arc(cx,cy,r,color,thickness,start,sweep,alpha)`、`text`、`measure`、`image`、`clip`/`unclip`、`hex`。
 
 **布局属性**：
-- **通用**：`key`（列表必填，焦点与滚动位置按 key 路径记）、`at`（**只对最外层有效**，缺省锚在左上角：九宫格名如 `'center'`/`'top-left'`/`'top-right'`/`'bottom-center'` 或 `[x, y]`）、`w`/`h`（像素或百分比 `'100%'`）、`grow`、`pad`（单数、`[上下,左右]` 或 `[上,右,下,左]`）、`hidden`、`opacity`（累乘到子节点）。
+- **通用**：`key`（列表必填，焦点与滚动位置按 key 路径记）、`at`（**只对最外层有效**，缺省锚在左上角：仅接受 9 个九宫格字符串 `'top-left'`/`'top-center'`/`'top-right'`/`'center-left'`/`'center'`/`'center-right'`/`'bottom-left'`/`'bottom-center'`/`'bottom-right'` 或纯数字坐标 `[x, y]`；**不支持混合数组如 `['center', 120]`**）、`w`/`h`（像素或百分比 `'100%'`）、`grow`、`pad`（单数、`[上下,左右]` 或 `[上,右,下,左]`）、`hidden`、`opacity`（累乘到子节点）。
 - **读取实体积木状态与播放表现音效**：`ui(w, ui)` 中可直接读 `const gun = w.query('player')[0]?.b.gunFps`（不必专写积木拷贝进 `w.vars`，仅当 `tests/*.json` 需用 `expect.vars` 断言某字段时才同步）；也可用 `ui.local` 记录上一次命中序号并直接调用 `ui.audio.play(sfx('hit'))` 播放短音效。
 - 容器：`gap`、`align`（交叉轴 `start`/`center`/`end`/`stretch`）、`justify`（主轴 `start`/`center`/`end`/`between`）。
 
@@ -631,8 +639,13 @@ if (w.flow.state === 'paused' && ui.input.pressed('escape')) {
 | `mech` | `import mech, { mechClear, mechHit, mechHear } from '@pot/kit/mech'`（依赖 `fps`+`realistic`，机械敌人） | 预制件 `gull`/`hound`/`bolt`/`boom`（用 `w.spawn('gull', {...})` 生成）；积木 `mechFoe`/`mechGull`/`mechHound`/`mechBolt`/`mechBoom`；变量 `mechFrozen`/`mechHostile`/`mechTokenGap`；向外发 `mechAlert`/`mechHurt` |
 
 **`fps` 套件高频速查（避免重复翻源码）**：
-- **视角与 `look` 轴数学（`moveFps`）**：每步按 `k = 2 * sensitivity * (ads > 0.5 ? adsLook : 1)` 更新：`yaw = (yaw + look.x * k) % 360`、`pitch = clamp(pitch - look.y * k, -pitchLimit, pitchLimit)`。前向向量 `forward(yaw, pitch)` 的 `y = -sin(pitch)`，即 **`pitch > 0` 朝下、`look.y < 0` 朝下**；写 `tests/*.json` 瞄准脚本时，单步转 `θ` 度需传 `look.y = -θ / (2 * sensitivity)`，并务必在下一步设 `axis: { look: [0, 0] }` 归零。
-- **射线命中与 `gunHit`（`gunFps`）**：默认 `hitscan: 'world'` 用 `w.raycast` 检测**挂了 `body` 积木的实体**（`trigger` 不会被击中；不挡人的靶子写 `body={{ ..., solid: false }}`）。命中后发出 `gunHit`，载荷为 `{ entity, target, weak, point, normal, dir, damage, shot }`；**`fps` 套件不自动扣血**，由游戏 `<rule on="gunHit">` 决定计分或调用 `damage(w, hit.target, hit.damage, hit.entity)`。`world` 模式下 `hit.weak` 恒为 `false`，区分爆头可给弱点部位单独放带 `tags: ['target', 'weak']` 和 `body` 的实体（在规则里判断 `hit.weak || hit.target.tags.includes('weak')`），或改用 `hitscan: 'view'`。常用状态字段：`mag`、`reserve`、`reloading`、`ads`、`spread`、`shots`、`reloads`。
+- **视角与 `look` 轴符号口诀（`moveFps`）**：
+  - **方向口诀：`look.x > 0` 向右转，`look.x < 0` 向左转；`look.y > 0` 向上抬头（`pitch` 变负），`look.y < 0` 向下低头（`pitch` 变正）**。
+  - 更新公式：每步按 `k = 2 * sensitivity * (ads > 0.5 ? adsLook : 1)` 更新：`yaw = (yaw + look.x * k) % 360`、`pitch = clamp(pitch - look.y * k, -pitchLimit, pitchLimit)`；前向向量 `forward(yaw, pitch)` 的 `y = -sin(pitch)`。写 `tests/*.json` 瞄准脚本时，单步想**抬头** `θ` 度传正值 `look.y = +θ / (2 * sensitivity)`，**低头** `θ` 度传负值 `look.y = -θ / (2 * sensitivity)`，并务必在下一步设 `axis: { look: [0, 0] }` 归零。
+- **射线命中与 `gunHit` 载荷（`gunFps`）**：
+  - 默认 `hitscan: 'world'` 用 `w.raycast` 检测**挂了 `body` 积木的实体**（`trigger` 不会被击中；不挡人的靶子写 `body={{ ..., solid: false }}`）。
+  - 命中后发出 `gunHit`，载荷为 `{ entity, target, weak, point, normal, dir, damage, shot }`。**注意：`entity`（射手）和 `target`（被击中实体）均已是 `EntityData` 对象，不是数字 ID！直接读 `p.target.tags`、`p.target.name`、`p.target.pos`、`p.target.id`、`p.target.b`，绝不要再传给 `w.get(p.target)`**（传对象给 `w.get` 会返回 `undefined` 导致命中规则静默失效；`w.raycast` 的 `hit.entity` 同理）。
+  - **`fps` 套件不自动扣血**，由游戏 `<rule on="gunHit">` 决定计分或调用 `damage(w, p.target, p.damage, p.entity)`。`world` 模式下 `p.weak` 恒为 `false`，区分爆头可给弱点部位单独放带 `tags: ['target', 'weak']` 和 `body` 的实体（在规则里判断 `p.weak || p.target.tags.includes('weak')`），或改用 `hitscan: 'view'`。常用状态字段：`mag`、`reserve`、`reloading`、`ads`、`spread`、`shots`、`reloads`。
 - **准星与命中标记（`@pot/kit/fps/hud`）**：
   ```tsx
   <canvas at="center" w={240} h={240} draw={(d, b) => drawCrosshair(d, {
