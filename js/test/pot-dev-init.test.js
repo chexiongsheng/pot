@@ -12,6 +12,7 @@ const { checkGame } = require('../pot-dev/src/builder')
 const { testGame } = require('../pot-dev/src/gametest')
 const { KITS_DIR } = require('../pot-dev/src/paths')
 const { buildCoreTypes } = require('../scripts/build-types')
+const { stampSkillDir } = require('../scripts/stamp-skill')
 const { buildKitsAssetUrl, downloadKits } = require('../pot-dev/src/kits')
 const { buildTypesAssetUrl, downloadTypes } = require('../pot-dev/src/types')
 
@@ -256,4 +257,31 @@ test('pot-dev 下载 kits 与 .d.ts 默认严格锁定自身版本号（不请�
     }
   })
 })
+
+test('stamp-skill.js 按 pot-dev 版本替换 SKILL.md 占位符，且保留游戏 manifest 默认参数 --version 0.1.0', async () => {
+  await withTemp((tmp) => {
+    const res = stampSkillDir({ outDir: tmp, version: '0.9.5' })
+    assert.equal(res.version, '0.9.5')
+    assert.ok(res.replacements >= 15, `替换次数偏少：${res.replacements}`)
+
+    const stamped = fs.readFileSync(path.join(res.dir, 'SKILL.md'), 'utf8')
+    assert.match(stamped, /锁定版本.*`0\.9\.5`/)
+    assert.match(stamped, /npm install -g pot-dev@0\.9\.5/)
+    assert.match(stamped, /npx pot-dev@0\.9\.5/)
+    assert.match(stamped, /releases\/tag\/v0\.9\.5/)
+    assert.match(stamped, /PotRunner-0\.9\.5-win64\.zip/)
+    assert.match(stamped, /PotRunner-0\.9\.5-macos\.zip/)
+    assert.match(stamped, /--version 0\.1\.0/)
+    // 除游戏默认值 --version 0.1.0 外，不应再残留任何 0.1.0 占位符
+    const withoutGameDefault = stamped.replace(/--version 0\.1\.0/g, '')
+    assert.equal(withoutGameDefault.includes('0.1.0'), false, 'SKILL.md 中仍有未替换的 0.1.0 占位符')
+
+    // 确认模板 manifest.json 的游戏默认版本未被篡改，且原 SKILL.md 未被修改
+    const tplManifest = JSON.parse(fs.readFileSync(path.join(res.dir, 'templates/game/manifest.json'), 'utf8'))
+    assert.equal(tplManifest.version, '0.1.0')
+    const origSkill = fs.readFileSync(path.resolve(__dirname, '../../skills/pot-game-dev/SKILL.md'), 'utf8')
+    assert.match(origSkill, /npm install -g pot-dev@0\.1\.0/)
+  })
+})
+
 

@@ -31,58 +31,74 @@ pot 的游戏包是一个独立的 TypeScript 目录：`manifest.json` + `tsconf
 
 ## 二、环境准备与初始化项目（无需 clone pot 仓库）
 
-### 1. 安装 `pot-dev` npm 包
+> **锁定版本**：`0.1.0`（本 Skill 与 `pot-dev`、Runner、kits、Runner API `.d.ts` 版本严格同步，切勿混用其它版本）。
 
-先运行 `pot-dev --version` 检查是否已安装；未安装时直接从 npm 安装（不要花时间在磁盘各目录搜源码）：
+### 1. 安装并同步 `pot-dev` npm 包（锁定版本 `0.1.0`）
+
+先运行 `pot-dev --version` 检查是否已安装及当前版本号（不要花时间在磁盘各目录搜源码）：
+- **未安装**：安装 `pot-dev@0.1.0`；
+- **已安装但版本低于 `0.1.0`**：升级到 `pot-dev@0.1.0`；
+- **已安装但版本高于 `0.1.0`**：降级到 `pot-dev@0.1.0`；
+- 只有版本恰好等于 `0.1.0` 时才无需重装。
+
+```powershell
+# Windows (PowerShell)：检查并同步到锁定版本 0.1.0（未装安装、低则升级、高则降级）
+$cur = (pot-dev --version 2>$null | Out-String).Trim()
+if ($cur -ne '0.1.0') { npm install -g pot-dev@0.1.0 }
+pot-dev --version
+```
 
 ```bash
-npm install -g pot-dev
+# macOS / Linux (bash/zsh)：检查并同步到锁定版本 0.1.0（未装安装、低则升级、高则降级）
+if [ "$(pot-dev --version 2>/dev/null)" != "0.1.0" ]; then
+  npm install -g pot-dev@0.1.0
+fi
 pot-dev --version
-# 或不全局安装，直接用：npx pot-dev <命令>
+# 若不全局安装，也必须锁定版本调用：npx pot-dev@0.1.0 <命令>
 ```
 
 安装后可使用 `pot-dev`（别名 `pot`），要求 Node.js >= 20。
 
-### 2. 下载当前平台对应的最新版本 Runner
+### 2. 下载当前平台对应版本（`v0.1.0`）的 Runner
 
 **说明**：`pot-dev check` 与 `pot-dev test` 是无画面检查，只能验证编译与模拟逻辑，**无法发现 3D 摆放错位、朝向翻转、光照/氛围缺失、UI 遮挡或准星偏差**。因此开发有画面的游戏时，**应先准备 Runner 并在开发完成后用 Runner 实机打开 + `pot-dev screenshot` 截图验收画面**（仅在无图形环境或用户明确跳过 Runner 时例外）。
 
-从 GitHub Releases 下载最新版预编译 Runner：
-- Releases 页面：`https://github.com/chexiongsheng/pot/releases`
-- 最新版本：`https://github.com/chexiongsheng/pot/releases/latest`
+从 GitHub Releases 下载与本 Skill 同版本的 **`v0.1.0`** 预编译 Runner（**不要下载其它版本**，也**不要匿名调用 `api.github.com`** 以免触发 403 限流）：
+- 对应 Release 页面：`https://github.com/chexiongsheng/pot/releases/tag/v0.1.0`
+- **Windows（x64）**：`PotRunner-0.1.0-win64.zip` → `PotRunner.exe`
+- **macOS（Universal）**：`PotRunner-0.1.0-macos.zip` → `PotRunner.app`（可执行文件为 `PotRunner.app/Contents/MacOS/PotRunner`；若首次运行被系统隔离拦截，先执行 `xattr -dr com.apple.quarantine PotRunner.app`）
 
-先检查本地是否已有 Runner 及版本是否最新；未下载时按当前系统下载并解压到固定目录（如 `~/.pot/runner/` 或 `./.pot-runner/`）：
-- **Windows（x64）**：`PotRunner-<版本>-win64.zip` → `PotRunner.exe`
-- **macOS（Universal）**：`PotRunner-<版本>-macos.zip` → `PotRunner.app`（可执行文件为 `PotRunner.app/Contents/MacOS/PotRunner`；若首次运行被系统隔离拦截，先执行 `xattr -dr com.apple.quarantine PotRunner.app`）
-
-注意：**不要匿名调用 `api.github.com`**（容易触发 403 速率限制）。推荐通过 `releases/latest` 的重定向解析最新版本号并直接下载：
+建议解压到按版本号隔离的目录（如 `./.pot-runner/0.1.0/` 或 `~/.pot/runner/0.1.0/`），先检查该版本目录下是否已有 Runner，避免误复用其它版本的旧 Runner：
 
 ```powershell
-# Windows (PowerShell)：免 gh、免 API 限流
-$tag = (Invoke-WebRequest -UseBasicParsing 'https://github.com/chexiongsheng/pot/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location -replace '.*/tag/', ''
-if (-not $tag) { $tag = (Invoke-WebRequest -UseBasicParsing 'https://github.com/chexiongsheng/pot/releases/latest').BaseResponse.ResponseUri.AbsolutePath -replace '.*/tag/', '' }
-$ver = $tag -replace '^v', ''
-New-Item -ItemType Directory -Force -Path .pot-runner | Out-Null
-Invoke-WebRequest -UseBasicParsing "https://github.com/chexiongsheng/pot/releases/download/$tag/PotRunner-$ver-win64.zip" -OutFile .pot-runner/runner.zip
-Expand-Archive -Path .pot-runner/runner.zip -DestinationPath .pot-runner -Force
+# Windows (PowerShell)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流
+$ver = '0.1.0'
+$dir = ".pot-runner/$ver"
+if (-not (Test-Path "$dir/PotRunner.exe")) {
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  Invoke-WebRequest -UseBasicParsing "https://github.com/chexiongsheng/pot/releases/download/v$ver/PotRunner-$ver-win64.zip" -OutFile "$dir/runner.zip"
+  Expand-Archive -Path "$dir/runner.zip" -DestinationPath $dir -Force
+}
 ```
 
 ```bash
-# macOS (bash/zsh)：免 gh、免 API 限流
-TAG=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/chexiongsheng/pot/releases/latest | sed 's|.*/tag/||')
-VER=${TAG#v}
-mkdir -p .pot-runner
-curl -fL "https://github.com/chexiongsheng/pot/releases/download/${TAG}/PotRunner-${VER}-macos.zip" -o .pot-runner/runner.zip
-unzip -o .pot-runner/runner.zip -d .pot-runner
-xattr -dr com.apple.quarantine .pot-runner/PotRunner.app
+# macOS (bash/zsh)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流
+VER="0.1.0"
+DIR=".pot-runner/${VER}"
+if [ ! -d "${DIR}/PotRunner.app" ]; then
+  mkdir -p "${DIR}"
+  curl -fL "https://github.com/chexiongsheng/pot/releases/download/v${VER}/PotRunner-${VER}-macos.zip" -o "${DIR}/runner.zip"
+  unzip -o "${DIR}/runner.zip" -d "${DIR}"
+  xattr -dr com.apple.quarantine "${DIR}/PotRunner.app"
+fi
 ```
 
-若本机已安装并登录 `gh` CLI，也可直接：`gh release download --repo chexiongsheng/pot --pattern "PotRunner-*-win64.zip" -D .pot-runner`（macOS 将 `win64` 换为 `macos`）。
+若本机已安装并登录 `gh` CLI，也可直接：`gh release download v0.1.0 --repo chexiongsheng/pot --pattern "PotRunner-0.1.0-win64.zip" -D .pot-runner/0.1.0`（macOS 将 `win64` 换为 `macos`）。
 
 ### 3. 检查与创建游戏目录（核心流程）
 
 开发前，**先检查目标目录（默认当前目录）是否存在 `manifest.json`**：
-- 若**已有 `manifest.json`**：直接在该项目上继续开发（若缺少 `.pot/kits` 或 `.pot/types`，可分别执行 `pot-dev kits update <目录>` 与 `pot-dev types update <目录>` 拉取最新套件与 Runner API 类型声明）。
+- 若**已有 `manifest.json`**：直接在该项目上继续开发（若缺少 `.pot/kits` 或 `.pot/types`，或切换过 `pot-dev` 版本，可分别执行 `pot-dev kits update <目录>` 与 `pot-dev types update <目录>` 拉取与当前 `pot-dev` 版本 `v0.1.0` 匹配的套件与 Runner API 类型声明）。
 - 若**没有 `manifest.json`**：必须调用 `pot-dev init` 命令创建新项目。**先根据用户的游戏描述自动拟定项目信息并向用户确认**（至少包含 `id`、`name` 及目标目录，以及需要修改时的 `version`），用户确认后执行：
 
 ```bash
@@ -93,7 +109,7 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 
 `pot-dev init` 会自动生成合法、可直接编译且 IDE 类型可跳转的 TypeScript 项目：
 - `manifest.json`、`tsconfig.json`、默认入口 `src/plugins/game.tsx`、`data/coins.json`、`.gitignore`
-- 从 `https://github.com/chexiongsheng/pot/releases/latest` 下载最新官方套件到 `.pot/kits/`、Runner API `.d.ts` 类型声明到 `.pot/types/`
+- 按当前 `pot-dev` 自身版本号（`v0.1.0`）从 GitHub Releases 下载对应版本的官方套件到 `.pot/kits/`、Runner API `.d.ts` 类型声明到 `.pot/types/`
 - 生成 `.pot/tsconfig.base.json`（将 `@pot/core` 指向 `./types/index.d.ts`、`@pot/kit/*` 指向 `./kits/*`）与 `.pot/types.d.ts`
 
 `.pot/` 为自动生成目录，无需入库。
