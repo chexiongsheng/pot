@@ -33,6 +33,8 @@ pot 的游戏包是一个独立的 TypeScript 目录：`manifest.json` + `tsconf
 
 ### 1. 安装 `pot-dev` npm 包
 
+先运行 `pot-dev --version` 检查是否已安装；未安装时直接从 npm 安装（不要花时间在磁盘各目录搜源码）：
+
 ```bash
 npm install -g pot-dev
 pot-dev --version
@@ -42,6 +44,8 @@ pot-dev --version
 安装后可使用 `pot-dev`（别名 `pot`），要求 Node.js >= 20。
 
 ### 2. 下载当前平台对应的最新版本 Runner
+
+**说明**：`pot-dev check` 与 `pot-dev test` 是无画面检查，只能验证编译与模拟逻辑，**无法发现 3D 摆放错位、朝向翻转、光照/氛围缺失、UI 遮挡或准星偏差**。因此开发有画面的游戏时，**应先准备 Runner 并在开发完成后用 Runner 实机打开 + `pot-dev screenshot` 截图验收画面**（仅在无图形环境或用户明确跳过 Runner 时例外）。
 
 从 GitHub Releases 下载最新版预编译 Runner：
 - Releases 页面：`https://github.com/chexiongsheng/pot/releases`
@@ -100,11 +104,11 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 
 ### 1. 标准迭代顺序
 
-1. **先查再写**：`pot-dev blocks --dir <游戏目录> [关键字]`（加 `--name <名>` 查单项详情），确认系统、套件与游戏自写积木/预制件/界面标签，不要凭记忆猜字段。
-2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。
+1. **先查再写**：`pot-dev blocks --dir <游戏目录> [关键字]`（加 `--name <名>` 查单项详情），确认系统、套件与游戏自写积木/预制件/界面标签，不要凭记忆猜字段。需要看更多类型或套件源码时，**直接用文件读取工具一次性读项目的 `.pot/types/*.d.ts` 或 `.pot/kits/<套件>/*.ts`**，不要连续发几十条短 shell 命令逐行切片，也不要去翻 `node_modules/pot-dev/assets/dist/*.cjs` 等打包产物。
+2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。写 TS/JSON 文件一律使用 UTF-8 无 BOM（Windows 上**不要用 PowerShell `Set-Content` 写 JSON**，会带 BOM 导致 `pot-dev test` 报 JSON 解析错误）。
 3. **静态与求值校验**：`pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查）。
 4. **无画面自动化测试**：`pot-dev test <游戏目录>`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；改玩法后用 `--update` 写回哈希）。
-5. **Runner 实机验证**：
+5. **Runner 实机验证与截图验收（有桌面环境时强烈建议执行）**：即使提示词只提了 `check`/`test`/`web`，仍建议用 Runner 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）：
 
 ```bash
 # 启动 Dev Server（后台运行，默认端口 7788）
@@ -113,6 +117,9 @@ pot-dev dev
 # 确认连接并打开游戏
 pot-dev status
 pot-dev open <游戏目录>
+# 进局并截一张图肉眼验收画面（确认没有物体趴地/朝向错/缺少写实氛围等）
+pot-dev eval "ctx.world.emitUI('start')"
+pot-dev screenshot .pot/preview.png 1280
 ```
 
 改源码保存后 Runner 自动热重载，无需手动重载；常用调试命令：
@@ -144,7 +151,8 @@ pot-dev open <游戏目录>
 }
 ```
 
-`at` 是固定步号；`axis` 设后保持，直到下次修改；`emit` 仅在当步发送；`expect.vars` 按子集比对；运行中出现任意 `error` 日志即判失败。
+- `at` 是固定步号；`emit` 仅在当步发送；`down`/`up` 仅作用于动作（`actions`）；`expect.vars` 按子集比对；运行中出现任意 `error` 日志即判失败。
+- **重要：`axis` 设后每步持续保持，直到下一次 `axis` 覆盖它**（`up` 对轴无效！）。对于 `look` 这类**每步累加的增量轴**，想只转一次角度，**必须在下一步显式写 `{ "at": t+1, "axis": { "look": [0, 0] } }` 归零**，否则每步都会继续叠加直到顶到 `pitchLimit`（86°）。
 
 ### 3. 打包与静态网页发布（不经 Unity）
 
@@ -434,13 +442,15 @@ const level = (n: number, next: string): FlowStateDef => ({
 
 | 积木 | 主要字段（默认值） | 作用 |
 |---|---|---|
-| `shape` | `kind`（`'cube'`）、`color`（`'#ffffff'`）、`scale`（`1` 或 `[x,y,z]`） | 基本几何体：`cube`/`sphere`/`plane`/`cylinder`/`capsule`/`quad` 或 `mesh:模型名`；`shape.scale` 只缩外观，实体 `scale` 同时影响 `trigger`/`body` |
+| `shape` | `kind`（`'cube'`）、`color`（`'#ffffff'`）、`scale`（`1` 或 `[x,y,z]`） | 基本几何体：`cube`/`sphere`/`plane`/`cylinder`/`capsule`/`quad` 或 `mesh:模型名`；`shape.scale` 只缩外观，实体 `scale` 同时影响 `trigger`/`body`。**注意：`shape` 永远画在实体原点 `e.pos`（不随 `body.center` 偏移）**；`cylinder` 默认沿 Y 轴竖直（压扁做竖立圆靶需配 `rot={[90, 0, 0]}`）。纯逻辑实体直接不写 `shape`（不要写不存在的 `hidden` 属性） |
 | `spin` | `speed`（`90`，度/秒） | 绕 Y 轴自转 |
-| `trigger` | `radius`（`0.5`）、`box`（`null`，半尺寸 `[x,y,z]`） | 轻量重叠感应，驱动 `touch`，**不阻挡** `w.move` |
+| `trigger` | `radius`（`0.5`）、`box`（`null`，半尺寸 `[x,y,z]`） | 轻量重叠感应，**仅驱动 `touch`**，**不阻挡 `w.move`，也不会被 `w.raycast` / `gunFps` 命中** |
 | `lifetime` | `seconds`（`2`） | 到期自动 `w.destroy` |
 | `projectile` | `speed`（`10`）、`dir`（`[0,0,1]`，自动归一化） | 沿方向匀速飞行 |
 | `light` | `color`（`'#ffffff'`）、`intensity`（`1`）、`range`（`10`） | 点光源 |
-| `body` | `shape`（`'box'`/`'sphere'`/`'capsule'`）、`size`（`[1,1,1]` 全长）、`radius`（`0.5`）、`height`（`2`）、`center`（`[0,0,0]`）、`layer`（`'default'`）、`solid`（`true`） | 轴对齐碰撞体（不随实体旋转，乘实体 `scale`），供 `w.move`/`raycast`/`overlap` 使用；`solid: false` 不阻挡但可被射线/重叠/touch 命中 |
+| `body` | `shape`（`'box'`/`'sphere'`/`'capsule'`）、`size`（`[1,1,1]` 全长）、`radius`（`0.5`）、`height`（`2`）、`center`（`[0,0,0]`）、`layer`（`'default'`）、`solid`（`true`） | 轴对齐碰撞体（不随实体旋转，乘实体 `scale`），供 `w.move` / `w.raycast`（含 `gunFps`）/ `w.overlap` 使用；`solid: false` 不阻挡移动但可被射线/重叠/`touch` 命中。若用了 `body.center` 偏移碰撞盒，请确保对应可见实体放在同一高度或用自定义 `view` 对齐 |
+
+> **自定义 `view` 材质提示**：`ctx.scene.spawn({ material: { ... } })` 使用 **`smoothness`**（`0..1`，光滑度）和 `metallic`（`0..1`），**没有 `roughness` 字段**。
 
 #### 自定义积木（`defineBlock`）
 
@@ -565,7 +575,8 @@ const BigCoin = definePrefab('bigCoin', {
   - `<canvas w={...} h={...} draw={(d, box) => ...}>`：自绘区（准星、罗盘、进度环、渐变遮罩）；`box` 为 `{ x, y, w, h, alpha }`。`d` 支持 `rect`、`border`、`gradient(x,y,w,h,stops,{angle,alpha,radius})`、`line`、`arc(cx,cy,r,color,thickness,start,sweep,alpha)`、`text`、`measure`、`image`、`clip`/`unclip`、`hex`。
 
 **布局属性**：
-- 通用：`key`（列表必填，焦点与滚动位置按 key 路径记）、`at`（**只对最外层有效**：九宫格名如 `'center'`/`'top-left'`/`'top-right'`/`'bottom-center'` 或 `[x, y]`）、`w`/`h`（像素或百分比 `'100%'`）、`grow`、`pad`（单数、`[上下,左右]` 或 `[上,右,下,左]`）、`hidden`、`opacity`（累乘到子节点）。
+- **通用**：`key`（列表必填，焦点与滚动位置按 key 路径记）、`at`（**只对最外层有效**，缺省锚在左上角：九宫格名如 `'center'`/`'top-left'`/`'top-right'`/`'bottom-center'` 或 `[x, y]`）、`w`/`h`（像素或百分比 `'100%'`）、`grow`、`pad`（单数、`[上下,左右]` 或 `[上,右,下,左]`）、`hidden`、`opacity`（累乘到子节点）。
+- **读取实体积木状态与播放表现音效**：`ui(w, ui)` 中可直接读 `const gun = w.query('player')[0]?.b.gunFps`（不必专写积木拷贝进 `w.vars`，仅当 `tests/*.json` 需用 `expect.vars` 断言某字段时才同步）；也可用 `ui.local` 记录上一次命中序号并直接调用 `ui.audio.play(sfx('hit'))` 播放短音效。
 - 容器：`gap`、`align`（交叉轴 `start`/`center`/`end`/`stretch`）、`justify`（主轴 `start`/`center`/`end`/`between`）。
 
 **常用界面模式**：
@@ -603,7 +614,23 @@ if (w.flow.state === 'paused' && ui.input.pressed('escape')) {
 | `harbor` | `import harbor, { Harbor, harborGunEnv } from '@pot/kit/harbor'`（依赖 `realistic`，完整港口地图） | 场景组件 `<Harbor />`、积木 `harborLook`/`harborStatics`、变量 `harborRelays`；子模块 `@pot/kit/harbor/physics` 导出 `harborGround()` |
 | `mech` | `import mech, { mechClear, mechHit, mechHear } from '@pot/kit/mech'`（依赖 `fps`+`realistic`，机械敌人） | 预制件 `gull`/`hound`/`bolt`/`boom`（用 `w.spawn('gull', {...})` 生成）；积木 `mechFoe`/`mechGull`/`mechHound`/`mechBolt`/`mechBoom`；变量 `mechFrozen`/`mechHostile`/`mechTokenGap`；向外发 `mechAlert`/`mechHurt` |
 
-**写实环境示例（`realistic` 套件）**：
+**`fps` 套件高频速查（避免重复翻源码）**：
+- **视角与 `look` 轴数学（`moveFps`）**：每步按 `k = 2 * sensitivity * (ads > 0.5 ? adsLook : 1)` 更新：`yaw = (yaw + look.x * k) % 360`、`pitch = clamp(pitch - look.y * k, -pitchLimit, pitchLimit)`。前向向量 `forward(yaw, pitch)` 的 `y = -sin(pitch)`，即 **`pitch > 0` 朝下、`look.y < 0` 朝下**；写 `tests/*.json` 瞄准脚本时，单步转 `θ` 度需传 `look.y = -θ / (2 * sensitivity)`，并务必在下一步设 `axis: { look: [0, 0] }` 归零。
+- **射线命中与 `gunHit`（`gunFps`）**：默认 `hitscan: 'world'` 用 `w.raycast` 检测**挂了 `body` 积木的实体**（`trigger` 不会被击中；不挡人的靶子写 `body={{ ..., solid: false }}`）。命中后发出 `gunHit`，载荷为 `{ entity, target, weak, point, normal, dir, damage, shot }`；**`fps` 套件不自动扣血**，由游戏 `<rule on="gunHit">` 决定计分或调用 `damage(w, hit.target, hit.damage, hit.entity)`。`world` 模式下 `hit.weak` 恒为 `false`，区分爆头可给弱点部位单独放带 `tags: ['target', 'weak']` 和 `body` 的实体（在规则里判断 `hit.weak || hit.target.tags.includes('weak')`），或改用 `hitscan: 'view'`。常用状态字段：`mag`、`reserve`、`reloading`、`ads`、`spread`、`shots`、`reloads`。
+- **准星与命中标记（`@pot/kit/fps/hud`）**：
+  ```tsx
+  <canvas at="center" w={240} h={240} draw={(d, b) => drawCrosshair(d, {
+    cx: b.x + b.w / 2, cy: b.y + b.h / 2,
+    gap: crosshairGap(gun.spread, 74, ui.height),
+    ads: gun.ads,
+    marker: hitAge < 0.18 ? { age: hitAge, kill: false, weak: lastWeak } : null,
+    alpha: b.alpha,
+  })} />
+  ```
+
+**写实环境与音效速查（`realistic` 套件）**：
+- **必挂 `atmosphere`**：用 `realistic` 做写实画面时，场景中**必须放 `<entity key="env" atmosphere={{ preset: 'dusk' | 'overcast' | 'night' }} />`**，否则只有 `<stage>` 的纯色背景、没有写实天空/雾/后处理。
+- **内置合成音效（`sfx`）**：实体挂了 `viewGun` 或 `viewFeedback` 时 `enter` 已自动调用 `registerSfx(ctx)`（未挂时在 `defineGame.load(ctx)` 中调一次 `registerSfx(ctx)`）；`sfx(name)` 可用名称：`shot`、`dry`、`reload`、`bolt`、`hit`、`kill`、`impact`、`water`、`hurt`、`step`、`land`、`explode`、`thunder`、`thunderNear`、`tension`。
 
 ```tsx
 <entity key="env" atmosphere={{ preset: 'night', reflection: 0.5 }} />

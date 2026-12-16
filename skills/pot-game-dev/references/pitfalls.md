@@ -250,3 +250,30 @@
 - 物理：convex 碰撞体按双面网格处理（不求凸包）。
 - 浏览器要求用户手势后才能出声、锁指针：第一次点击前没有声音，`cursor(true)` 会在下一次点击画布时生效。
 - 触屏与 Unity 一致：第一根手指当 `mouse0`（拖动计入 `look`），左侧按下的手指是 `move` 浮动摇杆；手机没有指针锁，触屏时 `cursor()` 返回游戏最近一次请求的状态，所以“`cursor() !== 想要的` 就再调一次”的写法不会每帧重复请求。开火、跳跃、暂停等屏幕按钮用 `controls.touch` 配（见 `SKILL.md`“按键与触屏”），不要自己在界面里画。按钮缺省只在锁定鼠标时显示（`show: 'lock'`），菜单里放开鼠标后按钮隐藏，手指照常点界面。只在特定时机出现的按钮（交互、拾取）写 `hidden: true`，在界面组件里每帧调 `ui.input.touchButton(名字, 条件)`；组件有提前 `return` 时，调用要放在 `return` 之前，否则按钮会停在上一帧的状态。
+
+## 高层 DSL、套件与无画面测试
+
+### `gunFps` 射线命中永远为 0（只挂了 `trigger` 没挂 `body`）
+- 现象：朝靶子开火没有触发 `gunHit`，`pot-dev test` 里命中次数始终为 0。
+- 原因：`gunFps` 默认 `hitscan: 'world'` 调用 `w.raycast`，只检测挂了 `body` 积木的实体；`trigger` 仅用于 `touch` 重叠，不进射线检测。
+- 做法：可被射击但不阻挡玩家移动的目标挂 `body={{ shape: 'box' | 'sphere', ..., solid: false }}`。
+
+### `tests/*.json` 里设置 `axis.look` 后视角顶到极限（86°）
+- 现象：测试脚本里设了一次 `axis: { look: [0, -7] }`（甚至尝试用 `up: ["look"]` 取消），结果 `pitch` 几步就飙到 `pitchLimit`（86°），完全打偏。
+- 原因：`axis` 设后每步保持，`up` 只对 `actions` 有效；而 `moveFps` 每步把 `look.y * 2 * sensitivity` 从 `pitch` 里减去，持续叠加。
+- 做法：只转一步时，在下一拍显式归零 `{ "at": t+1, "axis": { "look": [0, 0] } }`；且注意 `k = 2 * sensitivity`，单步转 `θ` 度应设 `look.y = -θ / (2 * sensitivity)`（`pitch > 0` 为向下看）。
+
+### `shape` 趴在地上，与 `body.center` 错位
+- 现象：`pot-dev test` 射线能命中空中 `y=1.6` 的弱点，但进 Runner 画面发现靶面/弱点球趴在地面 `y=0`，或圆柱靶面水平躺着。
+- 原因：`shape` 永远画在实体原点 `e.pos`，不受 `body.center` 偏移影响；`cylinder` 默认沿 Y 轴竖直，压扁后是水平圆盘。
+- 做法：需要把外观和碰撞对齐到目标高度时，直接把实体 `at` 放到对应高度（如 `[x, 1.6, z]`）并让 `body.center` 为 `[0, 0, 0]`，或在自定义 `view` 里偏移；竖立圆靶加 `rot={[90, 0, 0]}`；并养成用 Runner + `pot-dev screenshot` 验收画面的习惯。
+
+### 用了 `realistic` 套件但画面没有写实氛围
+- 现象：引入了 `kits: [fps, realistic]`，但场景仍是 `<stage>` 的纯色背景。
+- 做法：场景树中必须放入 `<entity key="env" atmosphere={{ preset: 'dusk' | 'overcast' | 'night' }} />`。
+
+### PowerShell `Set-Content` 写的 `tests/*.json` 报 JSON 解析错误
+- 现象：`pot-dev test` 报 `Unexpected token ... is not valid JSON`。
+- 原因：Windows PowerShell 5.1 的 `Set-Content -Encoding UTF8` 默认写入 UTF-8 BOM。
+- 做法：用文件写入工具或 Node 脚本写 UTF-8 无 BOM 文件。
+
