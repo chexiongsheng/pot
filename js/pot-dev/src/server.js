@@ -364,6 +364,19 @@ class DevServer {
         })
         if (url.pathname === '/call') return send(200, await this.call(body, body.timeout ?? 30000))
         if (url.pathname === '/open') return send(200, await this.open(body.target, body))
+        if (url.pathname === '/shutdown') {
+          const remote = String(req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '')
+          if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '') {
+            return send(403, { ok: false, error: '仅允许本机关闭 Dev Server' })
+          }
+          send(200, { ok: true, stopping: true, port: this.port })
+          setTimeout(() => {
+            this.close().finally(() => {
+              if (this.onShutdown) this.onShutdown()
+            })
+          }, 20)
+          return
+        }
       }
       send(404, { ok: false, error: `未知接口 ${req.method} ${url.pathname}` })
     } catch (error) {

@@ -20,13 +20,13 @@ pot-dev init my-game --id pot.my-game --name "My Game"
 pot-dev kits update my-game              # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/kits
 pot-dev types update my-game             # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/types（Runner API .d.ts）
 
-pot-dev dev                              # 启动 Dev Server（默认 ws://127.0.0.1:7788/runner）
+pot-dev dev --daemon                     # 在后台启动 Dev Server 并立即返回（默认 ws://127.0.0.1:7788/runner；dev stop 关闭，dev status 查看）
 pot-dev open <游戏目录|.potg|URL>         # 让已连接的 Runner 打开游戏
 pot-dev status                           # 查看 Runner 连接状态与最近一次热重载结果
 pot-dev logs [--follow] [--level error]  # 查看 Runner 与 Dev Server 日志
 pot-dev blocks [--dir 游戏目录] [关键字]  # 列出系统、套件与游戏自写的积木、预制件、界面标签
 pot-dev check <游戏目录>                  # 试打包 + 无画面求值 + 生成类型 + tsc 类型检查
-pot-dev test <游戏目录> [--update]        # 无画面运行 tests/*.json 测试脚本
+pot-dev test [游戏目录] [脚本或关键字] [--verbose] [--update]  # 无画面运行 tests/*.json（支持单测过滤与终态诊断）
 pot-dev web <游戏目录> [输出目录]          # 构建可静态托管的网页版本（不经 Unity）
 pot-dev pack <游戏目录> [输出.potg]        # 打包为 .potg 游戏包
 pot-dev screenshot [out.png] [宽度]       # 截取 Runner 当前画面
@@ -35,4 +35,4 @@ pot-dev profile [秒=3] [--focus 名字]     # 连接 Runner 的 V8 inspector �
 pot-dev mcp [--port 7788]                # 以 stdio MCP 方式暴露调试工具
 ```
 
-完整命令清单请运行 `pot-dev help`。
+完整命令清单请运行 `pot-dev help`，单项用法请运行 `pot-dev <子命令> --help`。

@@ -7,12 +7,14 @@
  *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应官方 kits 到 <游戏目录>/.pot/kits 并刷新 tsconfig 引用
  *   pot-dev types update [游戏目录] [--types-url <URL>]
  *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应 Runner API .d.ts 到 <游戏目录>/.pot/types 并刷新 tsconfig 引用
- *   pot-dev dev [--port 7788] [--root 目录]      启动 Dev Server（AI ↔ Runner 通道；/files/ 提供 root 下的文件给手机 Runner）
+ *   pot-dev dev [--daemon | start | stop | status] [--port 7788] [--root 目录]
+ *                                                启动/管理 Dev Server（AI ↔ Runner 通道；加 --daemon 或 dev start 在后台启动并立即返回；dev stop 关闭；/files/ 提供 root 下的文件给手机 Runner）
  *   pot-dev open <游戏目录|.potg|URL> [--reset]   让已连接的 Runner 打开游戏（--reset 清空存档）
  *   pot-dev restart [--reset]                    冷重启当前游戏（默认保留 state）
  *   pot-dev check <游戏目录>                      试打包 + 求值校验（defineGame 游戏）+ 生成 .pot/types.d.ts + tsc 类型检查
  *   pot-dev types <游戏目录>                      只生成 .pot/types.d.ts（游戏自写积木的属性、vars 的类型）
- *   pot-dev test [游戏目录] [--update]            在无画面宿主上跑 tests/*.json（没有时跑冒烟），--update 写回 World 哈希
+ *   pot-dev test [游戏目录] [测试文件或关键字] [--filter <过滤>] [--verbose] [--update] [--json]
+ *                                                在无画面宿主上跑 tests/*.json（没有时跑冒烟）；支持单测过滤、--verbose 输出终态 vars/实体/日志、--update 写回 World 哈希
  *   pot-dev record start [--reset] | record stop <文件.json> [--name 名字]
  *                                                在 Runner 里录制指令，停止时写成 pot-dev test 的脚本（--reset 先清空存档重开）
  *   pot-dev blocks [关键字] [--name 名字] [--dir 游戏目录] [--json]
@@ -36,6 +38,7 @@
  *   pot-dev profile [秒=3] [--focus 函数名或 文件:行] [--top 25] [--out profile.cpuprofile] [--inspect 9229] [--host IP] [--json]
  *                                                连 Runner 的 V8 inspector 采 JS CPU profile（Runner 需以 -potJsDebug=9229 启动），
  *                                                汇总自身/包含耗时、库内耗时按项目调用方归并，同时跑 pot-dev perf 给出每帧毫秒
+ *   pot-dev <子命令> --help                      查看对应子命令用法与示例
  *
  * Runner 不依赖 Dev Server：直接运行 PotRunner.exe <游戏目录>（macOS 为 PotRunner.app）即可试玩，改源码自动热重载。
  */
@@ -43,14 +46,106 @@ const fs = require('fs')
 const path = require('path')
 const { client } = require('./src/client')
 
-const BOOLEAN_FLAGS = new Set(['force', 'skip-kits', 'skip-types', 'reset', 'update', 'follow', 'json', 'save'])
+const BOOLEAN_FLAGS = new Set([
+  'force', 'skip-kits', 'skip-types', 'reset', 'update',
+  'follow', 'json', 'save', 'daemon', 'verbose', 'quiet', 'help',
+])
+
+const COMMAND_HELP = {
+  init: [
+    '用法：pot-dev init [目录] [--id <游戏ID>] [--name <游戏名>] [--version 0.1.0] [--api-version 0.1] [--plugin game] [--force] [--skip-kits] [--skip-types]',
+    '说明：新建 pot 游戏项目并按当前 pot-dev 版本自动下载对应 kits 与 Runner API .d.ts。缺 --id / --name 且在交互终端时进入问答模式。',
+    '示例：pot-dev init ./my-game --id pot.my-game --name "My Game"',
+  ].join('\n'),
+  kits: [
+    '用法：pot-dev kits update [游戏目录] [--kits-url <URL>]',
+    '说明：按当前 pot-dev 版本从 GitHub Releases 下载/更新官方套件到 <游戏目录>/.pot/kits。',
+  ].join('\n'),
+  types: [
+    '用法：pot-dev types [游戏目录] | pot-dev types update [游戏目录] [--types-url <URL>]',
+    '说明：默认生成游戏的 .pot/types.d.ts；加 update 时按当前 pot-dev 版本重新下载 Runner API .d.ts 到 .pot/types。',
+  ].join('\n'),
+  dev: [
+    '用法：pot-dev dev [--daemon | start | stop | status] [--port 7788] [--root 目录] [--quiet]',
+    '说明：启动或管理 AI ↔ Runner 之间的 Dev Server。',
+    '  pot-dev dev --daemon / start  在后台启动（若端口已在运行则直接复用），就绪后立即返回 JSON 并退出（AI/脚本首选）',
+    '  pot-dev dev stop              停止指定端口上的 Dev Server',
+    '  pot-dev dev status            检查指定端口上的 Dev Server 是否运行',
+    '  pot-dev dev                   前台阻塞运行（仅适合人工在独立终端窗口运行）',
+  ].join('\n'),
+  open: [
+    '用法：pot-dev open <游戏目录|.potg|URL> [--reset] [--port 7788]',
+    '说明：让已连接的 Runner 打开指定游戏；加 --reset 清空该游戏存档。',
+  ].join('\n'),
+  restart: [
+    '用法：pot-dev restart [--reset] [--port 7788]',
+    '说明：冷重启 Runner 当前游戏；默认保留 state，加 --reset 清空 state 与存档。',
+  ].join('\n'),
+  check: [
+    '用法：pot-dev check [游戏目录]',
+    '说明：执行试打包、可移植全局对象检查、defineGame 无画面逐状态求值、生成 .pot/types.d.ts 与 tsc 类型检查（不需要 Runner）。',
+  ].join('\n'),
+  test: [
+    '用法：pot-dev test [游戏目录] [测试文件或关键字] [--filter <过滤>] [--verbose] [--update] [--json]',
+    '说明：在无画面宿主上运行 tests/*.json（无脚本时跑 300 步冒烟）。',
+    '  单个测试：pot-dev test . tests/aim.json  或  pot-dev test tests/aim.json  或  pot-dev test . aim',
+    '  终态诊断：加 --verbose 输出终态 flow、完整 vars、实体列表与运行日志；失败时默认附带精简 flow/vars',
+    '  更新哈希：加 --update 在断言通过后将新 World 哈希写回测试文件',
+  ].join('\n'),
+  record: [
+    '用法：pot-dev record start [--reset] | pot-dev record stop <文件.json> [--name 名字] | pot-dev record status',
+    '说明：在 Runner 中录制玩家操作并保存为 pot-dev test 可回放的 JSON 测试脚本。',
+  ].join('\n'),
+  blocks: [
+    '用法：pot-dev blocks [关键字] [--name <精确名字>] [--dir <游戏目录>] [--json]',
+    '说明：列出系统级、套件与游戏自写的积木、预制件、界面标签和内置节点（不需要 Runner）。',
+  ].join('\n'),
+  eject: [
+    '用法：pot-dev eject --kit <套件名> [游戏目录]',
+    '说明：把官方套件复制到游戏的 src/kits/<套件名>/ 并自动改写 import 路径。',
+  ].join('\n'),
+  build: '用法：pot-dev build <游戏目录> <输出目录>',
+  pack: '用法：pot-dev pack <游戏目录> [输出.potg]',
+  web: '用法：pot-dev web <游戏目录> [输出目录]',
+  mcp: '用法：pot-dev mcp [--port 7788]',
+  status: '用法：pot-dev status [--port 7788]',
+  logs: '用法：pot-dev logs [--since <sn>] [--level debug|info|warn|error] [--limit 200] [--follow] [--port 7788]',
+  reload: '用法：pot-dev reload <单元名...>',
+  eval: [
+    '用法：pot-dev eval "<JS代码>" [--port 7788]',
+    '说明：在 Runner JS 运行时执行代码。可用变量：runtime、ctx（根上下文）、pot。',
+    '注意：单表达式直接返回值；含分号/const 等多语句时必须显式 return（或包在 (() => { ... })() 中），否则返回 null。',
+    '示例：pot-dev eval "ctx.world.emitUI(\'start\')"',
+  ].join('\n'),
+  state: '用法：pot-dev state [keys|get|set|reset] [key] [json]',
+  query: '用法：pot-dev query [info|objects|data|cache|modules|world|tree] [unit|筛选|挂载]',
+  world: '用法：pot-dev world set <key路径> <补丁JSON> [--mount game] [--save] | world clear [--mount game] [--save] | world list',
+  block: '用法：pot-dev block verify <积木名> [--test tests/x.json] [--steps 600] [--tolerance 1e-9]',
+  time: [
+    '用法：pot-dev time [get | pause | resume | step <帧数> | scale <倍率>] [--port 7788]',
+    '说明：控制系统时钟。step <n> 会暂停并精确推进 n 个固定步；在 pause 状态下触发 emitUI/goto 后需配合 time step 1 生效。',
+  ].join('\n'),
+  input: [
+    '用法：',
+    '  pot-dev input axis <轴名> <x> <y> [持续帧数]',
+    '  pot-dev input key <动作名> [down|up|tap]',
+    '  pot-dev input text <文字>    （\\n 为回车、\\b 为退格）',
+    '  pot-dev input clear',
+    '示例：pot-dev input key fire tap  |  pot-dev input axis move 0 1 30',
+  ].join('\n'),
+  screenshot: '用法：pot-dev screenshot [输出文件.png] [宽度=640] [--port 7788]',
+  perf: '用法：pot-dev perf [秒=3] [--json] [--port 7788]',
+  profile: '用法：pot-dev profile [秒=3] [--focus 函数名或文件:行] [--top 25] [--out profile.cpuprofile] [--inspect 9229] [--host IP] [--json]',
+}
 
 function parseArgs(argv) {
   const args = []
   const flags = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a.startsWith('--')) {
+    if (a === '-h') {
+      flags.help = true
+    } else if (a.startsWith('--')) {
       const body = a.slice(2)
       const eq = body.indexOf('=')
       if (eq >= 0) {
@@ -67,6 +162,42 @@ function parseArgs(argv) {
     }
   }
   return { args, flags }
+}
+
+/**
+ * 解析 pot-dev test 的位置参数：
+ * - `pot-dev test` → dir=cwd, filter=null
+ * - `pot-dev test <dir> [filter]` → dir=<dir>, filter=[filter]
+ * - `pot-dev test tests/aim.json` → 自动向上定位含 manifest.json 的游戏目录，filter='tests/aim.json'
+ */
+function resolveTestArgs(args, flags, cwd = process.cwd()) {
+  const explicitFilter = flags.filter && flags.filter !== true ? String(flags.filter) : undefined
+  if (!args.length) {
+    return { dir: path.resolve(cwd, flags.dir ?? '.'), filter: explicitFilter }
+  }
+  const first = path.resolve(cwd, args[0])
+  const looksLikeJsonFile = args[0].endsWith('.json') || (fs.existsSync(first) && fs.statSync(first).isFile())
+  if (looksLikeJsonFile && !fs.existsSync(path.join(first, 'manifest.json'))) {
+    let cur = path.dirname(first)
+    let foundDir = null
+    while (true) {
+      if (fs.existsSync(path.join(cur, 'manifest.json'))) {
+        foundDir = cur
+        break
+      }
+      const parent = path.dirname(cur)
+      if (parent === cur) break
+      cur = parent
+    }
+    return {
+      dir: path.resolve(cwd, flags.dir ?? foundDir ?? '.'),
+      filter: explicitFilter ?? first,
+    }
+  }
+  return {
+    dir: path.resolve(cwd, flags.dir ?? args[0]),
+    filter: explicitFilter ?? args[1],
+  }
 }
 
 function print(value) {
@@ -88,7 +219,7 @@ async function readTestScript(api, file) {
   }
   const hit = candidates.find((f) => fs.existsSync(f))
   if (!hit) throw new Error(`找不到测试脚本 ${file}（找过：${candidates.join('、')}）`)
-  return JSON.parse(fs.readFileSync(hit, 'utf8'))
+  return JSON.parse(fs.readFileSync(hit, 'utf8').replace(/^\uFEFF/, ''))
 }
 
 function parseValue(text) {
@@ -96,11 +227,24 @@ function parseValue(text) {
   try { return JSON.parse(text) } catch { return text }
 }
 
+function formatBriefJson(obj, maxLen = 280) {
+  const s = JSON.stringify(obj)
+  return s.length > maxLen ? s.slice(0, maxLen) + '…' : s
+}
+
 async function main() {
   const [command = 'help', ...rest] = process.argv.slice(2)
   const { args, flags } = parseArgs(rest)
   const port = Number(flags.port ?? process.env.POT_PORT ?? 7788)
   const api = client(port)
+
+  if (flags.help && !['help', '--help', '-h'].includes(command)) {
+    const canonical = command === 'new' || command === 'create' ? 'init' : command
+    if (COMMAND_HELP[canonical]) return print(COMMAND_HELP[canonical])
+    const text = fs.readFileSync(__filename, 'utf8')
+    const doc = /\/\*\*([\s\S]*?)\*\//.exec(text)[1].replace(/^ \* ?/gm, '')
+    return print(doc.trim())
+  }
 
   switch (command) {
     case 'version':
@@ -141,9 +285,23 @@ async function main() {
       return exitBy(res)
     }
     case 'dev': {
+      const sub = args[0]
+      if (flags.daemon || sub === 'start') {
+        const { startDaemon } = require('./src/daemon')
+        return exitBy(await startDaemon({ cliPath: __filename, port, root: path.resolve(flags.root ?? '.') }))
+      }
+      if (sub === 'stop') {
+        const { stopDaemon } = require('./src/daemon')
+        return exitBy(await stopDaemon(port))
+      }
+      if (sub === 'status') {
+        const { daemonStatus } = require('./src/daemon')
+        return exitBy(await daemonStatus(port))
+      }
       const { DevServer } = require('./src/server')
-      if (args[0]) console.log('提示：Dev Server 不再需要游戏路径。启动后用 pot-dev open <游戏目录> 让 Runner 打开游戏')
+      if (sub) console.log('提示：Dev Server 不再需要游戏路径。启动后用 pot-dev open <游戏目录> 让 Runner 打开游戏')
       const server = new DevServer({ root: path.resolve(flags.root ?? '.'), port, quiet: !!flags.quiet })
+      server.onShutdown = () => process.exit(0)
       await server.start()
       const stop = () => server.close().finally(() => process.exit(0))
       process.on('SIGINT', stop)
@@ -163,11 +321,32 @@ async function main() {
     }
     case 'test': {
       const { testGame } = require('./src/gametest')
-      const result = await testGame(path.resolve(args[0] ?? '.'), { update: !!flags.update })
+      const { dir, filter } = resolveTestArgs(args, flags)
+      const verbose = !!flags.verbose
+      const result = await testGame(dir, { update: !!flags.update, filter, verbose })
       if (flags.json || result.error) return exitBy(result)
       for (const r of result.results) {
         console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.file ? `（${r.file}）` : ''}${r.hash ? `  tick ${r.tick}  hash ${r.hash}` : ''}`)
         for (const f of r.failures) console.log(`     ${f}`)
+        if (verbose) {
+          if (r.flow !== undefined) console.log(`     flow: ${r.flow}`)
+          if (r.vars) console.log(`     vars: ${JSON.stringify(r.vars)}`)
+          if (r.entities) {
+            console.log(`     entities (${r.entities.length}/${r.entityCount}):`)
+            for (const e of r.entities) {
+              const label = e.name || e.prefab || `#${e.id}`
+              const tags = e.tags?.length ? ` [${e.tags.join(',')}]` : ''
+              const bKeys = Object.keys(e.b ?? {})
+              console.log(`       #${e.id} ${label}${tags} at=${JSON.stringify(e.pos)} rot=${JSON.stringify(e.rot)}${bKeys.length ? ` b=${JSON.stringify(e.b)}` : ''}`)
+            }
+          }
+          if (r.logs?.length) {
+            console.log(`     logs (${r.logs.length}):`)
+            for (const l of r.logs) console.log(`       [${l.level}] ${l.text}`)
+          }
+        } else if (!r.ok && r.vars) {
+          console.log(`     终态：flow=${r.flow ?? '?'}  vars=${formatBriefJson(r.vars)}（加 --verbose 查看完整实体与日志）`)
+        }
       }
       console.log(result.ok ? `全部通过（${result.results.length}）` : '有失败')
       process.exitCode = result.ok ? 0 : 1
@@ -270,8 +449,11 @@ async function main() {
     }
     case 'reload':
       return exitBy(await api.call({ type: 'reload', units: args }))
-    case 'eval':
-      return exitBy(await api.call({ type: 'eval', code: args.join(' ') }))
+    case 'eval': {
+      const code = args.join(' ').trim()
+      if (!code) return exitBy({ ok: false, error: COMMAND_HELP.eval })
+      return exitBy(await api.call({ type: 'eval', code }))
+    }
     case 'state': {
       const [action = 'keys', key, value] = args
       return exitBy(await api.call({ type: 'state', action, key, value: parseValue(value) }))
@@ -319,7 +501,8 @@ async function main() {
       if (action === 'axis') return exitBy(await api.call({ type: 'input', action, name, x: +a, y: +b, frames: c ? +c : 0 }))
       if (action === 'key') return exitBy(await api.call({ type: 'input', action, name, mode: a ?? 'tap' }))
       if (action === 'text') return exitBy(await api.call({ type: 'input', action, text: String(name ?? '').replace(/\\n/g, '\n').replace(/\\b/g, '\b') }))
-      return exitBy(await api.call({ type: 'input', action: action ?? 'clear' }))
+      if (!action || action === 'clear') return exitBy(await api.call({ type: 'input', action: 'clear' }))
+      return exitBy({ ok: false, error: `未知 input 子命令：${action}\n${COMMAND_HELP.input}` })
     }
     case 'screenshot': {
       const out = path.resolve(args[0] ?? 'screenshot.png')
@@ -347,4 +530,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { parseArgs }
+module.exports = { parseArgs, resolveTestArgs, COMMAND_HELP }

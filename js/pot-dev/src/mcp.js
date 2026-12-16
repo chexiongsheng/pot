@@ -20,7 +20,7 @@ const tools = [
   { name: 'pot_state', description: '读写 state。action: keys | get | set | reset', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['keys', 'get', 'set', 'reset'] }, key: { type: 'string' }, value: {} } } },
   { name: 'pot_blocks', description: '列出积木、预制件、界面标签、内置节点、套件（名字、层、一句话说明、属性及缺省值；套件给出用法与是否已引入，未引入套件里的积木标 available），不需要 Runner。dir 为游戏目录（缺省只列系统级与套件）；keyword 按名字和说明过滤；name 取单项', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, keyword: { type: 'string' }, name: { type: 'string' } } } },
   { name: 'pot_eject', description: '把套件 kits/<kit> 复制进游戏的 src/kits/<kit>/，并把游戏源码里的 @pot/kit/<kit> 改成相对路径；之后副本归游戏所有，可随意改', inputSchema: { type: 'object', properties: { kit: { type: 'string' }, dir: { type: 'string', description: '游戏目录绝对路径' } }, required: ['kit', 'dir'] } },
-  { name: 'pot_test', description: '在无画面宿主上跑游戏的 tests/*.json（没有时跑冒烟测试），不需要 Runner。update 为真时写回 World 哈希', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, update: { type: 'boolean' } }, required: ['dir'] } },
+  { name: 'pot_test', description: '在无画面宿主上跑游戏的 tests/*.json（没有时跑冒烟测试），不需要 Runner。支持 filter（单个脚本路径或关键字）、verbose（输出终态 vars/实体/日志）与 update（写回 World 哈希）', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, filter: { type: 'string', description: '单个测试脚本路径或名称关键字（可选）' }, verbose: { type: 'boolean', description: '是否输出终态 vars、实体列表与日志' }, update: { type: 'boolean' } }, required: ['dir'] } },
   { name: 'pot_record', description: '在 Runner 里录制指令。action: start | stop | status；stop 返回 { steps, input, expect }，可直接存成 tests/*.json', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'stop', 'status'] } }, required: ['action'] } },
   { name: 'pot_query', description: '查询运行时。what: info（总体）| objects（场景对象，可按 unit 过滤）| data（数据文件依赖）| cache | modules（源码模块依赖图）| world（tick、流程、vars、实体；unit 作为标签或预制件筛选）| tree（场景树视图：key 路径、属性、源位置；unit 作为挂载 id）', inputSchema: { type: 'object', properties: { what: { type: 'string', enum: ['info', 'objects', 'data', 'cache', 'modules', 'world', 'tree'] }, unit: { type: 'string' } } } },
   { name: 'pot_world', description: '运行期按 key 路径改场景属性（写法同标签属性）。action: set（path、patch）| clear | list；mount 缺省 game；save 为真时写进游戏的 data/overrides.json（覆盖层）', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['set', 'clear', 'list'] }, path: { type: 'string' }, patch: { type: 'object' }, mount: { type: 'string' }, save: { type: 'boolean' } }, required: ['action'] } },
@@ -56,7 +56,7 @@ async function callTool(api, name, args = {}) {
       return { ok: true, data: items.filter((i) => (!args.name || i.name === args.name) && (!word || i.name.toLowerCase().includes(word) || String(i.about).toLowerCase().includes(word))) }
     }
     case 'pot_eject': return require('./eject').ejectKit(args.kit, require('path').resolve(args.dir))
-    case 'pot_test': return require('./gametest').testGame(require('path').resolve(args.dir), { update: !!args.update })
+    case 'pot_test': return require('./gametest').testGame(require('path').resolve(args.dir), { update: !!args.update, filter: args.filter, verbose: !!args.verbose })
     case 'pot_record': return api.call({ type: 'record', action: args.action })
     case 'pot_query': return api.call({ type: 'query', ...args })
     case 'pot_world': return api.call({ type: 'world', ...args })
@@ -69,7 +69,7 @@ async function callTool(api, name, args = {}) {
           const status = await api.status().catch(() => null)
           if (status?.game?.dir) file = path.resolve(status.game.dir, file)
         }
-        script = JSON.parse(fs.readFileSync(file, 'utf8'))
+        script = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
       }
       return api.call({ type: 'verify', block: args.block, script, steps: args.steps, tolerance: args.tolerance, timeout: 600000 })
     }

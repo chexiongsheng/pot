@@ -284,4 +284,136 @@ test('stamp-skill.js 按 pot-dev 版本替换 SKILL.md 占位符，且保留游�
   })
 })
 
+test('pot-dev 子命令支持 --help / -h 且 input 未知子命令直接本地报错', () => {
+  const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+  const helpInput = spawnSync(process.execPath, [cliPath, 'input', '--help'], { encoding: 'utf8' })
+  assert.equal(helpInput.status, 0, helpInput.stderr)
+  assert.match(helpInput.stdout, /input key <动作名>/)
+
+  const helpTest = spawnSync(process.execPath, [cliPath, 'test', '-h'], { encoding: 'utf8' })
+  assert.equal(helpTest.status, 0, helpTest.stderr)
+  assert.match(helpTest.stdout, /--verbose/)
+
+  const helpDev = spawnSync(process.execPath, [cliPath, 'dev', '--help'], { encoding: 'utf8' })
+  assert.equal(helpDev.status, 0, helpDev.stderr)
+  assert.match(helpDev.stdout, /--daemon/)
+
+  const badInput = spawnSync(process.execPath, [cliPath, 'input', 'down', 'fire'], { encoding: 'utf8' })
+  assert.equal(badInput.status, 1)
+  assert.match(badInput.stdout, /未知 input 子命令：down/)
+  assert.match(badInput.stdout, /input key <动作名>/)
+})
+
+test('pot-dev test 支持 UTF-8 BOM 容错、单文件/关键字过滤、自动推导目录及 --verbose / 失败终态诊断', async () => {
+  await withTemp(async (tmp) => {
+    const src = path.resolve(__dirname, '../../games/hello-tsx')
+    const gameDir = path.join(tmp, 'hello-tsx')
+    fs.cpSync(src, gameDir, { recursive: true, filter: (f) => !f.includes(`${path.sep}.pot`) })
+    const testsDir = path.join(gameDir, 'tests')
+    fs.mkdirSync(testsDir, { recursive: true })
+
+    // 带 UTF-8 BOM 的通过脚本
+    const passScript = {
+      name: '开始进局（带BOM）',
+      steps: 10,
+      input: [{ at: 0, emit: 'start' }],
+      expect: { flow: 'play', vars: { score: 0 } },
+    }
+    fs.writeFileSync(path.join(testsDir, '01-start.json'), '\uFEFF' + JSON.stringify(passScript, null, 2), 'utf8')
+
+    // 故意失败的脚本，用于验证失败终态输出与单测过滤
+    const failScript = {
+      name: '故意失败验证终态',
+      steps: 10,
+      input: [{ at: 0, emit: 'start' }],
+      expect: { flow: 'play', vars: { score: 99 } },
+    }
+    fs.writeFileSync(path.join(testsDir, '02-fail.json'), JSON.stringify(failScript, null, 2), 'utf8')
+
+    // 1. 按关键字过滤单测 + verbose
+    const onlyStart = await testGame(gameDir, { filter: '01-start', verbose: true })
+    assert.equal(onlyStart.ok, true, JSON.stringify(onlyStart))
+    assert.equal(onlyStart.results.length, 1)
+    assert.equal(onlyStart.results[0].flow, 'play')
+    assert.equal(onlyStart.results[0].vars.score, 0)
+    assert.ok(onlyStart.results[0].entityCount > 0)
+    assert.ok(Array.isArray(onlyStart.results[0].entities) && onlyStart.results[0].entities.length > 0)
+
+    // 2. 失败用例即使未开启 verbose 也返回 vars 便于诊断
+    const onlyFail = await testGame(gameDir, { filter: '02-fail' })
+    assert.equal(onlyFail.ok, false)
+    assert.equal(onlyFail.results.length, 1)
+    assert.equal(onlyFail.results[0].vars.score, 0)
+    assert.equal(onlyFail.results[0].entities, undefined)
+
+    // 3. 过滤词未命中任何脚本应报错而非静默通过
+    const miss = await testGame(gameDir, { filter: 'no-such-test' })
+    assert.equal(miss.ok, false)
+    assert.match(miss.error, /找不到匹配的测试脚本/)
+
+    // 4. resolveTestArgs 支持直接传 tests/01-start.json 自动向上找游戏目录
+    const { resolveTestArgs } = require('../pot-dev/cli')
+    const resolved = resolveTestArgs(['tests/01-start.json'], {}, gameDir)
+    assert.equal(resolved.dir, gameDir)
+    assert.equal(resolved.filter, path.join(gameDir, 'tests/01-start.json'))
+
+    // 5. CLI 端到端测试：单测 --verbose 与失败终态打印
+    const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+    const runVerbose = spawnSync(process.execPath, [cliPath, 'test', path.join(testsDir, '01-start.json'), '--verbose'], { encoding: 'utf8' })
+    assert.equal(runVerbose.status, 0, `${runVerbose.stdout}\n${runVerbose.stderr}`)
+    assert.match(runVerbose.stdout, /flow: play/)
+    assert.match(runVerbose.stdout, /entities \(/)
+
+    const runFail = spawnSync(process.execPath, [cliPath, 'test', gameDir, '02-fail'], { encoding: 'utf8' })
+    assert.equal(runFail.status, 1)
+    assert.match(runFail.stdout, /终态：flow=play/)
+  })
+})
+
+test('pot-dev dev --daemon / status / stop：后台就绪即返回、支持复用且可优雅关闭', async () => {
+  // 先探测一个空闲端口
+  const freePort = await new Promise((resolve, reject) => {
+    const srv = http.createServer()
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port
+      srv.close(() => resolve(p))
+    })
+    srv.on('error', reject)
+  })
+  const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+  const runCli = (args) => {
+    const r = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8', timeout: 15000 })
+    return { status: r.status, json: JSON.parse(r.stdout), stderr: r.stderr }
+  }
+
+  try {
+    const started = runCli(['dev', '--daemon', '--port', String(freePort)])
+    assert.equal(started.status, 0, started.stderr)
+    assert.equal(started.json.ok, true)
+    assert.equal(started.json.daemon, true)
+    assert.equal(started.json.port, freePort)
+
+    // 再次启动同一端口应直接复用而不报错
+    const reused = runCli(['dev', 'start', '--port', String(freePort)])
+    assert.equal(reused.status, 0, reused.stderr)
+    assert.equal(reused.json.ok, true)
+    assert.equal(reused.json.alreadyRunning, true)
+
+    const st = runCli(['dev', 'status', '--port', String(freePort)])
+    assert.equal(st.status, 0)
+    assert.equal(st.json.running, true)
+
+    const stopped = runCli(['dev', 'stop', '--port', String(freePort)])
+    assert.equal(stopped.status, 0)
+    assert.equal(stopped.json.stopped, true)
+
+    const after = runCli(['dev', 'status', '--port', String(freePort)])
+    assert.equal(after.status, 0)
+    assert.equal(after.json.running, false)
+  } finally {
+    // 兜底清理，防止测试异常残留后台进程
+    spawnSync(process.execPath, [cliPath, 'dev', 'stop', '--port', String(freePort)], { encoding: 'utf8', timeout: 5000 })
+  }
+})
+
 
