@@ -1,6 +1,6 @@
 ---
 name: pot-game-dev
-description: 用 pot（Unity + Puerts）高层 DSL（defineGame + TSX）开发独立游戏时使用，无需 clone pot 仓库：通过 npm 包 pot-dev（init/dev/open/check/blocks/test/web/pack/mcp 等）与从 GitHub Releases 下载的 Runner 交互，按“优先纯 DSL → 其次复用官方套件 @pot/kit/* → 最后自写积木/预制件/套件”的顺序开发游戏，并完成热重载调试、无画面测试、.potg 打包与静态网页发布。涉及 pot、pot-dev、Runner、开发游戏、做个 3D/2D 小游戏、defineGame、TSX、defineBlock、definePrefab、defineKit、pot-dev init/dev/open/check/blocks/test/web/pack 时触发。
+description: 用 pot（Unity + Puerts）高层 DSL（defineGame + TSX）开发独立游戏时使用，无需 clone pot 仓库：通过 npm 包 pot-dev（init/run/dev/open/check/blocks/test/web/pack/mcp 等）自动按版本下载/缓存 Runner 并完成热重载调试、无画面测试、.potg 打包与静态网页发布，按“优先纯 DSL → 其次复用官方套件 @pot/kit/* → 最后自写积木/预制件/套件”的顺序开发游戏。涉及 pot、pot-dev、Runner、开发游戏、做个 3D/2D 小游戏、defineGame、TSX、defineBlock、definePrefab、defineKit、pot-dev init/run/dev/open/check/blocks/test/web/pack 时触发。
 ---
 
 # pot 游戏开发（高层 DSL 完整指南）
@@ -59,41 +59,18 @@ pot-dev --version
 
 安装后可使用 `pot-dev`（别名 `pot`），要求 Node.js >= 20。
 
-### 2. 下载当前平台对应版本（`v0.1.0`）的 Runner
+### 2. Runner 自动管理（由 `pot-dev run` 接管，无需手动下载）
 
-**说明**：`pot-dev check` 与 `pot-dev test` 是无画面检查，只能验证编译与模拟逻辑，**无法发现 3D 摆放错位、朝向翻转、光照/氛围缺失、UI 遮挡或准星偏差**。因此开发有画面的游戏时，**应先准备 Runner 并在开发完成后用 Runner 实机打开 + `pot-dev screenshot` 截图验收画面**（仅在无图形环境或用户明确跳过 Runner 时例外）。
+**说明**：`pot-dev check` 与 `pot-dev test` 是无画面检查，只能验证编译与模拟逻辑，**无法发现 3D 摆放错位、朝向翻转、光照/氛围缺失、UI 遮挡或准星偏差**。因此开发有画面的游戏时，**应在开发完成后运行 `pot-dev run <游戏目录>` 实机打开并用 `pot-dev screenshot` 截图验收画面**（仅在无图形环境或用户明确跳过 Runner 时例外）。
 
-从 GitHub Releases 下载与本 Skill 同版本的 **`v0.1.0`** 预编译 Runner（**不要下载其它版本**，也**不要匿名调用 `api.github.com`** 以免触发 403 限流）：
-- 对应 Release 页面：`https://github.com/chexiongsheng/pot/releases/tag/v0.1.0`
-- **Windows（x64）**：`PotRunner-0.1.0-win64.zip` → `PotRunner.exe`
-- **macOS（Universal）**：`PotRunner-0.1.0-macos.zip` → `PotRunner.app`（可执行文件为 `PotRunner.app/Contents/MacOS/PotRunner`；若首次运行被系统隔离拦截，先执行 `xattr -dr com.apple.quarantine PotRunner.app`）
-
-建议解压到按版本号隔离的目录（如 `./.pot-runner/0.1.0/` 或 `~/.pot/runner/0.1.0/`），先检查该版本目录下是否已有 Runner，避免误复用其它版本的旧 Runner：
-
-```powershell
-# Windows (PowerShell)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流（使用 curl.exe 与系统自带 tar，兼容 PS 5.1）
-$ver = '0.1.0'
-$dir = ".pot-runner/$ver"
-if (-not (Test-Path "$dir/PotRunner.exe")) {
-  New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  curl.exe -fsSL -o "$dir/runner.zip" "https://github.com/chexiongsheng/pot/releases/download/v$ver/PotRunner-$ver-win64.zip"
-  tar -xf "$dir/runner.zip" -C "$dir"
-}
-```
-
-```bash
-# macOS (bash/zsh)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流
-VER="0.1.0"
-DIR=".pot-runner/${VER}"
-if [ ! -d "${DIR}/PotRunner.app" ]; then
-  mkdir -p "${DIR}"
-  curl -fL "https://github.com/chexiongsheng/pot/releases/download/v${VER}/PotRunner-${VER}-macos.zip" -o "${DIR}/runner.zip"
-  unzip -o "${DIR}/runner.zip" -d "${DIR}"
-  xattr -dr com.apple.quarantine "${DIR}/PotRunner.app"
-fi
-```
-
-若本机已安装并登录 `gh` CLI，也可直接：`gh release download v0.1.0 --repo chexiongsheng/pot --pattern "PotRunner-0.1.0-win64.zip" -D .pot-runner/0.1.0`（macOS 将 `win64` 换为 `macos`）。
+`pot-dev run` 已内置对应版本（`v0.1.0`，来自 `https://github.com/chexiongsheng/pot/releases/tag/v0.1.0`）Runner 的下载、跨平台解压与公共缓存管理：
+- **首次运行自动下载**：按当前 `pot-dev` 版本号直连下载 Windows（x64）或 macOS（Universal，自动解除 quarantine 隔离）预编译包，不调用匿名 `api.github.com`，免限流；
+- **公共缓存跨游戏共享**：缓存到 `~/.pot/runners/0.1.0/`（可用环境变量 `POT_RUNNER_CACHE` 覆盖），所有游戏共用，后续启动直接复用、无需重复下载，**不要再手动下载或维护项目内 `.pot-runner/` 目录**；
+- **常用管理命令**：
+  - `pot-dev run install`：仅预下载 Runner 到公共缓存（不弹窗）；
+  - `pot-dev run status` / `pot-dev run path`：查看公共缓存与运行状态；
+  - `pot-dev run <游戏目录>`：自动拉起/复用后台 Dev Server 并以非阻塞方式启动 Runner、等待连接与冷启动就绪后立即返回 JSON（若已有 Runner 在线则直接复用并切换游戏）；
+  - `pot-dev run stop`：关闭由 `pot-dev run` 启动的 Runner 进程。
 
 ### 3. 检查与创建游戏目录（核心流程）
 
@@ -126,25 +103,20 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。写 TS/JSON 文件一律使用 UTF-8 无 BOM（Windows 上**不要用 PowerShell `Set-Content` 写 JSON**，会带 BOM 导致 `pot-dev test` 报 JSON 解析错误）。
 3. **静态与求值校验**：`pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查）。
 4. **无画面自动化测试**：`pot-dev test <游戏目录> [测试文件或关键字] [--verbose]`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；支持直接传 `pot-dev test tests/aim.json` 跑单测；失败时自动输出终态 `flow`/`vars`，加 `--verbose` 输出完整 `vars`、实体列表与日志；改玩法后用 `--update` 写回哈希）。
-5. **Runner 实机验证与截图验收（有桌面环境时强烈建议执行）**：即使提示词只提了 `check`/`test`/`web`，仍建议用 Runner 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）：
+5. **Runner 实机验证与截图验收（有桌面环境时强烈建议执行）**：即使提示词只提了 `check`/`test`/`web`，仍建议用 `pot-dev run` 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）：
 
-> **【严禁前台阻塞】启动 Dev Server 必须用 `pot-dev dev --daemon`（后台启动并立即返回），绝不要前台直接运行 `pot-dev dev`！**
-> `pot-dev dev` 默认是前台常驻进程、永不退出，直接执行会卡死整个会话等待返回；也**不要用管道截断输出**（如 `pot-dev dev | Select-Object -First 3`，读完前几行即终止进程导致端口断开）。同理，启动桌面 Runner 进程也须用非阻塞方式（如 Windows `Start-Process` 或后台模式），不要前台等待窗口关闭。
+> **【严禁前台阻塞】直接运行 `pot-dev run <游戏目录>` 即可自动在后台拉起 Dev Server 与 Runner 并在连接就绪后立即返回 JSON！**
+> 如需单独启动 Dev Server，**必须用 `pot-dev dev --daemon`**，绝不要前台直接运行 `pot-dev dev`（会常驻卡死整个会话）或接管道截断输出（如 `pot-dev dev | Select-Object -First 3`，读完即杀进程导致断开）。
 
 ```bash
-# 1. 后台启动 Dev Server（就绪后立即返回 JSON 并退出；已在运行则直接复用）
-pot-dev dev --daemon
-# 2. 非阻塞启动 Runner（自动连接 ws://127.0.0.1:7788/runner）
-#    Windows PowerShell: Start-Process .\.pot-runner\0.1.0\PotRunner.exe
-#    macOS:              open .pot-runner/0.1.0/PotRunner.app
-# 3. 确认连接并打开游戏
-pot-dev status
-pot-dev open <游戏目录>
-# 4. 进局并截一张图肉眼验收画面（有倒计时玩法先 time step 2 暂停在局内再截，防后台跑完进 over）
+# 1. 一键运行（首次自动按版本下载 Runner 到公共缓存，自动拉起后台 Dev Server 并等待游戏加载就绪后返回）
+pot-dev run <游戏目录>
+# 2. 进局并截一张图肉眼验收画面（有倒计时玩法先 time step 2 暂停在局内再截，防后台跑完进 over）
 pot-dev eval "ctx.world.emitUI('start')"
 pot-dev time step 2
 pot-dev screenshot .pot/preview.png 1280
-# 5. 验收结束可关闭后台 Dev Server
+# 3. 验收结束关闭 Runner 与后台 Dev Server
+pot-dev run stop
 pot-dev dev stop
 ```
 

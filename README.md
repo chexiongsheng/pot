@@ -16,7 +16,7 @@
 
 ### 2. 开发游戏（Prompt 示例）
 
-安装完 `pot-game-dev` Skill 后，直接向 Agent 描述你想做的 pot 游戏即可（Skill 会自动指引 Agent 安装/同步对应版本的 `pot-dev` 并下载对应平台的同版本 Runner）：
+安装完 `pot-game-dev` Skill 后，直接向 Agent 描述你想做的 pot 游戏即可（Skill 会自动指引 Agent 安装/同步对应版本的 `pot-dev`，并通过 `pot-dev run` 自动下载并缓存同版本 Runner 到公共目录）：
 
 ```text
 请用 pot 游戏开发框架，在当前目录新建一个名为 coin-dash 的俯视角 3D 收集金币小游戏：包含标题界面、进行中、暂停、结算流程，玩家用方向键/WASD 移动收集场景中的金币并记录最高分；完成后通过 pot-dev 检查、运行无画面测试，并启动 Runner 实测截图给我看。

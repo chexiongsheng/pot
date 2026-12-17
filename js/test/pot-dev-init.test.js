@@ -269,8 +269,7 @@ test('stamp-skill.js 按 pot-dev 版本替换 SKILL.md 占位符，且保留游�
     assert.match(stamped, /npm install -g pot-dev@0\.9\.5/)
     assert.match(stamped, /npx pot-dev@0\.9\.5/)
     assert.match(stamped, /releases\/tag\/v0\.9\.5/)
-    assert.match(stamped, /PotRunner-0\.9\.5-win64\.zip/)
-    assert.match(stamped, /PotRunner-0\.9\.5-macos\.zip/)
+    assert.match(stamped, /~\/\.pot\/runners\/0\.9\.5\//)
     assert.match(stamped, /--version 0\.1\.0/)
     // 除游戏默认值 --version 0.1.0 外，不应再残留任何 0.1.0 占位符
     const withoutGameDefault = stamped.replace(/--version 0\.1\.0/g, '')

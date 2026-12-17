@@ -59,8 +59,7 @@ function stampSkillContent(content, version) {
   for (const expected of [
     `pot-dev@${ver}`,
     `releases/tag/v${ver}`,
-    `PotRunner-${ver}-win64.zip`,
-    `PotRunner-${ver}-macos.zip`,
+    `~/.pot/runners/${ver}/`,
     '--version 0.1.0',
   ]) {
     if (!output.includes(expected)) {
