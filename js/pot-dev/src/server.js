@@ -294,6 +294,7 @@ class DevServer {
     delete info.type
     delete info.game
     return {
+      pid: process.pid,
       root: this.root,
       port: this.port,
       runner: this.runner ? { connected: true, address: this.runnerAddress ?? null, ...info } : { connected: false },

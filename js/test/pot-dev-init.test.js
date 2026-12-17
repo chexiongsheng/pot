@@ -402,6 +402,7 @@ test('pot-dev dev --daemon / status / stop：后台就绪即返回、支持复�
     const st = runCli(['dev', 'status', '--port', String(freePort)])
     assert.equal(st.status, 0)
     assert.equal(st.json.running, true)
+    assert.equal(typeof st.json.pid, 'number')
 
     const stopped = runCli(['dev', 'stop', '--port', String(freePort)])
     assert.equal(stopped.status, 0)
@@ -414,6 +415,50 @@ test('pot-dev dev --daemon / status / stop：后台就绪即返回、支持复�
     // 兜底清理，防止测试异常残留后台进程
     spawnSync(process.execPath, [cliPath, 'dev', 'stop', '--port', String(freePort)], { encoding: 'utf8', timeout: 5000 })
   }
+})
+
+test('pot-dev dev stop 遇到不支持 /shutdown 且无 pid 的旧版服务时返回 stillRunning=true 而非误报未运行', async () => {
+  const { stopDaemon } = require('../pot-dev/src/daemon')
+  const srv = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/status') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ root: '.', port: 0, runner: { connected: false } }))
+    }
+    res.writeHead(404)
+    res.end(JSON.stringify({ ok: false, error: 'not found' }))
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = srv.address()
+    const res = await stopDaemon(port)
+    assert.equal(res.ok, false)
+    assert.equal(res.stopped, false)
+    assert.equal(res.stillRunning, true)
+    assert.match(res.error, /仍在运行/)
+  } finally {
+    await new Promise((resolve) => srv.close(resolve))
+  }
+})
+
+test('pot-dev blocks 支持 --kit 与逗号分隔 --name 批量输出 props 默认值与 state', () => {
+  const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+  const gameDir = path.resolve(__dirname, '../../games/hello-tsx')
+
+  const byKit = spawnSync(process.execPath, [cliPath, 'blocks', '--dir', gameDir, '--kit', 'fps,realistic'], { encoding: 'utf8' })
+  assert.equal(byKit.status, 0, byKit.stderr)
+  assert.match(byKit.stdout, /=== 套件 fps/)
+  assert.match(byKit.stdout, /\[fps\] 积木 gunFps/)
+  assert.match(byKit.stdout, /props:.*"hitscan":"world"/)
+  assert.match(byKit.stdout, /state:.*"mag"/)
+  assert.match(byKit.stdout, /=== 套件 realistic/)
+  assert.match(byKit.stdout, /\[realistic\] 积木 atmosphere/)
+
+  const byNames = spawnSync(process.execPath, [cliPath, 'blocks', '--dir', gameDir, '--name', 'moveFps,gunFps'], { encoding: 'utf8' })
+  assert.equal(byNames.status, 0, byNames.stderr)
+  const arr = JSON.parse(byNames.stdout)
+  assert.equal(Array.isArray(arr), true)
+  assert.deepEqual(arr.map((x) => x.name).sort(), ['gunFps', 'moveFps'])
+  assert.ok(arr.find((x) => x.name === 'gunFps').props.hitscan === 'world')
 })
 
 

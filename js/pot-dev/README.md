@@ -24,7 +24,7 @@ pot-dev dev --daemon                     # 在后台启动 Dev Server 并立即�
 pot-dev open <游戏目录|.potg|URL>         # 让已连接的 Runner 打开游戏
 pot-dev status                           # 查看 Runner 连接状态与最近一次热重载结果
 pot-dev logs [--follow] [--level error]  # 查看 Runner 与 Dev Server 日志
-pot-dev blocks [--dir 游戏目录] [关键字]  # 列出系统、套件与游戏自写的积木、预制件、界面标签
+pot-dev blocks [--dir 游戏目录] [--kit fps,realistic] [--name 名1,名2]  # 列出积木、预制件、界面标签与默认参数
 pot-dev check <游戏目录>                  # 试打包 + 无画面求值 + 生成类型 + tsc 类型检查
 pot-dev test [游戏目录] [脚本或关键字] [--verbose] [--update]  # 无画面运行 tests/*.json（支持单测过滤与终态诊断）
 pot-dev web <游戏目录> [输出目录]          # 构建可静态托管的网页版本（不经 Unity）

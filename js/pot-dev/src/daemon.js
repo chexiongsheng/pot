@@ -77,7 +77,7 @@ async function startDaemon({ cliPath, port = 7788, root = process.cwd(), timeout
       ok: true,
       alreadyRunning: true,
       daemon: true,
-      pid: meta?.pid ?? null,
+      pid: existing.pid ?? meta?.pid ?? null,
       port,
       root: existing.root ?? absRoot,
       url: `http://127.0.0.1:${port}`,
@@ -146,6 +146,7 @@ async function startDaemon({ cliPath, port = 7788, root = process.cwd(), timeout
 async function stopDaemon(port = 7788) {
   const existing = await probeServer(port)
   const meta = readPidMeta(port)
+  const targetPid = existing?.pid ?? meta?.pid ?? null
 
   if (existing) {
     try {
@@ -155,20 +156,40 @@ async function stopDaemon(port = 7788) {
     while (Date.now() < deadline) {
       if (!(await probeServer(port, 300))) {
         removePidMeta(port)
-        return { ok: true, stopped: true, port, pid: meta?.pid ?? null }
+        return { ok: true, stopped: true, port, pid: targetPid }
       }
       await sleep(100)
     }
   }
 
-  if (meta?.pid) {
+  if (targetPid) {
     let killed = false
     try {
-      process.kill(meta.pid)
+      process.kill(targetPid)
       killed = true
     } catch {}
+    if (killed) {
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        if (!(await probeServer(port, 300))) {
+          removePidMeta(port)
+          return { ok: true, stopped: true, port, pid: targetPid }
+        }
+        await sleep(100)
+      }
+    }
+  }
+
+  if (await probeServer(port, 300)) {
     removePidMeta(port)
-    if (killed) return { ok: true, stopped: true, port, pid: meta.pid }
+    return {
+      ok: false,
+      stopped: false,
+      stillRunning: true,
+      port,
+      pid: targetPid,
+      error: `端口 ${port} 上的 Dev Server 仍在运行且无法自动停止（可能为旧版或前台进程），请手动结束占用进程`,
+    }
   }
 
   removePidMeta(port)
@@ -179,7 +200,7 @@ async function daemonStatus(port = 7788) {
   const status = await probeServer(port)
   const meta = readPidMeta(port)
   if (!status) return { ok: true, running: false, port }
-  return { ok: true, running: true, pid: meta?.pid ?? null, logFile: meta?.logFile ?? null, ...status }
+  return { ok: true, running: true, pid: status.pid ?? meta?.pid ?? null, logFile: meta?.logFile ?? null, ...status }
 }
 
 module.exports = { startDaemon, stopDaemon, daemonStatus, probeServer, pidFileOf, logFileOf }

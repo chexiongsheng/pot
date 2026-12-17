@@ -17,8 +17,8 @@
  *                                                在无画面宿主上跑 tests/*.json（没有时跑冒烟）；支持单测过滤、--verbose 输出终态 vars/实体/日志、--update 写回 World 哈希
  *   pot-dev record start [--reset] | record stop <文件.json> [--name 名字]
  *                                                在 Runner 里录制指令，停止时写成 pot-dev test 的脚本（--reset 先清空存档重开）
- *   pot-dev blocks [关键字] [--name 名字] [--dir 游戏目录] [--json]
- *                                                列出积木、预制件、界面标签、内置节点（系统级加游戏自写的），不需要 Runner
+ *   pot-dev blocks [关键字] [--kit 套件1,套件2] [--name 名1,名2] [--dir 游戏目录] [--json]
+ *                                                列出积木、预制件、界面标签、内置节点（系统级加游戏自写的）；--kit / --name 可批量查看 props 默认值与 state，不需要 Runner
  *   pot-dev eject --kit <名字> [游戏目录]         把套件复制进游戏 src/kits/<名字>/ 并改写 import（之后归游戏所有）
  *   pot-dev build <游戏目录> <输出目录>            发布构建（manifest.json + bundle.cjs + data/）
  *   pot-dev pack <游戏目录> [输出.potg]            打包为 .potg，Runner 可直接打开
@@ -97,8 +97,9 @@ const COMMAND_HELP = {
     '说明：在 Runner 中录制玩家操作并保存为 pot-dev test 可回放的 JSON 测试脚本。',
   ].join('\n'),
   blocks: [
-    '用法：pot-dev blocks [关键字] [--name <精确名字>] [--dir <游戏目录>] [--json]',
+    '用法：pot-dev blocks [关键字] [--kit <套件1,套件2>] [--name <名1,名2>] [--dir <游戏目录>] [--json]',
     '说明：列出系统级、套件与游戏自写的积木、预制件、界面标签和内置节点（不需要 Runner）。',
+    '  批量查详情：--kit fps,realistic 输出目标套件全部积木/预制件的 props 默认值与 state 字段；--name moveFps,gunFps 按精确名称批量输出 JSON',
   ].join('\n'),
   eject: [
     '用法：pot-dev eject --kit <套件名> [游戏目录]',
@@ -386,10 +387,39 @@ async function main() {
       const { listBlocks } = require('./src/headless')
       const dir = path.resolve(flags.dir ?? '.')
       const { game, items } = await listBlocks(dir)
-      if (flags.name) {
-        const found = items.filter((i) => i.name === flags.name)
-        if (!found.length) return exitBy({ ok: false, error: `没有 ${flags.name}` })
-        return print(found.length === 1 ? found[0] : found)
+      const splitList = (v) => String(v).split(',').map((s) => s.trim()).filter(Boolean)
+      if (flags.name && flags.name !== true) {
+        const names = splitList(flags.name)
+        const nameSet = new Set(names)
+        const found = items.filter((i) => nameSet.has(i.name))
+        if (!found.length) return exitBy({ ok: false, error: `没有 ${names.join(', ')}` })
+        const missing = names.filter((n) => !found.some((i) => i.name === n))
+        if (missing.length) console.error(`提示：未找到 ${missing.join(', ')}`)
+        return print(names.length === 1 && found.length === 1 ? found[0] : found)
+      }
+      if (flags.kit && flags.kit !== true) {
+        const kits = splitList(flags.kit).map((s) => s.toLowerCase())
+        const kitSet = new Set(kits)
+        const hit = items.filter((i) => kitSet.has(String(i.layer).toLowerCase()))
+        if (!hit.length) return exitBy({ ok: false, error: `找不到套件：${kits.join(', ')}` })
+        if (flags.json) return print(hit)
+        const KIND = { block: '积木', prefab: '预制件', ui: '界面', node: '节点', kit: '套件' }
+        for (const i of hit) {
+          if (i.kind === 'kit') {
+            const mark = i.imported ? '（已引入）' : `（未引入：${i.usage}）`
+            const req = i.requires?.length ? `  依赖: ${i.requires.join(', ')}` : ''
+            console.log(`=== 套件 ${i.name}${mark}：${i.about}${req} ===`)
+          } else if (i.kind === 'block') {
+            console.log(`[${i.layer}] ${KIND.block} ${i.name}：${i.about}`)
+            if (i.props && Object.keys(i.props).length) console.log(`  props: ${JSON.stringify(i.props)}`)
+            if (i.state && Object.keys(i.state).length) console.log(`  state: ${JSON.stringify(i.state)}`)
+          } else if (i.kind === 'prefab') {
+            console.log(`[${i.layer}] ${KIND.prefab} ${i.name}：${i.about}`)
+            if (i.tags?.length) console.log(`  tags: ${JSON.stringify(i.tags)}`)
+            if (i.blocks && Object.keys(i.blocks).length) console.log(`  blocks: ${JSON.stringify(i.blocks)}`)
+          }
+        }
+        return
       }
       const word = args[0]?.toLowerCase()
       const hit = word ? items.filter((i) => i.name.toLowerCase().includes(word) || String(i.about).toLowerCase().includes(word)) : items
@@ -406,7 +436,7 @@ async function main() {
         const mark = i.kind === 'kit' ? (i.imported ? '（已引入）' : `（未引入：${i.usage}）`) : i.available ? '（未引入）' : ''
         console.log(`[${i.layer}] ${KIND[i.kind]} ${i.name}${mark}：${i.about}${brief(i) ? `  {${brief(i)}}` : ''}`)
       }
-      console.log('详情：pot-dev blocks --name <名字>')
+      console.log('详情：pot-dev blocks --kit <套件1,套件2>  或  pot-dev blocks --name <名1,名2>')
       return
     }
     case 'eject': {

@@ -18,7 +18,7 @@ const tools = [
   { name: 'pot_web', description: '把游戏构建成网页（index.html + pot-web.js + game.js），静态托管即可在浏览器里玩，不需要 Runner。out 缺省 <游戏目录>/.pot/web', inputSchema: { type: 'object', properties: { dir: { type: 'string', description: '游戏目录绝对路径' }, out: { type: 'string', description: '输出目录' } }, required: ['dir'] } },
   { name: 'pot_eval', description: '在 Runner 的 JS 运行时中执行代码。可用变量：runtime、ctx（根上下文）、pot。表达式直接返回值；多语句请用 return', inputSchema: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } },
   { name: 'pot_state', description: '读写 state。action: keys | get | set | reset', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['keys', 'get', 'set', 'reset'] }, key: { type: 'string' }, value: {} } } },
-  { name: 'pot_blocks', description: '列出积木、预制件、界面标签、内置节点、套件（名字、层、一句话说明、属性及缺省值；套件给出用法与是否已引入，未引入套件里的积木标 available），不需要 Runner。dir 为游戏目录（缺省只列系统级与套件）；keyword 按名字和说明过滤；name 取单项', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, keyword: { type: 'string' }, name: { type: 'string' } } } },
+  { name: 'pot_blocks', description: '列出积木、预制件、界面标签、内置节点、套件（名字、层、一句话说明、属性及缺省值；套件给出用法与是否已引入，未引入套件里的积木标 available），不需要 Runner。dir 为游戏目录（缺省只列系统级与套件）；kit 按套件名（逗号分隔）过滤；keyword 按名字和说明过滤；name 按精确名（逗号分隔）批量取详情', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, kit: { type: 'string' }, keyword: { type: 'string' }, name: { type: 'string' } } } },
   { name: 'pot_eject', description: '把套件 kits/<kit> 复制进游戏的 src/kits/<kit>/，并把游戏源码里的 @pot/kit/<kit> 改成相对路径；之后副本归游戏所有，可随意改', inputSchema: { type: 'object', properties: { kit: { type: 'string' }, dir: { type: 'string', description: '游戏目录绝对路径' } }, required: ['kit', 'dir'] } },
   { name: 'pot_test', description: '在无画面宿主上跑游戏的 tests/*.json（没有时跑冒烟测试），不需要 Runner。支持 filter（单个脚本路径或关键字）、verbose（输出终态 vars/实体/日志）与 update（写回 World 哈希）', inputSchema: { type: 'object', properties: { dir: { type: 'string' }, filter: { type: 'string', description: '单个测试脚本路径或名称关键字（可选）' }, verbose: { type: 'boolean', description: '是否输出终态 vars、实体列表与日志' }, update: { type: 'boolean' } }, required: ['dir'] } },
   { name: 'pot_record', description: '在 Runner 里录制指令。action: start | stop | status；stop 返回 { steps, input, expect }，可直接存成 tests/*.json', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'stop', 'status'] } }, required: ['action'] } },
@@ -53,7 +53,16 @@ async function callTool(api, name, args = {}) {
     case 'pot_blocks': {
       const { items } = await require('./headless').listBlocks(args.dir ? require('path').resolve(args.dir) : null)
       const word = args.keyword?.toLowerCase()
-      return { ok: true, data: items.filter((i) => (!args.name || i.name === args.name) && (!word || i.name.toLowerCase().includes(word) || String(i.about).toLowerCase().includes(word))) }
+      const nameSet = args.name ? new Set(String(args.name).split(',').map((s) => s.trim()).filter(Boolean)) : null
+      const kitSet = args.kit ? new Set(String(args.kit).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) : null
+      return {
+        ok: true,
+        data: items.filter((i) =>
+          (!nameSet || nameSet.has(i.name))
+          && (!kitSet || kitSet.has(String(i.layer).toLowerCase()))
+          && (!word || i.name.toLowerCase().includes(word) || String(i.about).toLowerCase().includes(word)),
+        ),
+      }
     }
     case 'pot_eject': return require('./eject').ejectKit(args.kit, require('path').resolve(args.dir))
     case 'pot_test': return require('./gametest').testGame(require('path').resolve(args.dir), { update: !!args.update, filter: args.filter, verbose: !!args.verbose })
