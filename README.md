@@ -11,7 +11,7 @@
 将下面的 Prompt 发给你的 AI Agent（如 Claude Code、Cursor、Codex、With 等）：
 
 ```text
-请前往 https://github.com/chexiongsheng/pot/releases 查找最新版本的 Release（不要匿名请求 api.github.com 以免触发限流，可通过 https://github.com/chexiongsheng/pot/releases/latest 的重定向解析最新 tag），下载其中的 pot-game-dev-*-skill.zip（pot-game-dev skill 压缩包），解压并安装到你当前环境的 skills 目录中；安装完成后告诉我已安装的 skill 路径和版本。
+请前往 https://github.com/chexiongsheng/pot/releases 查找最新版本的 Release（不要匿名请求 api.github.com 以免触发限流，可通过 https://github.com/chexiongsheng/pot/releases/latest 的重定向解析最新 tag；Windows 下优先用 curl.exe 与系统自带 tar -xf 下载解压），下载其中的 pot-game-dev-*-skill.zip（pot-game-dev skill 压缩包），解压并安装到你当前环境的 skills 目录中；安装完成后告诉我已安装的 skill 路径和版本。
 ```
 
 ### 2. 开发游戏（Prompt 示例）

@@ -71,13 +71,13 @@ pot-dev --version
 建议解压到按版本号隔离的目录（如 `./.pot-runner/0.1.0/` 或 `~/.pot/runner/0.1.0/`），先检查该版本目录下是否已有 Runner，避免误复用其它版本的旧 Runner：
 
 ```powershell
-# Windows (PowerShell)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流
+# Windows (PowerShell)：直接下载锁定版本 v0.1.0，免 gh、免 API 限流（使用 curl.exe 与系统自带 tar，兼容 PS 5.1）
 $ver = '0.1.0'
 $dir = ".pot-runner/$ver"
 if (-not (Test-Path "$dir/PotRunner.exe")) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  Invoke-WebRequest -UseBasicParsing "https://github.com/chexiongsheng/pot/releases/download/v$ver/PotRunner-$ver-win64.zip" -OutFile "$dir/runner.zip"
-  Expand-Archive -Path "$dir/runner.zip" -DestinationPath $dir -Force
+  curl.exe -fsSL -o "$dir/runner.zip" "https://github.com/chexiongsheng/pot/releases/download/v$ver/PotRunner-$ver-win64.zip"
+  tar -xf "$dir/runner.zip" -C "$dir"
 }
 ```
 
@@ -120,7 +120,9 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 
 ### 1. 标准迭代顺序
 
-1. **先查再写**：`pot-dev blocks --dir <游戏目录> [关键字]`（加 `--name <名>` 查单项详情），确认系统、套件与游戏自写积木/预制件/界面标签，不要凭记忆猜字段。需要看更多类型或套件源码时，**直接用文件读取工具一次性读项目的 `.pot/types/*.d.ts` 或 `.pot/kits/<套件>/*.ts`**，不要连续发几十条短 shell 命令逐行切片，也不要去翻 `node_modules/pot-dev/assets/dist/*.cjs` 等打包产物。
+1. **先用 `blocks` 速查，再立刻开写（严格控制上下文，避免过度调研）**：
+   - 运行 `pot-dev blocks --dir <游戏目录> --kit <套件1,套件2>`（例如 `--kit fps,realistic`）或 `--name <名1,名2>` 一次性查看目标套件的 `props` 默认值与 `state` 字段，**不要凭记忆猜字段**。
+   - **【上下文纪律】本 Skill 速查 + `pot-dev blocks --kit` 已足够直接写出初版 `game.tsx`。严禁在写第一版代码前通读 `.pot/types/*.d.ts`、整份 `.pot/kits/` 实现源码或与当前任务无关的套件（如 `harbor`/`mech`），也不要去翻 `node_modules/pot-dev/assets/dist/*.cjs` 等打包产物**；过早大面积读文件会迅速撑爆上下文触发压缩并导致重复阅读。先写初版代码，遇到 `pot-dev check` 报错或确有未涵盖的细节时，再按需用 `grep_search` 精确定位单个符号或只读对应单个文件。
 2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。写 TS/JSON 文件一律使用 UTF-8 无 BOM（Windows 上**不要用 PowerShell `Set-Content` 写 JSON**，会带 BOM 导致 `pot-dev test` 报 JSON 解析错误）。
 3. **静态与求值校验**：`pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查）。
 4. **无画面自动化测试**：`pot-dev test <游戏目录> [测试文件或关键字] [--verbose]`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；支持直接传 `pot-dev test tests/aim.json` 跑单测；失败时自动输出终态 `flow`/`vars`，加 `--verbose` 输出完整 `vars`、实体列表与日志；改玩法后用 `--update` 写回哈希）。
@@ -175,7 +177,8 @@ pot-dev dev stop
 }
 ```
 
-- `at` 是固定步号；`emit` 仅在当步发送；`down`/`up` 仅作用于动作（`actions`）；`expect.vars` 按子集比对；运行中出现任意 `error` 日志即判失败。
+- `at` 是固定步号；`emit` 仅在当步发送；`down`/`up` 仅作用于动作（`actions`）；`expect.vars` 按子集**严格相等**比对（不支持范围/误差）；运行中出现任意 `error` 日志即判失败。
+- **浮点与步数边界**：`{ "at": 0, "emit": "start" }` 切状态占第 0 步，倒计时等按 `dt` 浮点累减的变量不要手算近似小数写进 `expect.vars`（容易因 1 步偏差或浮点精度失败），应在归零点（如 `0`）或离散整数状态点（`score`/`hits`/`flow`）断言。
 - **重要：`axis` 设后每步持续保持，直到下一次 `axis` 覆盖它**（`up` 对轴无效！）。对于 `look` 这类**每步累加的增量轴**，想只转一次角度，**必须在下一步显式写 `{ "at": t+1, "axis": { "look": [0, 0] } }` 归零**，否则每步都会继续叠加直到顶到 `pitchLimit`（86°）。
 
 ### 3. 打包与静态网页发布（不经 Unity）
@@ -323,7 +326,7 @@ export default defineGame({
 | 字段 | 说明 |
 |---|---|
 | `on` | `{ 事件名: 目标状态名 }`；暂停状态中写 `'^'` 表示恢复到暂停前的状态 |
-| `enter(w)` | 进入时调用（新场景已挂载完毕，可 `w.query`）；父子同进**先父后子** |
+| `enter(w)` | 进入时调用（新场景已挂载完毕，可 `w.query`）；父子同进**先父后子**。注意 `w` 没有 `data.load`，若需读取 JSON 配置请在 `load(ctx)` 中读入模块变量供 `enter` 复用 |
 | `exit(w)` | 离开时调用（旧实体仍在）；父子同离**先子后父**。没有 `update` 钩子 |
 | `pause` | `true` 表示暂停状态（遮罩层） |
 | `scene(s)` | 该状态自己的场景（独立挂载，离开自动整块删掉） |
@@ -571,7 +574,7 @@ const BigCoin = definePrefab('bigCoin', {
   - 方向键 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`（**不能简写为 `'up'`/`'left'`**）
   - 鼠标键 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）
 - **分层合并与屏蔽**：默认 → 套件 → 游戏级 → 状态链 → 暂停状态。屏蔽轴写 `''`，屏蔽动作写 `[]`（如 `controls: { axes: { move: '' }, actions: { fire: [] } }`，同时自动隐藏对应触屏按钮）。
-- **`w.cmd()` vs `ui.input`**：模拟层一律用 `w.cmd()`（进录像与单测）；暂停状态下按 Esc 恢复、窗口失焦暂停、鼠标锁定只在 `ui(w, ui)` 中用 `ui.input`。
+- **`w.cmd()` vs `ui.input`**：模拟层一律用 `w.cmd()` 且传入 `controls.actions` **动作名**（如 `'pause'`，进录像与单测）；暂停状态下按 Esc 恢复、窗口失焦暂停、鼠标锁定只在 `ui(w, ui)` 中用 `ui.input`，且 `ui.input.pressed(...)` 传入小写 **Unity 物理键名**（如 `'escape'`）。`pot-dev test` 无画面测试**不执行 `ui()`**，无需担心 `ui.input.focused()` 触发测试自动暂停。
 - **触屏配置（`controls.touch`，Unity 与 Web 共用）**：
   - `show`：`'lock'`（默认，锁鼠标时显示）、`'always'`、`'never'`。
   - `stick`：`{ zone: 0.45, range: 58, sprint?: 'sprint' }` 或 `false` 关闭。
@@ -582,7 +585,7 @@ const BigCoin = definePrefab('bigCoin', {
 
 ### 4.11 界面（`ui(w, ui)`）
 
-`ui(w, ui)` 是**每帧求值的即时模式 UI**（暂停时也跑）。与扁平场景树不同，界面支持容器嵌套。
+`ui(w, ui)` 是**每帧求值的即时模式 UI**（暂停时也跑）。与扁平场景树不同，界面支持容器嵌套；需要同时在屏幕不同位置挂多个 HUD/面板时，可直接返回 Fragment `<>...</>` 包裹多个最外层节点并各自指定 `at`。
 
 **第二个参数 `ui`（`GameUI`）**：`width`、`height`、`local`（纯界面状态，热重载保留、不进录像）、`emit(name, payload?)`、`focused`、`draw`、`input`（`key`/`pressed`/`released`/`cursor(locked?)`/`focused()`/`touchButton`/`mouse`/`wheel`/`text`）、`audio`（`play`/`loop`/`volume`）、`data`。
 > 注意：`ui.data.load('x.json')` 每次都会重新解析，在每帧运行的 `ui` 里务必做模块级缓存（`let cached; const cfg = (d) => (cached ??= d.load('x.json'))`）。
@@ -659,6 +662,7 @@ if (w.flow.state === 'paused' && ui.input.pressed('escape')) {
 
 **写实环境与音效速查（`realistic` 套件）**：
 - **必挂 `atmosphere`**：用 `realistic` 做写实画面时，场景中**必须放 `<entity key="env" atmosphere={{ preset: 'dusk' | 'overcast' | 'night' }} />`**，否则只有 `<stage>` 的纯色背景、没有写实天空/雾/后处理。
+- **`viewGun` 与 `setGunEnv`**：`viewGun` 自动播枪声/空枪/换弹声与弹着特效，**不播命中提示音**（命中/击杀提示音由游戏在 `ui` 播 `sfx('hit')`/`sfx('kill')`）；可用 `setGunEnv(ctx.world, { surface, shelter })` 按材质区分弹着特效，其中 `surface` 回调返回 `'concrete' | 'metal' | 'wood' | 'water' | 'enemy' | 'rubber' | 'dirt' | 'glass'`。
 - **内置合成音效（`sfx`）**：实体挂了 `viewGun` 或 `viewFeedback` 时 `enter` 已自动调用 `registerSfx(ctx)`（未挂时在 `defineGame.load(ctx)` 中调一次 `registerSfx(ctx)`）；`sfx(name)` 可用名称：`shot`、`dry`、`reload`、`bolt`、`hit`、`kill`、`impact`、`water`、`hurt`、`step`、`land`、`explode`、`thunder`、`thunderNear`、`tension`。
 
 ```tsx
