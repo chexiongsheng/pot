@@ -461,4 +461,178 @@ test('pot-dev blocks 支持 --kit 与逗号分隔 --name 批量输出 props 默�
   assert.ok(arr.find((x) => x.name === 'gunFps').props.hitscan === 'world')
 })
 
+test('pot-dev run 按自身版本号锁定下载 Runner 到公共缓存，第二次直接复用且支持 --force 重下', async () => {
+  const { buildRunnerAssetUrl, ensureRunner, detectRunnerPlatform, META_FILE } = require('../pot-dev/src/runner')
+  const pkg = require('../pot-dev/package.json')
+  const ver = pkg.version
+
+  // 验证各平台 URL 构造与不支持平台提示
+  const winUrl = buildRunnerAssetUrl(ver, undefined, 'win32', 'x64')
+  assert.equal(winUrl.version, `v${ver}`)
+  assert.equal(winUrl.url, `https://github.com/chexiongsheng/pot/releases/download/v${ver}/PotRunner-${ver}-win64.zip`)
+  const macUrl = buildRunnerAssetUrl(ver, undefined, 'darwin', 'arm64')
+  assert.equal(macUrl.url, `https://github.com/chexiongsheng/pot/releases/download/v${ver}/PotRunner-${ver}-macos.zip`)
+  assert.throws(() => buildRunnerAssetUrl(ver, undefined, 'linux', 'x64'), /暂无预编译 Runner/)
+
+  const plat = detectRunnerPlatform()
+  if (!plat) return
+
+  await withTemp(async (tmp) => {
+    const cacheDir = path.join(tmp, 'shared-runners')
+    const zipBuf = createZip([
+      { name: plat.execRel.replace(/\\/g, '/'), data: 'mock-runner-binary' },
+      { name: 'README.txt', data: 'ok\n' },
+    ])
+    const expectedPath = `/releases/download/v${ver}/${plat.assetName(ver)}`
+    const requested = []
+    const srv = http.createServer((req, res) => {
+      requested.push(req.url)
+      if (req.url === expectedPath) {
+        res.writeHead(200, { 'content-type': 'application/zip' })
+        return res.end(zipBuf)
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    try {
+      const base = `http://127.0.0.1:${srv.address().port}`
+      // 首次下载到公共缓存
+      const first = await ensureRunner({ cacheDir, releasesBase: base, quiet: true })
+      assert.equal(first.ok, true, JSON.stringify(first))
+      assert.equal(first.cached, false)
+      assert.equal(first.source, 'release')
+      assert.equal(first.version, `v${ver}`)
+      assert.ok(fs.existsSync(first.executable))
+      assert.ok(fs.existsSync(path.join(first.dir, META_FILE)))
+      assert.deepEqual(requested, [expectedPath])
+
+      // 第二次直接命中公共缓存，不发任何 HTTP 请求
+      const second = await ensureRunner({ cacheDir, releasesBase: base, quiet: true })
+      assert.equal(second.ok, true)
+      assert.equal(second.cached, true)
+      assert.equal(second.source, 'cache')
+      assert.equal(second.executable, first.executable)
+      assert.equal(requested.length, 1)
+
+      // force: true 时重新下载
+      const forced = await ensureRunner({ cacheDir, releasesBase: base, force: true, quiet: true })
+      assert.equal(forced.ok, true)
+      assert.equal(forced.cached, false)
+      assert.equal(requested.length, 2)
+    } finally {
+      await new Promise((resolve) => srv.close(resolve))
+    }
+  })
+})
+
+test('pot-dev run 完整生命周期：自动起后台 Dev Server、连上 Runner 立即返回、复用在线 Runner 切游戏、status 与 stop', async () => {
+  const { parseArgs } = require('../pot-dev/cli')
+  const parsed = parseArgs(['--no-dev', '--reset', 'games/hello-tsx'])
+  assert.deepEqual(parsed.args, ['games/hello-tsx'])
+  assert.equal(parsed.flags['no-dev'], true)
+  assert.equal(parsed.flags.reset, true)
+
+  const cliPath = path.resolve(__dirname, '../pot-dev/cli.js')
+  const helpOut = spawnSync(process.execPath, [cliPath, 'run', '--help'], { encoding: 'utf8' })
+  assert.equal(helpOut.status, 0, helpOut.stderr)
+  assert.match(helpOut.stdout, /pot-dev run install/)
+  assert.match(helpOut.stdout, /pot-dev run stop/)
+
+  const freePort = await new Promise((resolve, reject) => {
+    const srv = http.createServer()
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port
+      srv.close(() => resolve(p))
+    })
+    srv.on('error', reject)
+  })
+
+  await withTemp(async (tmp) => {
+    const wsPath = require.resolve('ws')
+    const eventsFile = path.join(tmp, 'runner-events.jsonl')
+    const mockScript = path.join(tmp, 'mock-runner.js')
+    fs.writeFileSync(mockScript, [
+      `const fs = require('fs')`,
+      `const { WebSocket } = require(${JSON.stringify(wsPath)})`,
+      `const args = process.argv.slice(2)`,
+      `const serverArg = args.find((a) => a.startsWith('-potServer='))`,
+      `const openArg = args.find((a) => a.startsWith('-potOpen='))`,
+      `const dbgArg = args.find((a) => a.startsWith('-potJsDebug='))`,
+      `fs.appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ event: 'start', args, open: openArg?.slice(9), jsDebug: dbgArg?.slice(12) }) + '\\n')`,
+      `const ws = new WebSocket(serverArg.slice(11))`,
+      `ws.on('open', () => {`,
+      `  ws.send(JSON.stringify({ type: 'hello', platform: 'mock', device: 'test', game: openArg ? { id: 'mock.game', dir: openArg.slice(9) } : null }))`,
+      `})`,
+      `ws.on('message', (raw) => {`,
+      `  const msg = JSON.parse(String(raw))`,
+      `  fs.appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ event: 'msg', msg }) + '\\n')`,
+      `  if (msg.type === 'open') {`,
+      `    ws.send(JSON.stringify({ type: 'event', name: 'game', data: { id: 'mock.reopened', dir: msg.target, reset: !!msg.reset } }))`,
+      `    ws.send(JSON.stringify({ type: 'result', id: msg.id, ok: true, data: { opened: msg.target, reset: !!msg.reset } }))`,
+      `  }`,
+      `})`,
+      `setInterval(() => {}, 10000)`,
+    ].join('\n'), 'utf8')
+
+    let mockExec
+    if (process.platform === 'win32') {
+      mockExec = path.join(tmp, 'mock-runner.cmd')
+      fs.writeFileSync(mockExec, `@echo off\r\n"${process.execPath}" "${mockScript}" %*\r\n`, 'utf8')
+    } else {
+      mockExec = path.join(tmp, 'mock-runner.sh')
+      fs.writeFileSync(mockExec, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, 'utf8')
+      fs.chmodSync(mockExec, 0o755)
+    }
+
+    const gameDir = path.resolve(__dirname, '../../games/hello-tsx')
+    const runCli = (args) => {
+      const r = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8', timeout: 20000 })
+      return { status: r.status, json: JSON.parse(r.stdout), stderr: r.stderr }
+    }
+
+    try {
+      // 1. 启动 Runner 并自动拉起后台 Dev Server
+      const started = runCli(['run', gameDir, '--port', String(freePort), '--js-debug', '9229', '--runner-path', mockExec, '--quiet'])
+      assert.equal(started.status, 0, `${started.stderr}\n${JSON.stringify(started.json)}`)
+      assert.equal(started.json.ok, true)
+      assert.equal(started.json.connected, true)
+      assert.equal(started.json.port, freePort)
+      assert.equal(started.json.target, gameDir)
+      assert.equal(typeof started.json.pid, 'number')
+
+      // 2. 再次 pot-dev run --reset 应复用在线 Runner 而不是重复拉起新进程
+      const reused = runCli(['run', gameDir, '--port', String(freePort), '--reset', '--runner-path', mockExec, '--quiet'])
+      assert.equal(reused.status, 0, JSON.stringify(reused.json))
+      assert.equal(reused.json.ok, true)
+      assert.equal(reused.json.reusedRunner, true)
+      assert.equal(reused.json.open.ok, true)
+      assert.equal(reused.json.open.data.reset, true)
+
+      const events = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      assert.equal(events.filter((e) => e.event === 'start').length, 1)
+      assert.equal(events[0].jsDebug, '9229')
+      assert.ok(events.some((e) => e.event === 'msg' && e.msg.type === 'open' && e.msg.reset === true))
+
+      // 3. status 检查
+      const st = runCli(['run', 'status', '--port', String(freePort)])
+      assert.equal(st.status, 0)
+      assert.equal(st.json.process.running, true)
+      assert.equal(st.json.devServer.runnerConnected, true)
+
+      // 4. stop 关闭 Runner 进程
+      const stopped = runCli(['run', 'stop', '--port', String(freePort)])
+      assert.equal(stopped.status, 0, JSON.stringify(stopped.json))
+      assert.equal(stopped.json.stopped, true)
+
+      const stAfter = runCli(['run', 'status', '--port', String(freePort)])
+      assert.equal(stAfter.status, 0)
+      assert.equal(stAfter.json.process.running, false)
+    } finally {
+      spawnSync(process.execPath, [cliPath, 'run', 'stop', '--port', String(freePort)], { encoding: 'utf8', timeout: 5000 })
+      spawnSync(process.execPath, [cliPath, 'dev', 'stop', '--port', String(freePort)], { encoding: 'utf8', timeout: 5000 })
+    }
+  })
+})
+
 

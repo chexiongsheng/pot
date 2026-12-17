@@ -20,7 +20,8 @@ pot-dev init my-game --id pot.my-game --name "My Game"
 pot-dev kits update my-game              # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/kits
 pot-dev types update my-game             # 按当前 pot-dev 版本从 GitHub Releases 更新项目 .pot/types（Runner API .d.ts）
 
-pot-dev dev --daemon                     # 在后台启动 Dev Server 并立即返回（默认 ws://127.0.0.1:7788/runner；dev stop 关闭，dev status 查看）
+pot-dev run [游戏目录|.potg|URL]         # 首次自动按版本下载 Runner 到公共缓存（~/.pot/runners/<版本>/），自动拉起 Dev Server 并运行游戏（run stop 关闭，run status 查看）
+pot-dev dev --daemon                     # 单独在后台启动 Dev Server 并立即返回（默认 ws://127.0.0.1:7788/runner；dev stop 关闭，dev status 查看）
 pot-dev open <游戏目录|.potg|URL>         # 让已连接的 Runner 打开游戏
 pot-dev status                           # 查看 Runner 连接状态与最近一次热重载结果
 pot-dev logs [--follow] [--level error]  # 查看 Runner 与 Dev Server 日志

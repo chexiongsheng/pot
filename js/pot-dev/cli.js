@@ -7,6 +7,9 @@
  *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应官方 kits 到 <游戏目录>/.pot/kits 并刷新 tsconfig 引用
  *   pot-dev types update [游戏目录] [--types-url <URL>]
  *                                                按当前 pot-dev 版本从 GitHub Releases 下载/更新对应 Runner API .d.ts 到 <游戏目录>/.pot/types 并刷新 tsconfig 引用
+ *   pot-dev run [游戏目录|.potg|URL] [--port 7788] [--reset] [--no-dev] [--js-debug 9229] [--wait] [--runner-url <URL>] [--runner-path <路径>]
+ *   pot-dev run install [--force] | run status | run stop | run path
+ *                                                按当前 pot-dev 版本自动下载并缓存对应 Runner 到公共目录（~/.pot/runners/<版本>/），自动拉起后台 Dev Server 并运行游戏（立即返回 JSON）
  *   pot-dev dev [--daemon | start | stop | status] [--port 7788] [--root 目录]
  *                                                启动/管理 Dev Server（AI ↔ Runner 通道；加 --daemon 或 dev start 在后台启动并立即返回；dev stop 关闭；/files/ 提供 root 下的文件给手机 Runner）
  *   pot-dev open <游戏目录|.potg|URL> [--reset]   让已连接的 Runner 打开游戏（--reset 清空存档）
@@ -49,6 +52,7 @@ const { client } = require('./src/client')
 const BOOLEAN_FLAGS = new Set([
   'force', 'skip-kits', 'skip-types', 'reset', 'update',
   'follow', 'json', 'save', 'daemon', 'verbose', 'quiet', 'help',
+  'no-dev', 'wait', 'new',
 ])
 
 const COMMAND_HELP = {
@@ -64,6 +68,17 @@ const COMMAND_HELP = {
   types: [
     '用法：pot-dev types [游戏目录] | pot-dev types update [游戏目录] [--types-url <URL>]',
     '说明：默认生成游戏的 .pot/types.d.ts；加 update 时按当前 pot-dev 版本重新下载 Runner API .d.ts 到 .pot/types。',
+  ].join('\n'),
+  run: [
+    '用法：pot-dev run [游戏目录|.potg|URL] [--port 7788] [--reset] [--no-dev] [--js-debug 9229] [--wait] [--runner-url <URL>] [--runner-path <路径>] [--cache-dir <目录>] [--force]',
+    '      pot-dev run install [--force] [--runner-url <URL>]   仅预下载对应版本 Runner 到公共缓存，不启动窗口',
+    '      pot-dev run status [--port 7788]                     查看 Runner 公共缓存与运行/连接状态',
+    '      pot-dev run stop [--port 7788]                       关闭由 pot-dev run 启动的 Runner 进程',
+    '      pot-dev run path                                     输出当前锁定版本 Runner 的可执行文件路径',
+    '说明：按当前 pot-dev 版本自动下载并缓存 Runner 到 ~/.pot/runners/<版本>/（跨游戏共享，可用 POT_RUNNER_CACHE 覆盖）。',
+    '      默认自动拉起/复用后台 Dev Server，非阻塞启动 Runner 并等待连接就绪后立即返回 JSON；已有 Runner 在线时直接复用并打开目标游戏。',
+    '      未传参数且当前目录含 manifest.json 时，默认打开当前目录。',
+    '示例：pot-dev run .  |  pot-dev run ./my-game --reset  |  pot-dev run . --js-debug 9229  |  pot-dev run stop',
   ].join('\n'),
   dev: [
     '用法：pot-dev dev [--daemon | start | stop | status] [--port 7788] [--root 目录] [--quiet]',
@@ -284,6 +299,52 @@ async function main() {
       })
       if (res.ok && fs.existsSync(path.join(gameDir, 'tsconfig.json'))) ensureTsconfigBase(gameDir)
       return exitBy(res)
+    }
+    case 'run': {
+      const { ensureRunner, runRunner, stopRunner, runnerStatus } = require('./src/runner')
+      const sub = args[0]
+      const strFlag = (k) => (flags[k] === true ? undefined : flags[k])
+      const cacheDir = strFlag('cache-dir') ?? strFlag('cacheDir')
+      const runnerUrl = strFlag('runner-url') ?? strFlag('runnerUrl')
+      const runnerPath = strFlag('runner-path') ?? strFlag('runnerPath')
+      if (sub === 'install') {
+        return exitBy(await ensureRunner({
+          force: !!flags.force,
+          cacheDir,
+          runnerUrl,
+          runnerPath,
+          quiet: !!flags.quiet,
+        }))
+      }
+      if (sub === 'stop') {
+        return exitBy(await stopRunner({ port, standalone: !!flags['no-dev'] }))
+      }
+      if (sub === 'status') {
+        return exitBy(await runnerStatus({ port, cacheDir }))
+      }
+      if (sub === 'path') {
+        const st = await runnerStatus({ port, cacheDir })
+        if (!st.runnerPath) return exitBy({ ok: false, error: `当前平台（${st.platform}）暂无预编译 Runner` })
+        console.log(st.runnerPath)
+        return
+      }
+      return exitBy(await runRunner({
+        target: sub,
+        port,
+        root: strFlag('root'),
+        noDev: !!flags['no-dev'],
+        reset: !!flags.reset,
+        jsDebug: flags['js-debug'] ?? flags.jsDebug,
+        wait: !!flags.wait,
+        newWindow: !!flags.new,
+        force: !!flags.force,
+        cacheDir,
+        runnerUrl,
+        runnerPath,
+        quiet: !!flags.quiet,
+        timeoutMs: strFlag('timeout') ? Number(strFlag('timeout')) : undefined,
+        cliPath: __filename,
+      }))
     }
     case 'dev': {
       const sub = args[0]

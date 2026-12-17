@@ -7,6 +7,8 @@
  */
 const fs = require('fs')
 const path = require('path')
+const { Readable } = require('stream')
+const { pipeline } = require('stream/promises')
 
 const POT_DEV_VERSION = require('../package.json').version
 const RELEASES_BASE = 'https://github.com/chexiongsheng/pot'
@@ -98,6 +100,27 @@ async function readZipSource(urlOrFile, timeoutMs = 30000) {
   return fs.readFileSync(filePath)
 }
 
+async function downloadFile(urlOrFile, destFile, timeoutMs = 300000) {
+  fs.mkdirSync(path.dirname(destFile), { recursive: true })
+  if (/^https?:\/\//i.test(urlOrFile)) {
+    const res = await fetchWithTimeout(urlOrFile, {}, timeoutMs)
+    try {
+      if (res.body) {
+        await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(destFile))
+      } else {
+        fs.writeFileSync(destFile, Buffer.from(await res.arrayBuffer()))
+      }
+      return destFile
+    } catch (err) {
+      try { fs.rmSync(destFile, { force: true }) } catch {}
+      throw err
+    }
+  }
+  const filePath = urlOrFile.startsWith('file://') ? new URL(urlOrFile) : path.resolve(urlOrFile)
+  fs.copyFileSync(filePath, destFile)
+  return destFile
+}
+
 /** 解析并下载对应版本 Release zip Buffer（优先 customUrl → 指定版本直链 → 指定 tag API） */
 async function fetchReleaseZip({ customUrl, version = POT_DEV_VERSION, releasesBase, apiUrl, assetNameForVer, assetRe, label, timeoutMs = 20000 }) {
   if (customUrl) {
@@ -123,6 +146,32 @@ async function fetchReleaseZip({ customUrl, version = POT_DEV_VERSION, releasesB
   throw new Error(errors.join('；'))
 }
 
+/** 解析并流式下载对应版本 Release zip 到磁盘文件（适合较大的 Runner 压缩包） */
+async function fetchReleaseZipFile({ customUrl, version = POT_DEV_VERSION, releasesBase, apiUrl, assetNameForVer, assetRe, label, destFile, timeoutMs = 300000 }) {
+  if (customUrl) {
+    await downloadFile(customUrl, destFile, timeoutMs)
+    return { version: 'custom', url: customUrl, file: destFile }
+  }
+  const errors = []
+  if (!apiUrl && !process.env.POT_RELEASES_API) {
+    try {
+      const direct = buildReleaseAssetUrl(assetNameForVer, version, releasesBase)
+      await downloadFile(direct.url, destFile, timeoutMs)
+      return { version: direct.version, url: direct.url, file: destFile }
+    } catch (err) {
+      errors.push(err?.message ?? String(err))
+    }
+  }
+  try {
+    const api = await resolveReleaseAssetFromApi(assetRe, label, version, apiUrl, Math.min(timeoutMs, 30000))
+    await downloadFile(api.url, destFile, timeoutMs)
+    return { version: api.version, url: api.url, file: destFile }
+  } catch (err) {
+    errors.push(err?.message ?? String(err))
+  }
+  throw new Error(errors.join('；'))
+}
+
 module.exports = {
   POT_DEV_VERSION,
   RELEASES_BASE,
@@ -134,5 +183,7 @@ module.exports = {
   buildReleaseAssetUrl,
   resolveReleaseAssetFromApi,
   readZipSource,
+  downloadFile,
   fetchReleaseZip,
+  fetchReleaseZipFile,
 }
