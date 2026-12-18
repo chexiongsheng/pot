@@ -107,3 +107,77 @@ test('Dev Server 的 --save：补丁深合并写进游戏目录的 data/override
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('data.load：默认返回递归冻结缓存对象；mutable 返回深拷贝；文件改动后缓存自动更新', async () => {
+  const ctx = await start([['data/cfg.json', JSON.stringify({ speed: 5, nested: { hp: 10 }, tags: ['a'] })]])
+  const data = ctx.runtime.root.data
+  const a = data.load('cfg.json')
+  const b = data.load('data/cfg.json')
+  assert.equal(a, b, '重复 load 返回同一缓存引用')
+  assert.equal(Object.isFrozen(a), true)
+  assert.equal(Object.isFrozen(a.nested), true)
+  assert.equal(Object.isFrozen(a.tags), true)
+  assert.throws(() => { 'use strict'; a.speed = 99 }, TypeError)
+  assert.throws(() => { 'use strict'; a.nested.hp = 1 }, TypeError)
+
+  const m = data.load('cfg.json', { mutable: true })
+  assert.notEqual(m, a)
+  m.speed = 42
+  m.nested.hp = 1
+  assert.equal(data.load('cfg.json').speed, 5, '修改 mutable 副本不影响缓存')
+
+  ctx.files.set('data/cfg.json', JSON.stringify({ speed: 12, nested: { hp: 20 }, tags: ['b'] }))
+  const c = data.load('cfg.json')
+  assert.notEqual(c, a)
+  assert.equal(c.speed, 12)
+  assert.equal(Object.isFrozen(c), true)
+})
+
+test('controls 静态校验：未知键名、平台不兼容别名与非法轴输入源直接抛错并给出纠错提示', async () => {
+  const { loadPot } = require('../pot-dev/src/headless')
+  const pot = loadPot()
+  assert.throws(() => pot.checkControls({ actions: { ok: 'enter' } }), /键名 "enter" 无效.*return/)
+  assert.throws(() => pot.checkControls({ actions: { move: ['left', 'right'] } }), /键名 "left" 无效.*leftarrow/)
+  assert.throws(() => pot.checkControls({ actions: { back: 'esc' } }), /键名 "esc" 无效.*escape/)
+  assert.throws(() => pot.checkControls({ axes: { move: 'gamepad' } }), /输入源 "gamepad" 无效/)
+  assert.throws(() => pot.checkControls({ touch: { buttons: { fire: { label: '开火', key: 'lmb' } } } }), /键名 "lmb" 无效.*mouse0/)
+  assert.doesNotThrow(() => pot.checkControls({
+    axes: { move: 'move', look: 'look' },
+    actions: { jump: 'space', confirm: 'return', fire: ['mouse0', 'f'], slot1: '1', crouch: ['c', 'leftcontrol'] },
+    touch: { move: 'left', buttons: { jump: { label: '跳', key: 'space' } } },
+  }))
+})
+
+test('generateTypes 生成 GameBlockData（合并 props 与 state），且 Dev Server 热重载后自动刷新已有 .pot/types.d.ts', async () => {
+  const { loadPot } = require('../pot-dev/src/headless')
+  const { DevServer } = require('../pot-dev/src/server')
+  const pot = loadPot()
+  const blk = pot.defineBlock({
+    name: 'turret',
+    props: { range: 10 },
+    state: { targetId: -1, cooldown: 0 },
+  })
+  const dts = pot.generateTypes([blk], { score: 0 })
+  assert.match(dts, /interface GameBlockProps \{\s*turret\?: Over<\{ range: number \}>/s)
+  assert.match(dts, /interface GameBlockData \{\s*turret: \{ range: number; targetId: number; cooldown: number \}/s)
+  assert.match(dts, /interface GameVars \{\s*score: number/s)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pot-types-refresh-'))
+  try {
+    fs.mkdirSync(path.join(dir, 'src', 'plugins'), { recursive: true })
+    fs.mkdirSync(path.join(dir, '.pot'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: 't.refresh', plugins: ['game'] }))
+    fs.writeFileSync(path.join(dir, 'src/plugins/game.tsx'), `import { defineBlock, defineGame } from '@pot/core'\nconst b = defineBlock({ name: 'hero', props: { hp: 10 }, state: { shield: 5 } })\nexport default defineGame({ blocks: [b], vars: { coins: 3 }, scene: () => null })\n`)
+    fs.writeFileSync(path.join(dir, '.pot/types.d.ts'), '// stale\n')
+    const server = new DevServer({ root: dir, port: 0, quiet: true })
+    server.game = { kind: 'Directory', dir }
+    server._onRunnerMessage(Buffer.from(JSON.stringify({ type: 'event', name: 'reload', data: { ok: true, units: ['game'] } })))
+    await server.close()
+    const refreshed = fs.readFileSync(path.join(dir, '.pot/types.d.ts'), 'utf8')
+    assert.match(refreshed, /hero: \{ hp: number; shield: number \}/)
+    assert.match(refreshed, /coins: number/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+

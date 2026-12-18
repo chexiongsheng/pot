@@ -1392,6 +1392,7 @@ ${code}
     for (const path of paths) {
       const p = path.replace(/\\/g, "/");
       if (p.startsWith("data/") || p.startsWith("@pot/kit/") && !/\.(tsx?|js)$/.test(p)) {
+        rt.data.invalidate(p);
         for (const unit of rt.data.readers(p)) {
           names.add(unit);
           force.add(unit);

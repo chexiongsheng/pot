@@ -140,10 +140,12 @@ export function typeOfValue(value: unknown, depth = 0): string {
   return 'any'
 }
 
-/** .pot/types.d.ts 的内容：游戏自写积木的属性覆盖、vars 的类型 */
-export function generateTypes(blocks: { name: string; props?: Record<string, any> }[], vars: Record<string, any>) {
+/** .pot/types.d.ts 的内容：游戏自写积木的属性覆盖、实体积木数据类型、vars 的类型 */
+export function generateTypes(blocks: { name: string; props?: Record<string, any>; state?: Record<string, any> }[], vars: Record<string, any>) {
   const lines = ['// 由 pot check / pot types 生成，不要手改', "import type { Over, Vec3 } from '@pot/core'", '', "declare module '@pot/core' {", '  interface GameBlockProps {']
   for (const b of blocks) lines.push(`    ${b.name}?: Over<${typeOfValue(b.props ?? {})}>`)
+  lines.push('  }', '  interface GameBlockData {')
+  for (const b of blocks) lines.push(`    ${b.name}: ${typeOfValue({ ...(b.props ?? {}), ...(b.state ?? {}) })}`)
   lines.push('  }', '  interface GameVars {')
   for (const key of Object.keys(vars)) lines.push(`    ${IDENT.test(key) ? key : JSON.stringify(key)}: ${typeOfValue(vars[key])}`)
   lines.push('  }', '}', '', 'export {}', '')

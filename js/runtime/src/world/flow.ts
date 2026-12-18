@@ -7,6 +7,7 @@
 import type { PotChild } from './node'
 import type { Controls } from './world'
 import type { GameUI, GameWorld, SceneArgs } from './game'
+import { checkControls } from './controls'
 
 export interface FlowStateDef<V = Record<string, any>> {
   /** 事件名 → 目标状态（从本状态出发解析） */
@@ -149,7 +150,7 @@ export function checkFlow<V>(flow: unknown): FlowDef<V> {
       if (s[key] !== undefined && typeof s[key] !== 'function') fail(`的状态 ${p} 的 ${key} 必须是函数`)
     }
     if (s.vars !== undefined && (!s.vars || typeof s.vars !== 'object' || Array.isArray(s.vars))) fail(`的状态 ${p} 的 vars 必须是对象`)
-    if (s.controls !== undefined && (!s.controls || typeof s.controls !== 'object')) fail(`的状态 ${p} 的 controls 必须是对象`)
+    if (s.controls !== undefined) checkControls(s.controls, `defineGame：flow 的状态 ${p}`)
     if (s.pause) {
       for (const key of ['states', 'scene', 'vars'] as const) {
         if (s[key] !== undefined) fail(`的暂停状态 ${p} 不能有 ${key}`)

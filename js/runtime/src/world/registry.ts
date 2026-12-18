@@ -22,6 +22,9 @@ const IDENT = /^[a-z][A-Za-z0-9]*$/
 /** view.enter 的返回值：一个或一组场景对象（之后作为 objs 交给 update、exit）；不建对象时不返回或返回 null */
 export type ViewObjects = Entity | readonly Entity[] | null | undefined | void
 
+/** 阻断钩子参数对 P、S 的反向推导，确保内联字面量 props、state 是唯一类型来源 */
+type NoInferType<T> = [T][T extends any ? 0 : never]
+
 /**
  * 积木定义。钩子参数：me 为这个积木在实体上的属性与状态（e.b[name]），e 为实体，w 为 World（见 World 接口），
  * objs 为 enter 返回的场景对象，ctx 为表现层的上下文（建对象、放音效、读资源）。
@@ -34,14 +37,14 @@ export interface BlockDef<P extends object = Record<string, any>, S extends obje
   order?: number
   /** 原生实现的布局提示（18.3）：缺省值推不出类型的字段在这里给出，如 { fallY: 'f?', actions: { jump: 'action' } } */
   native?: Record<string, NativeHint>
-  init?(me: P & S, e: EntityData, w: World): void
-  step?(me: P & S, e: EntityData, w: World): void
+  init?(me: NoInferType<P & S>, e: EntityData, w: World): void
+  step?(me: NoInferType<P & S>, e: EntityData, w: World): void
   view?: {
     /** 建表现的相对耗时（缺省 1）：启动预热按它加权推进进度条（17.13） */
     cost?: number
-    enter?(me: P & S, e: EntityData, ctx: Context, w: World): ViewObjects
-    update?(me: P & S, e: EntityData, objs: Entity[], ctx: Context, w: World): void
-    exit?(me: P & S, e: EntityData, objs: Entity[], ctx: Context, w: World): void
+    enter?(me: NoInferType<P & S>, e: EntityData, ctx: Context, w: World): ViewObjects
+    update?(me: NoInferType<P & S>, e: EntityData, objs: Entity[], ctx: Context, w: World): void
+    exit?(me: NoInferType<P & S>, e: EntityData, objs: Entity[], ctx: Context, w: World): void
   }
 }
 

@@ -16,20 +16,17 @@ import { levelPoints, type LevelData } from './level'
 import { ENEMY_LAYER, MAP_LAYER } from '@pot/kit/realistic/layers'
 import { phaseOf, slEmit, type Settings } from './state'
 
-/** regen：每秒回血量；fov：设置里没给视野时的缺省视野 */
-const CONTROL_PROPS = { regen: 0, fov: 74 }
-
 /**
  * 每步最先：把阶段与设置写进套件积木与 mech 的 w.vars（暂停是 flow 暂停状态，模拟整体不走）。
  * 标题画面：背景里的敌人冻结，玩家不能动，相机交给导演的巡游镜头；
  * 开场字幕：能走动、转视角，但不能开枪，敌人还不敌对；战斗中：全部放开；
  * 阵亡：不能动、不能开枪，不再回血；撤离成功：相机停住，交给结算画面
  */
-const slControl = defineBlock<typeof CONTROL_PROPS>({
+const slControl = defineBlock({
   name: 'slControl',
   about: 'saltline：按阶段开关移动、相机与枪，同步灵敏度、反转、视野；标题时冻结机甲，只在 playing 敌对',
   order: -1,
-  props: CONTROL_PROPS,
+  props: { regen: 0, fov: 74 },
   step(me, e, w) {
     const ph = phaseOf(w), s: Settings = w.vars.slSettings, m = e.b.moveFps, c = e.b.cameraFps, h = e.b.health, g = e.b.gunFps
     // 标题画面里敌人冻结；只有战斗中敌人才会发现玩家、开火、伤人
@@ -47,19 +44,16 @@ const slControl = defineBlock<typeof CONTROL_PROPS>({
   },
 })
 
-/** seaY：海面高度（取自港口地图）；rescueDamage：从海里救上来扣的血；rescued：救上来时的提示（“已从水中获救”） */
-const RESCUE_PROPS = { seaY: -1.6, rescueDamage: 0, rescued: '' }
-
 /**
  * 移动之后（order 1，排在同 order 的 fps 的 feedbackFps 之后）：落水救援（原版：低于海面 2.2 m）。
  * 从码头边掉进海里时，拉回最后站稳的地方（往岸里挪 1.5 米），提示“已从水中获救”，战斗中还要扣 12 血。
  * 往岸里挪的方向（-x）和战斗中扣血都是本游戏的规矩，所以不放进套件
  */
-const slRescue = defineBlock<typeof RESCUE_PROPS>({
+const slRescue = defineBlock({
   name: 'slRescue',
   about: 'saltline：落水救援，低于海面 2.2 米时拉回最后站稳处往岸里 1.5 米，提示 rescued，战斗中扣 rescueDamage',
   order: 1,
-  props: RESCUE_PROPS,
+  props: { seaY: -1.6, rescueDamage: 0, rescued: '' },
   step(me, e, w) {
     const m = e.b.moveFps
     if (!m.active || e.pos[1] >= me.seaY - 2.2) return
@@ -99,7 +93,7 @@ export function Player({ data }: { data: SceneArgs['data'] }) {
 
 declare module '@pot/core' {
   interface GameBlockProps {
-    slControl?: Partial<typeof CONTROL_PROPS> | boolean
-    slRescue?: Partial<typeof RESCUE_PROPS> | boolean
+    slControl?: Partial<typeof slControl.props> | boolean
+    slRescue?: Partial<typeof slRescue.props> | boolean
   }
 }

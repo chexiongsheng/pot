@@ -12,6 +12,7 @@ import { Fragment, isPrefab, makeNode } from './node'
 import type { BlockDef } from './registry'
 import { expandKits, isKit, kitConflicts, mergeControls, mergeKitVars } from './kit'
 import type { Kit } from './kit'
+import { checkControls } from './controls'
 import { checkFlow, indexFlow } from './flow'
 import type { FlowDef } from './flow'
 import { unitOf } from '../units'
@@ -35,7 +36,7 @@ export interface GameUI {
   input: InputService
   /** 原始的 ctx.audio：界面音效 */
   audio: AudioService
-  /** 数据文件（与 scene 的 s.data 相同；每次 load 都重新解析，界面里频繁用时自己缓存） */
+  /** 数据文件（与 scene 的 s.data 相同；load 默认返回缓存的冻结对象，界面里每帧直调无重复解析开销） */
   data: DataService
 }
 
@@ -113,6 +114,7 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
   const merged = mergeKitVars(kits, def.vars)
   conflicts.push(...merged.errors)
   if (conflicts.length) throw new Error(`defineGame：${conflicts.join('；')}`)
+  if (def.controls !== undefined) checkControls(def.controls, 'defineGame')
   const controls = mergeControls(kits, def.controls)
   const flow = def.flow === undefined ? undefined : checkFlow(def.flow)
   const index = flow ? indexFlow(flow) : null

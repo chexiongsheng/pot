@@ -13,6 +13,8 @@
  * - 改文件触发热重载；编译出错时保留旧程序，错误按原文件行号报告
  */
 import { Context, Service } from 'cordis'
+import type {} from './clock'
+import type {} from './data'
 import type { Host } from './host'
 import { applyUniforms, Texture } from './scene'
 import type { ShaderBinding, UniformValue } from './scene'

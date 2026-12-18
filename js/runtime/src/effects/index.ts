@@ -4,6 +4,8 @@
  * 资源建在本服务自己的 ctx 里，属于运行时，不随调用方插件卸载（与原来宿主状态的语义一致）。
  */
 import { Context, Service } from 'cordis'
+import type {} from '../clock'
+import type {} from '../data'
 import type { Host } from '../host'
 import { Particles } from './particles'
 import { BuiltinPost } from './post'

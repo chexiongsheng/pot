@@ -100,6 +100,7 @@ var pot = (() => {
     buildOuterStack: () => buildOuterStack,
     c16: () => c16,
     c256: () => c256,
+    checkControls: () => checkControls,
     compileLayout: () => compileLayout,
     compileModule: () => compileModule,
     composeError: () => composeError,
@@ -144,6 +145,7 @@ var pot = (() => {
     isObject: () => isObject,
     isPrefab: () => isPrefab,
     isStaticChildren: () => isStaticChildren,
+    isValidKeyName: () => isValidKeyName,
     joinPrototype: () => joinPrototype,
     jsxDevRuntime: () => jsx_dev_runtime_exports,
     jsxRuntime: () => jsx_runtime_exports,
@@ -2509,12 +2511,38 @@ var pot = (() => {
   // runtime/src/data.ts
   var KIT_PREFIX = "@pot/kit/";
   var KIT_PATH = /^([a-z][a-z0-9-]*)\/(.+)$/;
+  function deepFreeze(value) {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
+    if (Array.isArray(value)) {
+      for (const item of value) deepFreeze(item);
+      return Object.freeze(value);
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      for (const key of Object.keys(value)) deepFreeze(value[key]);
+      return Object.freeze(value);
+    }
+    return value;
+  }
+  function deepClone2(value) {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(deepClone2);
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const out = {};
+      for (const key of Object.keys(value)) out[key] = deepClone2(value[key]);
+      return out;
+    }
+    return value;
+  }
   var DataService = class extends Service {
     constructor(ctx, _host) {
       super(ctx, "data");
       __publicField(this, "_host", _host);
       /** path → 读取过它的单元 */
       __publicField(this, "_readers", /* @__PURE__ */ new Map());
+      /** path → 源文本与已解析并递归冻结的 JSON 对象 */
+      __publicField(this, "_cache", /* @__PURE__ */ new Map());
     }
     _track(path) {
       const unit = unitOf(this.ctx);
@@ -2541,14 +2569,38 @@ var pot = (() => {
       if (text === null || text === void 0) throw new Error(`数据文件不存在：${display(path)}`);
       return text;
     }
-    /** 读取 JSON（每次都重新解析，返回新对象，可放心修改） */
-    load(path) {
-      const text = this.text(path);
-      try {
-        return JSON.parse(text);
-      } catch (error) {
-        throw new Error(`数据文件 ${display(normalize(path))} 不是合法 JSON：${error?.message ?? error}`);
+    /** 读取 JSON：缺省返回缓存的只读冻结对象（界面每帧调用无重复解析开销）；需原地修改时传 { mutable: true } */
+    load(path, options) {
+      const norm = normalize(path);
+      this._track(norm);
+      const raw2 = this._read(norm);
+      if (raw2 === null || raw2 === void 0) {
+        this._cache.delete(norm);
+        throw new Error(`数据文件不存在：${display(norm)}`);
       }
+      let entry = this._cache.get(norm);
+      if (!entry || entry.raw !== raw2) {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw2);
+        } catch (error) {
+          throw new Error(`数据文件 ${display(norm)} 不是合法 JSON：${error?.message ?? error}`);
+        }
+        entry = { raw: raw2, value: deepFreeze(parsed) };
+        this._cache.set(norm, entry);
+      }
+      return options?.mutable ? deepClone2(entry.value) : entry.value;
+    }
+    /** 清除指定数据文件（省略时为全部）的 JSON 解析缓存；套件资源与 data/kits/ 副本同步失效 */
+    invalidate(path) {
+      if (path === void 0) {
+        this._cache.clear();
+        return;
+      }
+      const norm = normalize(path);
+      this._cache.delete(norm);
+      if (norm.startsWith(KIT_PREFIX)) this._cache.delete(`kits/${norm.slice(KIT_PREFIX.length)}`);
+      else if (norm.startsWith("kits/")) this._cache.delete(`${KIT_PREFIX}${norm.slice("kits/".length)}`);
     }
     exists(path) {
       path = normalize(path);
@@ -9142,6 +9194,160 @@ void main() {
     opacity: "不透明度 0 到 1，乘到自身与全部子孙上"
   };
 
+  // runtime/src/world/controls.ts
+  var NAMED_KEYS = /* @__PURE__ */ new Set([
+    "space",
+    "escape",
+    "return",
+    "tab",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "capslock",
+    "pause",
+    "print",
+    "scrolllock",
+    "numlock",
+    "menu",
+    "uparrow",
+    "downarrow",
+    "leftarrow",
+    "rightarrow",
+    "leftshift",
+    "rightshift",
+    "leftcontrol",
+    "rightcontrol",
+    "leftalt",
+    "rightalt",
+    "leftmeta",
+    "rightmeta",
+    "leftcommand",
+    "rightcommand",
+    "leftwindows",
+    "rightwindows",
+    "leftapple",
+    "rightapple",
+    "minus",
+    "equals",
+    "leftbracket",
+    "rightbracket",
+    "backslash",
+    "semicolon",
+    "quote",
+    "backquote",
+    "comma",
+    "period",
+    "slash"
+  ]);
+  var KEY_HINTS = {
+    left: "leftarrow",
+    arrowleft: "leftarrow",
+    right: "rightarrow",
+    arrowright: "rightarrow",
+    up: "uparrow",
+    arrowup: "uparrow",
+    down: "downarrow",
+    arrowdown: "downarrow",
+    enter: "return（Unity 端不识别 enter）",
+    esc: "escape",
+    shift: "leftshift 或 rightshift",
+    ctrl: "leftcontrol 或 rightcontrol",
+    control: "leftcontrol 或 rightcontrol",
+    alt: "leftalt 或 rightalt",
+    option: "leftalt 或 rightalt",
+    cmd: "leftmeta 或 rightmeta",
+    command: "leftmeta 或 rightmeta",
+    meta: "leftmeta 或 rightmeta",
+    win: "leftmeta 或 rightmeta",
+    del: "delete",
+    ins: "insert",
+    pgup: "pageup",
+    pgdn: "pagedown",
+    pgdown: "pagedown",
+    lmb: "mouse0",
+    mouseleft: "mouse0",
+    rmb: "mouse1",
+    mouseright: "mouse1",
+    mmb: "mouse2",
+    mousemiddle: "mouse2"
+  };
+  var VALID_AXES = /* @__PURE__ */ new Set(["", "move", "look"]);
+  function distance(a, b) {
+    const dp = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = dp[j];
+        dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = tmp;
+      }
+    }
+    return dp[b.length];
+  }
+  function keyHint(raw2) {
+    const k = raw2.toLowerCase();
+    if (KEY_HINTS[k]) return `，请改用 ${KEY_HINTS[k]}`;
+    const limit = k.length <= 4 ? 1 : 2;
+    const near = [...NAMED_KEYS].map((c) => ({ c, d: distance(k, c) })).filter(({ c, d }) => d <= limit || c.startsWith(k) || k.startsWith(c)).sort((x, y2) => x.d - y2.d).slice(0, 3).map(({ c }) => c);
+    return near.length ? `，是不是 ${near.join("、")}？` : "";
+  }
+  function isValidKeyName(name) {
+    if (typeof name !== "string" || !name) return false;
+    const k = name.toLowerCase();
+    if (NAMED_KEYS.has(k)) return true;
+    if (/^[a-z0-9]$/.test(k)) return true;
+    if (/^alpha[0-9]$/.test(k)) return true;
+    if (/^keypad([0-9]|period|divide|multiply|minus|plus|enter|equals)$/.test(k)) return true;
+    if (/^f([1-9]|1[0-5])$/.test(k)) return true;
+    if (/^mouse[0-6]$/.test(k)) return true;
+    return false;
+  }
+  function assertKey(key, field, where2) {
+    if (typeof key !== "string" || !isValidKeyName(key)) {
+      const hint = typeof key === "string" ? keyHint(key) : "";
+      throw new Error(`${where2}：${field} 的键名 ${JSON.stringify(key)} 无效${hint}`);
+    }
+  }
+  function checkControls(controls, where2 = "controls") {
+    if (!isPlainObject2(controls)) throw new Error(`${where2}：controls 必须是对象`);
+    if (controls.axes !== void 0) {
+      if (!isPlainObject2(controls.axes)) throw new Error(`${where2}：controls.axes 必须是对象`);
+      for (const [name, src] of Object.entries(controls.axes)) {
+        if (typeof src !== "string" || !VALID_AXES.has(src)) {
+          throw new Error(`${where2}：controls.axes.${name} 的输入源 ${JSON.stringify(src)} 无效，可用 "move"、"look"（或 "" 表示屏蔽）`);
+        }
+      }
+    }
+    if (controls.actions !== void 0) {
+      if (!isPlainObject2(controls.actions)) throw new Error(`${where2}：controls.actions 必须是对象`);
+      for (const [action, keys] of Object.entries(controls.actions)) {
+        if (typeof keys === "string") {
+          assertKey(keys, `controls.actions.${action}`, where2);
+        } else if (Array.isArray(keys)) {
+          for (const k of keys) assertKey(k, `controls.actions.${action}`, where2);
+        } else {
+          throw new Error(`${where2}：controls.actions.${action} 必须是键名字符串或键名数组（[] 表示屏蔽）`);
+        }
+      }
+    }
+    if (controls.touch !== void 0 && controls.touch !== null) {
+      if (!isPlainObject2(controls.touch)) throw new Error(`${where2}：controls.touch 必须是对象或 null`);
+      if (controls.touch.buttons !== void 0) {
+        if (!isPlainObject2(controls.touch.buttons)) throw new Error(`${where2}：controls.touch.buttons 必须是对象`);
+        for (const [btn, def] of Object.entries(controls.touch.buttons)) {
+          if (def === null || def === void 0) continue;
+          if (!isPlainObject2(def)) throw new Error(`${where2}：controls.touch.buttons.${btn} 必须是对象或 null`);
+          if (def.key !== void 0) assertKey(def.key, `controls.touch.buttons.${btn}.key`, where2);
+        }
+      }
+    }
+  }
+
   // runtime/src/world/kit.ts
   var KIT_NAME = /^[a-z][a-z0-9-]*$/;
   var KIT = /* @__PURE__ */ Symbol.for("pot.kit");
@@ -9164,6 +9370,7 @@ void main() {
     if (def.vars !== void 0 && (!def.vars || typeof def.vars !== "object" || Array.isArray(def.vars))) {
       throw new Error(`${where2}：vars 必须是对象`);
     }
+    if (def.controls !== void 0) checkControls(def.controls, where2);
     if (def.on !== void 0) {
       if (!def.on || typeof def.on !== "object" || Array.isArray(def.on)) throw new Error(`${where2}：on 必须是 { 事件名: 处理函数 } 对象`);
       for (const [name, fn] of Object.entries(def.on)) {
@@ -9276,7 +9483,7 @@ void main() {
   var BUILTIN_TAGS = ["rule", "stage"];
   var EVENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
   var BUILTIN_EVENTS = ["touch", "death", "every"];
-  function distance(a, b) {
+  function distance2(a, b) {
     const dp = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
       let prev = dp[0];
@@ -9291,7 +9498,7 @@ void main() {
   }
   function similar(name, candidates) {
     const limit = name.length <= 4 ? 1 : 2;
-    const list = candidates.map((c) => ({ c, d: distance(name, c) })).filter(({ c, d }) => d <= limit || c.toLowerCase().startsWith(name.toLowerCase()) || name.toLowerCase().startsWith(c.toLowerCase())).sort((x, y2) => x.d - y2.d).slice(0, 3).map(({ c }) => c);
+    const list = candidates.map((c) => ({ c, d: distance2(name, c) })).filter(({ c, d }) => d <= limit || c.toLowerCase().startsWith(name.toLowerCase()) || name.toLowerCase().startsWith(c.toLowerCase())).sort((x, y2) => x.d - y2.d).slice(0, 3).map(({ c }) => c);
     return list.length ? `，是不是 ${list.join("、")}？` : "";
   }
   function isVec3(v) {
@@ -9678,6 +9885,8 @@ void main() {
   function generateTypes(blocks, vars) {
     const lines = ["// 由 pot check / pot types 生成，不要手改", "import type { Over, Vec3 } from '@pot/core'", "", "declare module '@pot/core' {", "  interface GameBlockProps {"];
     for (const b of blocks) lines.push(`    ${b.name}?: Over<${typeOfValue(b.props ?? {})}>`);
+    lines.push("  }", "  interface GameBlockData {");
+    for (const b of blocks) lines.push(`    ${b.name}: ${typeOfValue({ ...b.props ?? {}, ...b.state ?? {} })}`);
     lines.push("  }", "  interface GameVars {");
     for (const key of Object.keys(vars)) lines.push(`    ${IDENT2.test(key) ? key : JSON.stringify(key)}: ${typeOfValue(vars[key])}`);
     lines.push("  }", "}", "", "export {}", "");
@@ -11330,7 +11539,7 @@ TS：${r.layout.text}
         if (s[key] !== void 0 && typeof s[key] !== "function") fail(`的状态 ${p} 的 ${key} 必须是函数`);
       }
       if (s.vars !== void 0 && (!s.vars || typeof s.vars !== "object" || Array.isArray(s.vars))) fail(`的状态 ${p} 的 vars 必须是对象`);
-      if (s.controls !== void 0 && (!s.controls || typeof s.controls !== "object")) fail(`的状态 ${p} 的 controls 必须是对象`);
+      if (s.controls !== void 0) checkControls(s.controls, `defineGame：flow 的状态 ${p}`);
       if (s.pause) {
         for (const key of ["states", "scene", "vars"]) {
           if (s[key] !== void 0) fail(`的暂停状态 ${p} 不能有 ${key}`);
@@ -11572,6 +11781,7 @@ TS：${r.layout.text}
     }
     /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
     setControls(controls) {
+      if (controls !== void 0) checkControls(controls, "world.setControls");
       this._controlsBase = controls;
       this._refreshControls(true);
     }
@@ -13632,6 +13842,7 @@ ${f.base}` : "";
     const merged = mergeKitVars(kits, def.vars);
     conflicts.push(...merged.errors);
     if (conflicts.length) throw new Error(`defineGame：${conflicts.join("；")}`);
+    if (def.controls !== void 0) checkControls(def.controls, "defineGame");
     const controls = mergeControls(kits, def.controls);
     const flow = def.flow === void 0 ? void 0 : checkFlow(def.flow);
     const index = flow ? indexFlow(flow) : null;

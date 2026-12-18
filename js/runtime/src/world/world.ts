@@ -31,6 +31,7 @@ import type { TouchControls } from '../touch'
 import { mergeTouch } from '../touch'
 import { BACK, chainOf, descend, indexFlow, initialFlow, resolveState } from './flow'
 import type { FlowData, FlowDef, FlowIndex } from './flow'
+import { checkControls } from './controls'
 
 declare module 'cordis' {
   interface Context {
@@ -441,6 +442,7 @@ export class WorldService extends Service implements World {
 
   /** 设置指令映射（defineGame 的 controls）；触屏布局交给 ctx.input */
   setControls(controls: Controls | undefined) {
+    if (controls !== undefined) checkControls(controls, 'world.setControls')
     this._controlsBase = controls
     this._refreshControls(true)
   }

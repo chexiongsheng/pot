@@ -8,6 +8,7 @@ import { isPrefab } from './node'
 import type { Prefab } from './node'
 import type { BlockDef } from './registry'
 import type { Controls, World } from './world'
+import { checkControls } from './controls'
 import { mergeTouch } from '../touch'
 
 const KIT_NAME = /^[a-z][a-z0-9-]*$/
@@ -61,6 +62,7 @@ export function defineKit(def: KitDef): Kit {
   if (def.vars !== undefined && (!def.vars || typeof def.vars !== 'object' || Array.isArray(def.vars))) {
     throw new Error(`${where}：vars 必须是对象`)
   }
+  if (def.controls !== undefined) checkControls(def.controls, where)
   if (def.on !== undefined) {
     if (!def.on || typeof def.on !== 'object' || Array.isArray(def.on)) throw new Error(`${where}：on 必须是 { 事件名: 处理函数 } 对象`)
     for (const [name, fn] of Object.entries(def.on)) {

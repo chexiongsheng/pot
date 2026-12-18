@@ -51,10 +51,9 @@ function rating(g: Sl, ratings: string[]) {
   return { acc, score, label: ratings[Math.min(ratings.length - 1, score)] }
 }
 
-/** flow.json（评级名）与画质档位名只读一次（界面每帧求值） */
-let cached: { flow: any; qualityNames: string[] } | undefined
+/** flow.json（评级名）与画质档位名由 ui.data.load 内置缓存只读返回 */
 function data(ui: GameUI) {
-  return (cached ??= { flow: ui.data.load('flow.json'), qualityNames: ui.data.load('tuning.json').quality.names })
+  return { flow: ui.data.load('flow.json'), qualityNames: ui.data.load('tuning.json').quality.names as string[] }
 }
 
 type Box = { x: number; y: number; w: number; h: number; alpha: number }

@@ -280,13 +280,28 @@ class DevServer {
         break
       }
       case 'event':
-        if (msg.name === 'reload') this.lastReload = { ts: Date.now(), ...msg.data }
-        else if (msg.name === 'game') this.game = msg.data ?? null
+        if (msg.name === 'reload') {
+          this.lastReload = { ts: Date.now(), ...msg.data }
+          if (msg.data?.ok) this._refreshTypes()
+        } else if (msg.name === 'game') this.game = msg.data ?? null
         else this.log('debug', `事件 ${msg.name}：${JSON.stringify(msg.data)}`, 'runner')
         break
       default:
         this.log('warn', `未知 Runner 消息：${msg.type}`)
     }
+  }
+
+  /** 热重载成功后，若本机目录游戏已有 .pot/types.d.ts，异步重生成类型 */
+  _refreshTypes() {
+    const dir = this.game?.kind === 'Directory' ? this.game.dir : null
+    if (!dir || !fs.existsSync(path.join(dir, '.pot', 'types.d.ts'))) return
+    const run = async () => {
+      try {
+        const { generateGameTypes } = require('./builder')
+        await generateGameTypes(dir)
+      } catch {}
+    }
+    this._typesTask = (this._typesTask ?? Promise.resolve()).then(run, run)
   }
 
   status() {
@@ -399,6 +414,7 @@ class DevServer {
   }
 
   async close() {
+    if (this._typesTask) await this._typesTask
     for (const client of this.wss?.clients ?? []) client.terminate()
     await new Promise((r) => this.wss ? this.wss.close(() => r()) : r())
     await new Promise((r) => this.http ? this.http.close(() => r()) : r())

@@ -19,9 +19,42 @@ declare module 'cordis' {
 export const KIT_PREFIX = '@pot/kit/'
 const KIT_PATH = /^([a-z][a-z0-9-]*)\/(.+)$/
 
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value
+  if (Array.isArray(value)) {
+    for (const item of value) deepFreeze(item)
+    return Object.freeze(value)
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) {
+    for (const key of Object.keys(value)) deepFreeze((value as any)[key])
+    return Object.freeze(value)
+  }
+  return value
+}
+
+function deepClone<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(deepClone) as any
+  const proto = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) {
+    const out: Record<string, any> = {}
+    for (const key of Object.keys(value)) out[key] = deepClone((value as any)[key])
+    return out as T
+  }
+  return value
+}
+
+export interface DataLoadOptions {
+  /** 为真时返回可修改的深拷贝副本；缺省返回缓存的只读冻结对象 */
+  mutable?: boolean
+}
+
 export class DataService extends Service {
   /** path → 读取过它的单元 */
   private _readers = new Map<string, Set<string>>()
+  /** path → 源文本与已解析并递归冻结的 JSON 对象 */
+  private _cache = new Map<string, { raw: string; value: any }>()
 
   constructor(ctx: Context, private _host: Host) {
     super(ctx, 'data')
@@ -55,14 +88,39 @@ export class DataService extends Service {
     return text
   }
 
-  /** 读取 JSON（每次都重新解析，返回新对象，可放心修改） */
-  load<T = any>(path: string): T {
-    const text = this.text(path)
-    try {
-      return JSON.parse(text)
-    } catch (error: any) {
-      throw new Error(`数据文件 ${display(normalize(path))} 不是合法 JSON：${error?.message ?? error}`)
+  /** 读取 JSON：缺省返回缓存的只读冻结对象（界面每帧调用无重复解析开销）；需原地修改时传 { mutable: true } */
+  load<T = any>(path: string, options?: DataLoadOptions): T {
+    const norm = normalize(path)
+    this._track(norm)
+    const raw = this._read(norm)
+    if (raw === null || raw === undefined) {
+      this._cache.delete(norm)
+      throw new Error(`数据文件不存在：${display(norm)}`)
     }
+    let entry = this._cache.get(norm)
+    if (!entry || entry.raw !== raw) {
+      let parsed: any
+      try {
+        parsed = JSON.parse(raw)
+      } catch (error: any) {
+        throw new Error(`数据文件 ${display(norm)} 不是合法 JSON：${error?.message ?? error}`)
+      }
+      entry = { raw, value: deepFreeze(parsed) }
+      this._cache.set(norm, entry)
+    }
+    return options?.mutable ? deepClone(entry.value) : entry.value
+  }
+
+  /** 清除指定数据文件（省略时为全部）的 JSON 解析缓存；套件资源与 data/kits/ 副本同步失效 */
+  invalidate(path?: string) {
+    if (path === undefined) {
+      this._cache.clear()
+      return
+    }
+    const norm = normalize(path)
+    this._cache.delete(norm)
+    if (norm.startsWith(KIT_PREFIX)) this._cache.delete(`kits/${norm.slice(KIT_PREFIX.length)}`)
+    else if (norm.startsWith('kits/')) this._cache.delete(`${KIT_PREFIX}${norm.slice('kits/'.length)}`)
   }
 
   exists(path: string) {

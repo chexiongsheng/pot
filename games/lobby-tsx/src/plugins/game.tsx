@@ -24,9 +24,7 @@ interface MapDef {
   walls: [number, number, number, number][]
 }
 
-/** 地图表；界面每帧都要读，缓存一份 */
-let MAPS: Record<string, MapDef> | undefined
-const maps = (data: { load(path: string): any }): Record<string, MapDef> => (MAPS ??= data.load('maps.json'))
+const maps = (data: { load<T = any>(path: string): T }) => data.load<Record<string, MapDef>>('maps.json')
 
 /** bot：只在对局进行中直线走向旗子 */
 const botRun = defineBlock({

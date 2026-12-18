@@ -124,7 +124,7 @@ const ss = (a: number, c: number, x: number) => { const t = Math.min(1, Math.max
  * 导演积木：放在场景里唯一的 director 实体上。order 10 排在移动（0）、开枪（2）、敌人（0 到 2）、生命（5）之后，
  * 读到的是本步结算后的玩家位置与血量
  */
-export const slDirector = defineBlock<typeof PROPS, { pid: number; bid: number }>({
+export const slDirector = defineBlock({
   name: 'slDirector',
   about: 'saltline 导演：开局布置、子阶段（intro/playing/dead/complete）、中继交互、波次与追击增援、撤离；把中继状态写给 harbor（harborRelays），撤离点开放时点亮信标；表现为标题镜头、切断音效、渐黑',
   order: 10,
