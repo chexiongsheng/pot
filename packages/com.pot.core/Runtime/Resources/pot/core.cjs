@@ -129,6 +129,7 @@ var pot = (() => {
     evaluate: () => evaluate,
     expandKits: () => expandKits,
     expandScript: () => expandScript,
+    foldControls: () => foldControls,
     fontFamilies: () => fontFamilies,
     fontFlags: () => fontFlags,
     formatSource: () => formatSource,
@@ -9195,6 +9196,8 @@ void main() {
   };
 
   // runtime/src/world/controls.ts
+  var EVENT_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+  var BUILTIN_RULE_EVENTS = /* @__PURE__ */ new Set(["touch", "death", "every", "after"]);
   var NAMED_KEYS = /* @__PURE__ */ new Set([
     "space",
     "escape",
@@ -9335,6 +9338,20 @@ void main() {
         }
       }
     }
+    if (controls.emit !== void 0) {
+      if (!isPlainObject2(controls.emit)) throw new Error(`${where2}：controls.emit 必须是对象`);
+      for (const [action, ev] of Object.entries(controls.emit)) {
+        if (ev === null || ev === "") continue;
+        if (typeof ev !== "string" || !EVENT_IDENT.test(ev) || BUILTIN_RULE_EVENTS.has(ev)) {
+          throw new Error(`${where2}：controls.emit.${action} 必须是自定义事件名（标识符，不能是内置事件）或 null/""，收到 ${JSON.stringify(ev)}`);
+        }
+      }
+    }
+    if (controls.mute !== void 0) {
+      if (typeof controls.mute !== "boolean" && (!Array.isArray(controls.mute) || controls.mute.some((n2) => typeof n2 !== "string" || !n2))) {
+        throw new Error(`${where2}：controls.mute 必须是布尔值或非空字符串数组`);
+      }
+    }
     if (controls.touch !== void 0 && controls.touch !== null) {
       if (!isPlainObject2(controls.touch)) throw new Error(`${where2}：controls.touch 必须是对象或 null`);
       if (controls.touch.buttons !== void 0) {
@@ -9346,6 +9363,51 @@ void main() {
         }
       }
     }
+  }
+  function foldControls(base, layers, filterMaskedButtons = true) {
+    const axes = { ...base.axes };
+    const actions = { ...base.actions };
+    const emit = { ...base.emit ?? {} };
+    const touchLayers = [];
+    for (const c of layers) {
+      if (!c) continue;
+      let mutedMove = false;
+      if (c.mute === true) {
+        for (const k of Object.keys(axes)) axes[k] = "";
+        for (const k of Object.keys(actions)) actions[k] = [];
+        for (const k of Object.keys(emit)) delete emit[k];
+        mutedMove = true;
+      } else if (Array.isArray(c.mute)) {
+        for (const name of c.mute) {
+          const isAxis = name in axes || VALID_AXES.has(name);
+          if (isAxis) axes[name] = "";
+          if (name in actions || !isAxis) actions[name] = [];
+          delete emit[name];
+          if (name === "move") mutedMove = true;
+        }
+      }
+      if (c.axes) Object.assign(axes, c.axes);
+      if (c.actions) Object.assign(actions, c.actions);
+      if (c.emit) {
+        for (const [action, ev] of Object.entries(c.emit)) {
+          if (ev === null || ev === "") delete emit[action];
+          else if (ev !== void 0) emit[action] = ev;
+        }
+      }
+      if (mutedMove && axes.move === "" && c.touch !== null && c.touch?.stick === void 0) {
+        touchLayers.push({ ...c.touch ?? {}, stick: false });
+      } else if (c.touch !== void 0) {
+        touchLayers.push(c.touch);
+      }
+    }
+    let touch = touchLayers.length === 1 ? touchLayers[0] ?? null : mergeTouch(touchLayers) ?? null;
+    if (filterMaskedButtons && touch?.buttons) {
+      const masked = (a) => a !== void 0 && Array.isArray(actions[a]) && !actions[a].length;
+      if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
+        touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) };
+      }
+    }
+    return { axes, actions, emit, touch };
   }
 
   // runtime/src/world/kit.ts
@@ -9456,13 +9518,10 @@ void main() {
   function mergeControls(kits, own) {
     const list = [...kits.map((k) => k.controls), own].filter(Boolean);
     if (!list.length) return void 0;
-    const out = { axes: {}, actions: {} };
-    for (const c of list) {
-      Object.assign(out.axes, c.axes);
-      Object.assign(out.actions, c.actions);
-    }
-    const touch = mergeTouch(list.map((c) => c.touch));
-    if (touch) out.touch = touch;
+    const folded = foldControls(DEFAULT_CONTROLS, list, false);
+    const out = { axes: folded.axes, actions: folded.actions };
+    if (Object.keys(folded.emit).length) out.emit = folded.emit;
+    if (folded.touch) out.touch = folded.touch;
     return out;
   }
   function kitOf(kind, name) {
@@ -9482,7 +9541,7 @@ void main() {
   // runtime/src/world/tree.ts
   var BUILTIN_TAGS = ["rule", "stage"];
   var EVENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-  var BUILTIN_EVENTS = ["touch", "death", "every"];
+  var BUILTIN_EVENTS = ["touch", "death", "every", "after"];
   function distance2(a, b) {
     const dp = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
@@ -9721,15 +9780,15 @@ void main() {
       const path = join(layer, segment(layer, "rule", node.key));
       if (!claim(path, node)) return;
       if (typeof p.on !== "string" || !(BUILTIN_EVENTS.includes(p.on) || EVENT.test(p.on))) {
-        errors.push(`${where2}<rule> 未知的事件 ${JSON.stringify(p.on)}：可用 touch、death、every 或自定义事件名（标识符）`);
+        errors.push(`${where2}<rule> 未知的事件 ${JSON.stringify(p.on)}：可用 touch、death、every、after 或自定义事件名（标识符）`);
         return;
       }
       if (typeof p.do !== "function") {
         errors.push(`${where2}<rule on="${p.on}"> 缺少 do 函数`);
         return;
       }
-      if (p.on === "every" && !(typeof p.seconds === "number" && p.seconds > 0)) {
-        errors.push(`${where2}<rule on="every"> 需要正数 seconds`);
+      if ((p.on === "every" || p.on === "after") && !(typeof p.seconds === "number" && p.seconds > 0)) {
+        errors.push(`${where2}<rule on="${p.on}"> 需要正数 seconds`);
         return;
       }
       const filter = (v) => v === void 0 ? void 0 : isPrefab(v) ? v.prefab : String(v);
@@ -11575,6 +11634,7 @@ TS：${r.layout.text}
   var DEFAULT_CONTROLS = {
     axes: { move: "move", look: "look" },
     actions: { jump: ["space"], fire: ["mouse0"] },
+    emit: {},
     touch: null
   };
   var DEFAULT_SEED = 795581745;
@@ -11609,6 +11669,8 @@ TS：${r.layout.text}
       __publicField(this, "_detached", /* @__PURE__ */ new Set());
       /** 本次运行里挂载过的 id（冷重启清扫用） */
       __publicField(this, "_mountedThisRun", /* @__PURE__ */ new Set());
+      /** 流程重进刚重置过、待下次 _applyMount 刷新起始 tick 的挂载 id */
+      __publicField(this, "_resetMounts", /* @__PURE__ */ new Set());
       __publicField(this, "_coldChecked", false);
       /** 挂载 id → 规则表（按挂载先后，每次挂载整体替换） */
       __publicField(this, "_rules", /* @__PURE__ */ new Map());
@@ -11809,24 +11871,12 @@ ${f.base}` : "";
           if (c) layers.push(c);
         }
       }
-      const axes = { ...DEFAULT_CONTROLS.axes };
-      const actions = { ...DEFAULT_CONTROLS.actions };
-      for (const c of layers) {
-        Object.assign(axes, c.axes);
-        Object.assign(actions, c.actions);
-      }
-      let touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null;
-      if (touch?.buttons) {
-        const masked = (a) => a !== void 0 && Array.isArray(actions[a]) && !actions[a].length;
-        if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
-          touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) };
-        }
-      }
-      this._controls = { axes, actions, touch };
-      const sig = JSON.stringify([touch, actions]);
+      const resolved = foldControls(DEFAULT_CONTROLS, layers);
+      this._controls = resolved;
+      const sig = JSON.stringify([resolved.touch, resolved.actions]);
       if (!force && sig === this._touchSig) return;
       this._touchSig = sig;
-      this._root.input.touchControls(touch, actions);
+      this._root.input.touchControls(resolved.touch, resolved.actions);
     }
     // ---------------------------------------------------------------- 流程（16.2、23）
     /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的） */
@@ -12025,7 +12075,7 @@ ${f.base}` : "";
         if (!data.entities[a] || !data.entities[b]) delete data.contacts[key];
       }
     }
-    /** 挂载只保留标了 keep 的记录，其余实体销毁 */
+    /** 挂载只保留标了 keep 的记录，其余实体销毁；标记待重新记录挂载起始步 */
     _keepOnly(data, id) {
       const mount = data.mounts[id];
       if (!mount) return;
@@ -12036,6 +12086,7 @@ ${f.base}` : "";
         else if (e) this._remove(data, e, false);
       }
       data.mounts[id] = { keys: kept };
+      this._resetMounts.add(id);
     }
     /** 整个删除一个挂载（实体、记录、规则、stage）；单元的挂载登记保留，重新进入时同一 fiber 照常挂载 */
     _dropMount(data, id) {
@@ -12047,6 +12098,7 @@ ${f.base}` : "";
         }
         delete data.mounts[id];
       }
+      this._resetMounts.delete(id);
       this._rules.delete(id);
       this._stages.delete(id);
       this._inputs.delete(id);
@@ -12104,7 +12156,20 @@ ${f.base}` : "";
       const entities = patches ? applyPatches(result.entities, patches, this.registry, (m) => this._warnOnce(`挂载 ${id}：${m}`)) : result.entities;
       for (const warning of result.warnings) this._warnOnce(warning);
       this._results.set(id, result);
-      this._diff(this.data, id, entities);
+      const data = this.data;
+      const isNew = !data.mounts[id];
+      const wasReset = this._resetMounts.delete(id);
+      const hadTimed = this._rules.get(id)?.some((r) => r.on === "every" || r.on === "after") ?? false;
+      const coldRestored = !isNew && !this._mountedThisRun.has(id);
+      this._diff(data, id, entities);
+      const mount = data.mounts[id];
+      const hasTimed = result.rules.some((r) => r.on === "every" || r.on === "after");
+      if (!hasTimed) {
+        delete mount.tick;
+      } else if (!coldRestored && (isNew || wasReset || !hadTimed)) {
+        if (data.tick > 0) mount.tick = data.tick;
+        else delete mount.tick;
+      }
       this._rules.set(id, result.rules);
       if (result.stage) this._stages.set(id, result.stage);
       else this._stages.delete(id);
@@ -12658,6 +12723,11 @@ ${f.base}` : "";
             events: this._cmdEvents.map((e) => e.args[0] === void 0 ? { name: e.name } : { name: e.name, payload: clone(e.args[0]) })
           });
         }
+        for (const [action, eventName] of Object.entries(this._controls.emit)) {
+          if (eventName && this._down[action] && !this._prevDown[action]) {
+            this._cmdEvents.push({ name: eventName, args: [void 0] });
+          }
+        }
         if (this._overlay()) {
           this.prev.clear();
           this.stepSerial++;
@@ -12688,9 +12758,18 @@ ${f.base}` : "";
           if (timing) timing.set(block.name, (timing.get(block.name) ?? 0) + this._native.now() - t0);
         }
         const touches = this._detect(data);
-        for (const rule of this._allRules("every")) {
-          const n2 = Math.max(1, Math.round(rule.seconds / this.dt));
-          if ((data.tick + 1) % n2 === 0) this._guard('<rule on="every">', rule.source, () => rule.do(this));
+        for (const [mountId, rules] of this._rules) {
+          const elapsed = data.tick + 1 - (data.mounts[mountId]?.tick ?? 0);
+          if (elapsed <= 0) continue;
+          for (const rule of rules) {
+            if (rule.on === "every") {
+              const n2 = Math.max(1, Math.round(rule.seconds / this.dt));
+              if (elapsed % n2 === 0) this._guard('<rule on="every">', rule.source, () => rule.do(this));
+            } else if (rule.on === "after") {
+              const n2 = Math.max(1, Math.round(rule.seconds / this.dt));
+              if (elapsed === n2) this._guard('<rule on="after">', rule.source, () => rule.do(this));
+            }
+          }
         }
         this._queue.unshift(...this._cmdEvents, ...touches);
         this._cmdEvents = [];

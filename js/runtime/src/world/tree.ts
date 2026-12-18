@@ -56,7 +56,7 @@ export interface TreeResult {
 
 const BUILTIN_TAGS = ['rule', 'stage']
 const EVENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-const BUILTIN_EVENTS = ['touch', 'death', 'every']
+const BUILTIN_EVENTS = ['touch', 'death', 'every', 'after']
 
 interface Layer {
   prefix: string
@@ -325,15 +325,15 @@ export function evaluate(root: PotChild, registry: Registry): TreeResult {
     const path = join(layer, segment(layer, 'rule', node.key))
     if (!claim(path, node)) return
     if (typeof p.on !== 'string' || !(BUILTIN_EVENTS.includes(p.on) || EVENT.test(p.on))) {
-      errors.push(`${where}<rule> 未知的事件 ${JSON.stringify(p.on)}：可用 touch、death、every 或自定义事件名（标识符）`)
+      errors.push(`${where}<rule> 未知的事件 ${JSON.stringify(p.on)}：可用 touch、death、every、after 或自定义事件名（标识符）`)
       return
     }
     if (typeof p.do !== 'function') {
       errors.push(`${where}<rule on="${p.on}"> 缺少 do 函数`)
       return
     }
-    if (p.on === 'every' && !(typeof p.seconds === 'number' && p.seconds > 0)) {
-      errors.push(`${where}<rule on="every"> 需要正数 seconds`)
+    if ((p.on === 'every' || p.on === 'after') && !(typeof p.seconds === 'number' && p.seconds > 0)) {
+      errors.push(`${where}<rule on="${p.on}"> 需要正数 seconds`)
       return
     }
     const filter = (v: any) => (v === undefined ? undefined : isPrefab(v) ? v.prefab : String(v))

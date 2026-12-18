@@ -271,3 +271,128 @@ test("嵌套流程：顶层暂停状态用 '^' 回到任意 base（恢复，不�
   assert.equal(w(runtime).flow.state, 'level2.intro', "w.goto('^') 回到 base")
   assert.ok(!w(runtime).overlayActive)
 })
+
+test('controls.emit：按键边沿直转事件，长按不连跳，暂停态可恢复，录像不重复写派生事件且回放一致', async () => {
+  const game = `import { defineGame } from '@pot/core'
+export default defineGame({
+  vars: { pings: 0 },
+  controls: { actions: { pause: 'escape', ping: 'e' }, emit: { pause: 'pause', ping: 'ping' } },
+  scene: () => <rule on="ping" do={(w) => { w.vars.pings++ }} />,
+  flow: {
+    start: 'play',
+    states: {
+      play: { on: { pause: 'paused' } },
+      paused: { pause: true, controls: { emit: { pause: 'resume', ping: null } }, on: { resume: '^' } },
+    },
+  },
+})
+`
+  const { runtime, engine, pot } = await startGame(files(game))
+  w(runtime).startRecording()
+  engine.keys.add('e')
+  step(runtime, 3)
+  assert.equal(w(runtime).vars.pings, 1, '按住 3 步只触发一次边沿')
+  engine.keys.delete('e')
+  step(runtime, 1)
+
+  // 按住 Escape 多步：第 1 步进 paused，后续步虽然 paused 里 emit 变成 resume，因未松开不会反弹回 play
+  engine.keys.add('escape')
+  step(runtime, 4)
+  assert.equal(w(runtime).flow.state, 'paused')
+  engine.keys.add('e')
+  step(runtime, 2)
+  assert.equal(w(runtime).vars.pings, 1, 'paused 里 ping: null 取消了映射')
+  engine.keys.delete('e')
+  engine.keys.delete('escape')
+  step(runtime, 1)
+
+  // 再按一次 Escape：从暂停态直接恢复回 play
+  engine.keys.add('escape')
+  step(runtime, 1)
+  assert.equal(w(runtime).flow.state, 'play')
+  engine.keys.delete('escape')
+  step(runtime, 1)
+
+  const rec = w(runtime).stopRecording()
+  assert.ok(rec.steps.every((s) => s.events.length === 0), '派生事件不写入录像 events')
+  const expectedHash = pot.worldHash(w(runtime).data)
+
+  const replayCtx = await startGame(files(game))
+  const next = pot.expandScript({ steps: rec.steps.length, input: pot.compressRecording(rec.steps) })
+  let stepIdx = 0
+  replayCtx.runtime.root.world.setCommandSource(() => next(stepIdx++))
+  step(replayCtx.runtime, rec.steps.length)
+  assert.equal(replayCtx.runtime.root.world.flow.state, 'play')
+  assert.equal(replayCtx.runtime.root.world.vars.pings, 1)
+  assert.equal(pot.worldHash(replayCtx.runtime.root.world.data), expectedHash)
+})
+
+test('controls.mute：mute: true 一键屏蔽轴、动作、摇杆与按钮并允许显式保留指定键，离开后恢复', async () => {
+  const src = source()
+    .replace(
+      "controls: { actions: { dash: 'leftshift' } },",
+      "controls: { actions: { dash: 'leftshift', skip: 'space' }, emit: { skip: 'go' }, touch: { stick: { zone: 0.5 }, buttons: { dash: { action: 'dash', at: [-60, -60] } } } },"
+    )
+    .replace(
+      "controls: { axes: { move: '' } },",
+      "controls: { mute: true, actions: { skip: 'space' }, emit: { skip: 'go' } },"
+    )
+  const { runtime, engine } = await start(src)
+  w(runtime).goto('level1')
+  step(runtime)
+  assert.equal(w(runtime).controls.axes.move, '')
+  assert.deepEqual(w(runtime).controls.actions.dash, [])
+  assert.equal(w(runtime).controls.touch.stick, false, 'move 被 mute 时缺省隐藏摇杆')
+  assert.deepEqual(Object.keys(w(runtime).controls.touch.buttons), [], '被屏蔽动作的触屏按钮隐藏')
+  assert.equal(w(runtime).controls.actions.skip, 'space', '本层显式保留的动作仍生效')
+
+  engine.keys.add('space')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'level1.play', '显式保留的 skip 动作触发 go 进 play')
+  assert.equal(w(runtime).controls.axes.move, 'move')
+  assert.equal(w(runtime).controls.actions.dash, 'leftshift')
+  assert.deepEqual(w(runtime).controls.touch.stick, { zone: 0.5 }, '离开 mute 状态后摇杆恢复')
+  assert.deepEqual(Object.keys(w(runtime).controls.touch.buttons), ['dash'], '按钮恢复')
+})
+
+test('状态挂载相对计时：非整秒步切入状态时 every 与 after 按进入该挂载的步数触发，重开状态重新计时', async () => {
+  const game = `import { defineGame } from '@pot/core'
+export default defineGame({
+  vars: { beats: 0, done: false },
+  flow: {
+    start: 'title',
+    states: {
+      title: { on: { start: 'stage' } },
+      stage: {
+        vars: { localBeats: 0 },
+        scene: () => <>
+          <rule on="every" seconds={0.5} do={(w) => { w.vars.beats++; w.vars.localBeats++ }} />
+          <rule on="after" seconds={1} do={(w) => { w.vars.done = true }} />
+        </>,
+        on: { retry: 'stage' },
+      },
+    },
+  },
+})
+`
+  const { runtime } = await startGame(files(game))
+  // 在第 17 步才切入 stage（若按全局 tick % 30 算，再过 13 步就会抢跑！）
+  step(runtime, 17)
+  w(runtime).emit('start')
+  step(runtime, 1)
+  assert.equal(w(runtime).flow.state, 'stage')
+  step(runtime, 29)
+  assert.equal(w(runtime).vars.localBeats, 0, '进入后 29 步尚未满 0.5s，不抢跑')
+  step(runtime, 1)
+  assert.equal(w(runtime).vars.localBeats, 1, '进入后整满 30 步触发第一次 every(0.5s)')
+  step(runtime, 20)
+  assert.equal(w(runtime).vars.done, false)
+  // 中途重开 stage：挂载 tick 重置，after(1s) 从头重新算 60 步
+  w(runtime).emit('retry')
+  step(runtime, 1)
+  step(runtime, 59)
+  assert.equal(w(runtime).vars.done, false, '重开后走 59 步未满 1s')
+  step(runtime, 1)
+  assert.equal(w(runtime).vars.done, true, '重开后满 60 步触发 after(1s)')
+})
+

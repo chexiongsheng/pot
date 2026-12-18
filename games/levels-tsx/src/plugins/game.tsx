@@ -62,7 +62,7 @@ const fmt = (t: number) => t.toFixed(1)
 function level(L: LevelSpec): FlowStateDef {
   return {
     vars: { lvlTime: 0, lvlMiss: 0 },
-    controls: { actions: { retry: 'r', pause: 'escape' }, ...L.controls },
+    controls: { actions: { retry: 'r', pause: 'escape' }, emit: { retry: 'retry', pause: 'pause' }, ...L.controls },
     on: { retry: `level${L.n}` },
     scene: () => <>
       <stage background={L.background} sun={{ rot: [50, -30, 0], intensity: 1.1 }} />
@@ -75,10 +75,6 @@ function level(L: LevelSpec): FlowStateDef {
         w.vars.totalMiss += w.vars.lvlMiss
         w.emit('goal')
       }} />
-      <rule on="every" seconds={1 / 60} do={(w) => {
-        if (w.cmd().pressed('retry')) w.emit('retry')
-        if (w.cmd().pressed('pause')) w.emit('pause')
-      }} />
     </>,
     ui: (w) => <row at="top-left" gap={16} align="center">
       <text size={26} bold>第 {L.n} 关 · {L.name}</text>
@@ -88,10 +84,9 @@ function level(L: LevelSpec): FlowStateDef {
     </row>,
     states: {
       intro: {
-        vars: { introT: 0 },
-        // 开场横幅期间不能动：轴映射为空串、动作映射为空数组即屏蔽（23.7）
-        controls: { axes: { move: '' }, actions: { fwd: [], back: [], left: [], right: [] } },
-        scene: () => <rule on="every" seconds={0.1} do={(w) => { if (++w.vars.introT >= 10) w.emit('go') }} />,
+        // 开场横幅期间屏蔽全部输入（轴、动作与触屏摇杆/按钮），1 秒后自动开跑
+        controls: { mute: true },
+        scene: () => <rule on="after" seconds={1} do={(w) => w.emit('go')} />,
         ui: () => <Menu title={`第 ${L.n} 关`}>
           <text align="center" size={20}>{L.name}</text>
           <text align="center" color="#ffffffaa">{L.hint}</text>
@@ -112,6 +107,7 @@ function level(L: LevelSpec): FlowStateDef {
       },
       paused: {
         pause: true,
+        controls: { emit: { pause: 'resume' } },
         ui: () => <Menu title="暂停">
           <button emit="resume">继续</button>
           <button emit="retry" bg="#555a66">重开本关</button>
@@ -173,13 +169,12 @@ export default defineGame({
         n: 3, name: '坦克', hint: 'A/D 转向，W/S 前后（触屏用按钮）', next: 'end',
         background: '#d9c9a3', ground: '#a08a5a', start: [-4, 0.5, -4], goal: [4, 0.5, 4],
         mover: { tank: true },
-        // 换一套控制：屏蔽 move 轴与摇杆，用四个动作和屏幕按钮
+        // 换一套控制：mute: ['move'] 自动屏蔽 move 轴与摇杆，改用四个动作和屏幕按钮
         controls: {
-          axes: { move: '' },
+          mute: ['move'],
           actions: { left: ['a', 'leftarrow'], right: ['d', 'rightarrow'], fwd: ['w', 'uparrow'], back: ['s', 'downarrow'], retry: 'r', pause: 'escape' },
           touch: {
             show: 'always',
-            stick: false,
             buttons: {
               left: { action: 'left', label: '左转', at: [60, -80] },
               right: { action: 'right', label: '右转', at: [140, -80] },

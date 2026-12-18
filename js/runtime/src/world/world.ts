@@ -28,10 +28,9 @@ import { verifyNative } from './verify'
 import type { VerifyOptions, VerifyResult } from './verify'
 import type { Host, Vec3 } from '../host'
 import type { TouchControls } from '../touch'
-import { mergeTouch } from '../touch'
 import { BACK, chainOf, descend, indexFlow, initialFlow, resolveState } from './flow'
 import type { FlowData, FlowDef, FlowIndex } from './flow'
-import { checkControls } from './controls'
+import { checkControls, foldControls } from './controls'
 
 declare module 'cordis' {
   interface Context {
@@ -81,6 +80,8 @@ export interface MountRecord {
 
 export interface MountData {
   keys: Record<string, MountRecord>
+  /** 首次挂载或流程重进时的起始模拟步（为 0 时省略以保持初始哈希不变） */
+  tick?: number
 }
 
 export interface WorldData {
@@ -138,13 +139,25 @@ export interface Controls {
   axes?: Record<string, string>
   /** 动作名到键（任一按住即为按下） */
   actions?: Record<string, string | string[]>
+  /** 动作按下边沿直接触发的自定义模拟事件名；'' 或 null 取消上层继承的映射 */
+  emit?: Record<string, string | null>
+  /** 屏蔽继承的输入：true 屏蔽全部轴与动作（及缺省摇杆），字符串数组按名字屏蔽轴或动作；本层显式项仍生效 */
+  mute?: boolean | string[]
   /** 触屏布局：摇杆、视角拖动与屏幕按钮（6.6）；按钮的 action 按 actions 换成键 */
   touch?: TouchControls | null
 }
 
-export const DEFAULT_CONTROLS: Required<Controls> = {
+export interface ResolvedControls {
+  axes: Record<string, string>
+  actions: Record<string, string | string[]>
+  emit: Record<string, string>
+  touch: TouchControls | null
+}
+
+export const DEFAULT_CONTROLS: ResolvedControls = {
   axes: { move: 'move', look: 'look' },
   actions: { jump: ['space'], fire: ['mouse0'] },
+  emit: {},
   touch: null,
 }
 
@@ -255,13 +268,15 @@ export class WorldService extends Service implements World {
   readonly view: WorldView
   /** 构造时的 ctx：服务自己的东西挂在这里 */
   private _root: Context
-  private _controls: Required<Controls> = DEFAULT_CONTROLS
+  private _controls: ResolvedControls = DEFAULT_CONTROLS
   /** 挂载 id → 当前挂着它的单元（脱离后删除） */
   private _attached = new Map<string, MountInfo>()
   /** 已脱离、等待清扫的挂载 id */
   private _detached = new Set<string>()
   /** 本次运行里挂载过的 id（冷重启清扫用） */
   private _mountedThisRun = new Set<string>()
+  /** 流程重进刚重置过、待下次 _applyMount 刷新起始 tick 的挂载 id */
+  private _resetMounts = new Set<string>()
   private _coldChecked = false
   /** 挂载 id → 规则表（按挂载先后，每次挂载整体替换） */
   private _rules = new Map<string, RuleSpec[]>()
@@ -430,7 +445,7 @@ export class WorldService extends Service implements World {
   }
 
   /** 当前生效的指令映射：游戏设的一层叠上当前链上各状态的 controls（23.7） */
-  get controls(): Required<Controls> {
+  get controls(): ResolvedControls {
     this._syncControls()
     return this._controls
   }
@@ -476,25 +491,12 @@ export class WorldService extends Service implements World {
         if (c) layers.push(c)
       }
     }
-    const axes = { ...DEFAULT_CONTROLS.axes }
-    const actions = { ...DEFAULT_CONTROLS.actions }
-    for (const c of layers) {
-      Object.assign(axes, c.axes)
-      Object.assign(actions, c.actions)
-    }
-    let touch = layers.length === 1 ? layers[0].touch ?? null : mergeTouch(layers.map((c) => c.touch)) ?? null
-    // 屏蔽的动作（映射为空数组）对应的触屏按钮不显示
-    if (touch?.buttons) {
-      const masked = (a?: string) => a !== undefined && Array.isArray(actions[a]) && !actions[a].length
-      if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
-        touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) }
-      }
-    }
-    this._controls = { axes, actions, touch }
-    const sig = JSON.stringify([touch, actions])
+    const resolved = foldControls(DEFAULT_CONTROLS, layers)
+    this._controls = resolved
+    const sig = JSON.stringify([resolved.touch, resolved.actions])
     if (!force && sig === this._touchSig) return
     this._touchSig = sig
-    this._root.input.touchControls(touch, actions)
+    this._root.input.touchControls(resolved.touch, resolved.actions)
   }
 
   // ---------------------------------------------------------------- 流程（16.2、23）
@@ -707,7 +709,7 @@ export class WorldService extends Service implements World {
     }
   }
 
-  /** 挂载只保留标了 keep 的记录，其余实体销毁 */
+  /** 挂载只保留标了 keep 的记录，其余实体销毁；标记待重新记录挂载起始步 */
   private _keepOnly(data: WorldData, id: string) {
     const mount = data.mounts[id]
     if (!mount) return
@@ -718,6 +720,7 @@ export class WorldService extends Service implements World {
       else if (e) this._remove(data, e, false)
     }
     data.mounts[id] = { keys: kept }
+    this._resetMounts.add(id)
   }
 
   /** 整个删除一个挂载（实体、记录、规则、stage）；单元的挂载登记保留，重新进入时同一 fiber 照常挂载 */
@@ -730,6 +733,7 @@ export class WorldService extends Service implements World {
       }
       delete data.mounts[id]
     }
+    this._resetMounts.delete(id)
     this._rules.delete(id)
     this._stages.delete(id)
     this._inputs.delete(id)
@@ -793,7 +797,20 @@ export class WorldService extends Service implements World {
     const entities = patches ? applyPatches(result.entities, patches, this.registry, (m) => this._warnOnce(`挂载 ${id}：${m}`)) : result.entities
     for (const warning of result.warnings) this._warnOnce(warning)
     this._results.set(id, result)
-    this._diff(this.data, id, entities)
+    const data = this.data
+    const isNew = !data.mounts[id]
+    const wasReset = this._resetMounts.delete(id)
+    const hadTimed = this._rules.get(id)?.some((r) => r.on === 'every' || r.on === 'after') ?? false
+    const coldRestored = !isNew && !this._mountedThisRun.has(id)
+    this._diff(data, id, entities)
+    const mount = data.mounts[id]
+    const hasTimed = result.rules.some((r) => r.on === 'every' || r.on === 'after')
+    if (!hasTimed) {
+      delete mount.tick
+    } else if (!coldRestored && (isNew || wasReset || !hadTimed)) {
+      if (data.tick > 0) mount.tick = data.tick
+      else delete mount.tick
+    }
     this._rules.set(id, result.rules)
     if (result.stage) this._stages.set(id, result.stage)
     else this._stages.delete(id)
@@ -1415,6 +1432,11 @@ export class WorldService extends Service implements World {
           events: this._cmdEvents.map((e) => (e.args[0] === undefined ? { name: e.name } : { name: e.name, payload: clone(e.args[0]) })),
         })
       }
+      for (const [action, eventName] of Object.entries(this._controls.emit)) {
+        if (eventName && this._down[action] && !this._prevDown[action]) {
+          this._cmdEvents.push({ name: eventName, args: [undefined] })
+        }
+      }
       // 暂停状态：只处理事件与延迟销毁，tick 不走；插值的上一步等于当前
       if (this._overlay()) {
         this.prev.clear()
@@ -1449,10 +1471,19 @@ export class WorldService extends Service implements World {
       }
       // 4. 触发检测
       const touches = this._detect(data)
-      // 5. every
-      for (const rule of this._allRules('every')) {
-        const n = Math.max(1, Math.round(rule.seconds! / this.dt))
-        if ((data.tick + 1) % n === 0) this._guard('<rule on="every">', rule.source, () => rule.do(this))
+      // 5. every / after（相对所属挂载的起始步计时，24.2）
+      for (const [mountId, rules] of this._rules) {
+        const elapsed = data.tick + 1 - (data.mounts[mountId]?.tick ?? 0)
+        if (elapsed <= 0) continue
+        for (const rule of rules) {
+          if (rule.on === 'every') {
+            const n = Math.max(1, Math.round(rule.seconds! / this.dt))
+            if (elapsed % n === 0) this._guard('<rule on="every">', rule.source, () => rule.do(this))
+          } else if (rule.on === 'after') {
+            const n = Math.max(1, Math.round(rule.seconds! / this.dt))
+            if (elapsed === n) this._guard('<rule on="after">', rule.source, () => rule.do(this))
+          }
+        }
       }
       // 6、7. 事件队列与延迟销毁
       this._queue.unshift(...this._cmdEvents, ...touches)

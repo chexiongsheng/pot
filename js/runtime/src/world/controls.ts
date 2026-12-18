@@ -1,7 +1,15 @@
 /**
- * controls 静态校验（004 第 24.1 节）：校验物理键名（Unity KeyCode 与 Web 宿主交集）与轴输入源，对常见误写给出修正提示。
+ * controls 静态校验与多层合成（004 第 24.1、24.2 节）：
+ * - 校验物理键名（Unity KeyCode 与 Web 宿主交集）、轴输入源、emit 事件名与 mute
+ * - 按层合并 mute、axes、actions、emit 与触屏布局
  */
 import { isPlainObject } from './registry'
+import { mergeTouch } from '../touch'
+import type { TouchControls } from '../touch'
+import type { Controls, ResolvedControls } from './world'
+
+const EVENT_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const BUILTIN_RULE_EVENTS = new Set(['touch', 'death', 'every', 'after'])
 
 const NAMED_KEYS = new Set([
   'space', 'escape', 'return', 'tab', 'backspace', 'delete', 'insert',
@@ -100,6 +108,20 @@ export function checkControls(controls: unknown, where = 'controls') {
       }
     }
   }
+  if (controls.emit !== undefined) {
+    if (!isPlainObject(controls.emit)) throw new Error(`${where}：controls.emit 必须是对象`)
+    for (const [action, ev] of Object.entries(controls.emit)) {
+      if (ev === null || ev === '') continue
+      if (typeof ev !== 'string' || !EVENT_IDENT.test(ev) || BUILTIN_RULE_EVENTS.has(ev)) {
+        throw new Error(`${where}：controls.emit.${action} 必须是自定义事件名（标识符，不能是内置事件）或 null/""，收到 ${JSON.stringify(ev)}`)
+      }
+    }
+  }
+  if (controls.mute !== undefined) {
+    if (typeof controls.mute !== 'boolean' && (!Array.isArray(controls.mute) || controls.mute.some((n) => typeof n !== 'string' || !n))) {
+      throw new Error(`${where}：controls.mute 必须是布尔值或非空字符串数组`)
+    }
+  }
   if (controls.touch !== undefined && controls.touch !== null) {
     if (!isPlainObject(controls.touch)) throw new Error(`${where}：controls.touch 必须是对象或 null`)
     if (controls.touch.buttons !== undefined) {
@@ -111,4 +133,57 @@ export function checkControls(controls: unknown, where = 'controls') {
       }
     }
   }
+}
+
+/** 按层折叠 controls（DEFAULT_CONTROLS → kits → defineGame → 状态链 → 暂停状态） */
+export function foldControls(
+  base: { axes: Record<string, string>; actions: Record<string, string | string[]>; emit?: Record<string, string> },
+  layers: readonly (Controls | undefined)[],
+  filterMaskedButtons = true,
+): ResolvedControls {
+  const axes: Record<string, string> = { ...base.axes }
+  const actions: Record<string, string | string[]> = { ...base.actions }
+  const emit: Record<string, string> = { ...(base.emit ?? {}) }
+  const touchLayers: (TouchControls | null | undefined)[] = []
+
+  for (const c of layers) {
+    if (!c) continue
+    let mutedMove = false
+    if (c.mute === true) {
+      for (const k of Object.keys(axes)) axes[k] = ''
+      for (const k of Object.keys(actions)) actions[k] = []
+      for (const k of Object.keys(emit)) delete emit[k]
+      mutedMove = true
+    } else if (Array.isArray(c.mute)) {
+      for (const name of c.mute) {
+        const isAxis = name in axes || VALID_AXES.has(name)
+        if (isAxis) axes[name] = ''
+        if (name in actions || !isAxis) actions[name] = []
+        delete emit[name]
+        if (name === 'move') mutedMove = true
+      }
+    }
+    if (c.axes) Object.assign(axes, c.axes)
+    if (c.actions) Object.assign(actions, c.actions)
+    if (c.emit) {
+      for (const [action, ev] of Object.entries(c.emit)) {
+        if (ev === null || ev === '') delete emit[action]
+        else if (ev !== undefined) emit[action] = ev
+      }
+    }
+    if (mutedMove && axes.move === '' && c.touch !== null && c.touch?.stick === undefined) {
+      touchLayers.push({ ...(c.touch ?? {}), stick: false })
+    } else if (c.touch !== undefined) {
+      touchLayers.push(c.touch)
+    }
+  }
+
+  let touch = touchLayers.length === 1 ? touchLayers[0] ?? null : mergeTouch(touchLayers) ?? null
+  if (filterMaskedButtons && touch?.buttons) {
+    const masked = (a?: string) => a !== undefined && Array.isArray(actions[a]) && !actions[a].length
+    if (Object.values(touch.buttons).some((b) => b && masked(b.action))) {
+      touch = { ...touch, buttons: Object.fromEntries(Object.entries(touch.buttons).filter(([, b]) => !b || !masked(b.action))) }
+    }
+  }
+  return { axes, actions, emit, touch }
 }

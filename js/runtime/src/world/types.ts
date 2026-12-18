@@ -77,9 +77,9 @@ export interface StageProps {
   camera?: { at?: Vec3; look?: Vec3 }
 }
 
-/** touch 的参数为 (w, a 侧实体, b 侧实体)，death 为 (w, 实体)，every 为 (w)，自定义事件为 (w, payload) */
+/** touch 的参数为 (w, a 侧实体, b 侧实体)，death 为 (w, 实体)，every / after 为 (w)，自定义事件为 (w, payload) */
 export interface RuleProps {
-  on: 'touch' | 'death' | 'every' | (string & {})
+  on: 'touch' | 'death' | 'every' | 'after' | (string & {})
   a?: string | Prefab
   b?: string | Prefab
   seconds?: number

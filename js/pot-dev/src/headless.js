@@ -235,7 +235,7 @@ async function listBlocks(dir) {
     }
     for (const [name, doc] of Object.entries(pot.UI_TAG_DOCS)) items.push({ kind: 'ui', name, layer: 'system', about: doc.about, props: { ...doc.props, ...pot.UI_COMMON_PROPS } })
     items.push({ kind: 'node', name: 'stage', layer: 'system', about: '环境与相机（scene 里最多一个）', props: { background: '背景色', sun: '平行光：欧拉角，或 { rot, intensity, color }；false 不要', camera: '{ at, look }' } })
-    items.push({ kind: 'node', name: 'rule', layer: 'system', about: '事件规则：事件到 TS 函数', props: { on: 'touch | death | every | 自定义事件名', a: '标签或预制件（句柄或名字）', b: 'touch 的另一方', seconds: 'every 的间隔', do: '(w, ...参数) => void' } })
+    items.push({ kind: 'node', name: 'rule', layer: 'system', about: '事件规则：事件到 TS 函数', props: { on: 'touch | death | every | after | 自定义事件名', a: '标签或预制件（句柄或名字）', b: 'touch 的另一方', seconds: 'every 的间隔或 after 的延时（秒）', do: '(w, ...参数) => void' } })
     return { game: inGame ? path.basename(dir) : null, items }
   } finally {
     await runtime.stop?.()

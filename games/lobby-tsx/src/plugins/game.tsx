@@ -63,7 +63,7 @@ export default defineGame({
   blocks: [botRun],
   // 跨状态保留的选择与战绩（GameInstance）
   vars: { map: 'dust', bots: 2, winner: '', wins: 0, played: 0 },
-  controls: { actions: { pause: 'escape' } },
+  controls: { actions: { pause: 'escape' }, emit: { pause: 'pause' } },
   // 常驻层：菜单状态没有场景，用这个 stage；对局里由地图的 stage 覆盖
   scene: () => <stage background="#1e2230" camera={{ at: [0, 12, -10], look: [0, 0, 0] }} />,
   flow: {
@@ -154,7 +154,7 @@ export default defineGame({
         states: {
           warmup: {
             vars: { count: 3 },
-            controls: { axes: { move: '' } },
+            controls: { mute: ['move'] },
             scene: () => <rule on="every" seconds={1} do={(w) => { if (--w.vars.count <= 0) w.emit('go') }} />,
             ui: (w) => <text at="center" size={64} bold>{w.vars.count}</text>,
             on: { go: 'live' },
@@ -163,7 +163,6 @@ export default defineGame({
             scene: () => <>
               <rule on="touch" a={Player} b={Flag} do={(w) => { w.vars.winner = 'you'; w.vars.wins++; w.vars.played++; w.emit('finish') }} />
               <rule on="touch" a={Bot} b={Flag} do={(w) => { if (w.vars.winner) return; w.vars.winner = 'bot'; w.vars.played++; w.emit('finish') }} />
-              <rule on="every" seconds={1 / 60} do={(w) => { if (w.cmd().pressed('pause')) w.emit('pause') }} />
             </>,
             on: { finish: 'over', pause: 'paused' },
           },
@@ -183,6 +182,7 @@ export default defineGame({
       // 暂停放在顶层：match.live 的 pause 往外解析到这里；'^' 回到底下的状态（match.live），是恢复而不是重新进入
       paused: {
         pause: true,
+        controls: { emit: { pause: 'resume' } },
         ui: () => <Menu title="暂停">
           <button emit="resume">继续</button>
           <button emit="leave" bg={GREY}>退出到房间</button>

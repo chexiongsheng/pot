@@ -8,8 +8,8 @@ import { isPrefab } from './node'
 import type { Prefab } from './node'
 import type { BlockDef } from './registry'
 import type { Controls, World } from './world'
-import { checkControls } from './controls'
-import { mergeTouch } from '../touch'
+import { DEFAULT_CONTROLS } from './world'
+import { checkControls, foldControls } from './controls'
 
 const KIT_NAME = /^[a-z][a-z0-9-]*$/
 const KIT = Symbol.for('pot.kit')
@@ -152,17 +152,14 @@ export function mergeKitVars(kits: readonly Kit[], own: Record<string, any> | un
   return { vars: any ? out : undefined, errors }
 }
 
-/** 合并键位：套件按顺序、游戏最后，按动作名（轴名）覆盖；触屏布局按按钮名覆盖 */
+/** 合并键位：套件按顺序、游戏最后，按动作名（轴名）覆盖；支持 emit 与 mute，触屏布局按按钮名覆盖 */
 export function mergeControls(kits: readonly Kit[], own: Controls | undefined): Controls | undefined {
   const list = [...kits.map((k) => k.controls), own].filter(Boolean) as Controls[]
   if (!list.length) return undefined
-  const out: Controls = { axes: {}, actions: {} }
-  for (const c of list) {
-    Object.assign(out.axes!, c.axes)
-    Object.assign(out.actions!, c.actions)
-  }
-  const touch = mergeTouch(list.map((c) => c.touch))
-  if (touch) out.touch = touch
+  const folded = foldControls(DEFAULT_CONTROLS, list, false)
+  const out: Controls = { axes: folded.axes, actions: folded.actions }
+  if (Object.keys(folded.emit).length) out.emit = folded.emit
+  if (folded.touch) out.touch = folded.touch
   return out
 }
 

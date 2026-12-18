@@ -148,3 +148,19 @@ test('确定性：同样的输入与 w.rand，跑两次 World 完全一致', asy
   assert.equal(a, b)
   assert.ok(JSON.parse(a).vars.score > 0, '确实吃到了金币')
 })
+
+test('after：在挂载后第 n 步触发且仅触发一次；seconds 非正数时报错', async () => {
+  const body = `w.mergeVars({ fired: 0, atTick: -1 })
+  w.mount(<rule on="after" seconds={0.5} do={(w) => { w.vars.fired++; w.vars.atTick = w.tick }} />)`
+  const { runtime } = await startWorld({ body })
+  steps(runtime, 29)
+  assert.equal(world(runtime).vars.fired, 0)
+  steps(runtime, 1)
+  assert.equal(world(runtime).vars.fired, 1)
+  assert.equal(world(runtime).vars.atTick, 29, '第 30 个固定步（tick=29）触发')
+  steps(runtime, 60)
+  assert.equal(world(runtime).vars.fired, 1, '之后不再重复触发')
+  const pot = require('../pot-dev/src/headless').loadPot()
+  assert.throws(() => pot.evaluate(pot.createElement('rule', { on: 'after', seconds: 0, do: () => {} }), world(runtime).registry), /<rule on="after"> 需要正数 seconds/)
+})
+
