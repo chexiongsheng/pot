@@ -26,6 +26,9 @@
  *   pot-dev build <游戏目录> <输出目录>            发布构建（manifest.json + bundle.cjs + data/）
  *   pot-dev pack <游戏目录> [输出.potg]            打包为 .potg，Runner 可直接打开
  *   pot-dev web <游戏目录> [输出目录]              构建网页（index.html + pot-web.js + game.js，缺省 <游戏目录>/.pot/web），静态托管即可玩
+ *   pot-dev release [游戏目录] [--platform win64|macos|android|webgl|ios[,…]] [--unity <路径>] [--out <目录>] [--repo <pot仓库>]
+ *   pot-dev release prepare [--force] | release status | release path
+ *                                                多平台独立出包（自动按当前 pot-dev 版本下载/缓存同 tag pot 仓库到 ~/.pot/repos/<版本>/、准备依赖并调用 Unity 打包）
  *   pot-dev mcp [--port 7788]                    以 stdio MCP 方式暴露调试工具
  *   pot-dev status | logs [--follow] [--level error]
  *   pot-dev eval <代码> | state [keys|get|set|reset] [key] [json] | query [info|objects|data|cache|modules|world|tree] [unit|筛选|挂载]
@@ -50,7 +53,7 @@ const path = require('path')
 const { client } = require('./src/client')
 
 const BOOLEAN_FLAGS = new Set([
-  'force', 'skip-kits', 'skip-types', 'reset', 'update',
+  'force', 'skip-kits', 'skip-types', 'skip-puerts', 'skip-font', 'reset', 'update',
   'follow', 'json', 'save', 'daemon', 'verbose', 'quiet', 'help',
   'no-dev', 'wait', 'new',
 ])
@@ -123,6 +126,16 @@ const COMMAND_HELP = {
   build: '用法：pot-dev build <游戏目录> <输出目录>',
   pack: '用法：pot-dev pack <游戏目录> [输出.potg]',
   web: '用法：pot-dev web <游戏目录> [输出目录]',
+  release: [
+    '用法：pot-dev release [游戏目录] [--platform win64|macos|android|webgl|ios[,…]] [--unity <Unity路径>] [--out <输出目录>] [--project <Unity工程>] [--repo <本地pot仓库>] [--repo-url <URL>] [--cache-dir <目录>] [--puerts-dir <目录>] [--puerts-version <版本>] [--skip-puerts] [--skip-font] [--force]',
+    '      pot-dev release prepare [--force] [--repo <目录>] [--repo-url <URL>] [--puerts-dir <目录>]  仅预下载并准备同版本 pot 仓库与依赖，不触发 Unity 出包',
+    '      pot-dev release status [--repo <目录>] [--cache-dir <目录>]                                   查看同版本 pot 仓库缓存与依赖就绪状态',
+    '      pot-dev release path [--repo <目录>] [--cache-dir <目录>]                                     输出同版本 pot 仓库缓存路径',
+    '说明：自动按当前 pot-dev 版本号下载并缓存对应 tag（v<版本>）的 pot 仓库到 ~/.pot/repos/<版本>/（跨游戏共享，可用 POT_REPO_CACHE 覆盖），',
+    '      准备 js 依赖与 Puerts 后转发调用仓库内的 js/devserver/cli.js release 通过本机 Unity -batchmode 出包。',
+    '      未传 --out 时默认输出到 <游戏目录>/.pot/release/<平台>/；--platform 缺省时 macOS 为 macos、其他为 win64。',
+    '示例：pot-dev release . --platform win64  |  pot-dev release ./my-game --platform macos,ios --unity /Applications/Unity/.../Unity.app',
+  ].join('\n'),
   mcp: '用法：pot-dev mcp [--port 7788]',
   status: '用法：pot-dev status [--port 7788]',
   logs: '用法：pot-dev logs [--since <sn>] [--level debug|info|warn|error] [--limit 200] [--follow] [--port 7788]',
@@ -518,6 +531,45 @@ async function main() {
       const { buildWeb } = require('./src/web')
       if (args.length < 1) throw new Error('用法：pot-dev web <游戏目录> [输出目录]')
       return print(await buildWeb(path.resolve(args[0]), args[1] && path.resolve(args[1])))
+    }
+    case 'release': {
+      const { preparePotRepo, releaseStatus, releaseGameWithPotRepo } = require('./src/release')
+      const sub = args[0]
+      const strFlag = (k) => (flags[k] === true ? undefined : flags[k])
+      const common = {
+        force: !!flags.force,
+        quiet: !!flags.quiet,
+        repo: strFlag('repo'),
+        repoUrl: strFlag('repo-url') ?? strFlag('repoUrl'),
+        cacheDir: strFlag('cache-dir') ?? strFlag('cacheDir'),
+        puertsDir: strFlag('puerts-dir') ?? strFlag('puertsDir'),
+        puertsVersion: strFlag('puerts-version') ?? strFlag('puertsVersion'),
+        puertsBase: strFlag('puerts-base') ?? strFlag('puertsBase'),
+        skipPuerts: !!flags['skip-puerts'],
+        skipFont: !!flags['skip-font'],
+      }
+      if (sub === 'prepare') {
+        return exitBy(await preparePotRepo(common))
+      }
+      if (sub === 'status') {
+        return exitBy(releaseStatus(common))
+      }
+      if (sub === 'path') {
+        const st = releaseStatus(common)
+        console.log(st.repoDir)
+        return
+      }
+      const res = await releaseGameWithPotRepo({
+        ...common,
+        gameDir: flags.dir ?? sub ?? '.',
+        platform: strFlag('platform'),
+        out: strFlag('out'),
+        unity: strFlag('unity'),
+        project: strFlag('project'),
+      })
+      if (res.exitCode === undefined) return exitBy(res)
+      process.exitCode = res.exitCode
+      return
     }
     case 'mcp':
       return require('./src/mcp').runMcp(port)

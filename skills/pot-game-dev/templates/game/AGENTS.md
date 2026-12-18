@@ -17,10 +17,11 @@
 pot-dev blocks --dir . [关键字]    # 查系统、套件与游戏自写的积木、预制件、界面标签
 pot-dev check .                   # 自动维护 .pot/tsconfig.base.json 与 .pot/types.d.ts，做求值与 tsc 检查
 pot-dev test . [--update]         # 跑 tests/*.json，--update 写回 World 哈希
-pot-dev dev                       # 启动 Dev Server，再启动 Runner
-pot-dev open .                    # 让 Runner 打开游戏实测
-pot-dev web .                     # 构建静态网页版
+pot-dev run .                     # 自动下载/复用同版本 Runner 与后台 Dev Server 并运行游戏
+pot-dev dev --daemon              # 单独在后台启动 Dev Server（dev stop 关闭，严禁前台阻塞）
+pot-dev web .                     # 构建静态网页版（不经 Unity）
 pot-dev pack .                    # 打包为 .potg
+pot-dev release . --platform win64 # 多平台独立出包（自动缓存同版本 pot 仓库并调用本机 Unity 打包）
 ```
 
 `.pot/` 是自动生成的目录（含 `.pot/kits/`、`.pot/tsconfig.base.json`、`.pot/types.d.ts`），无需入库。新增变量先写进 `vars` 再跑 `pot-dev check .`。

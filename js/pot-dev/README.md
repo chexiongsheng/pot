@@ -30,6 +30,8 @@ pot-dev check <游戏目录>                  # 试打包 + 无画面求值 + �
 pot-dev test [游戏目录] [脚本或关键字] [--verbose] [--update]  # 无画面运行 tests/*.json（支持单测过滤与终态诊断）
 pot-dev web <游戏目录> [输出目录]          # 构建可静态托管的网页版本（不经 Unity）
 pot-dev pack <游戏目录> [输出.potg]        # 打包为 .potg 游戏包
+pot-dev release [游戏目录] [--platform win64|macos|android|webgl|ios] [--unity <路径>] [--out <目录>]
+                                         # 多平台独立出包（自动按版本缓存同 tag pot 仓库到 ~/.pot/repos/<版本>/，准备依赖并调用 Unity 打包；release prepare|status|path）
 pot-dev screenshot [out.png] [宽度]       # 截取 Runner 当前画面
 pot-dev perf [秒=3]                      # 采集帧率与 JS tick 耗时概况
 pot-dev profile [秒=3] [--focus 名字]     # 连接 Runner 的 V8 inspector 采 JS CPU profile

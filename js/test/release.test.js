@@ -24,7 +24,9 @@ test('release：平台别名', () => {
   assert.equal(normalizePlatform('Windows'), 'win64')
   assert.equal(normalizePlatform('apk'), 'android')
   assert.equal(normalizePlatform('web'), 'webgl')
-  assert.throws(() => normalizePlatform('ios'), /不支持的平台/)
+  assert.equal(normalizePlatform('mac'), 'macos')
+  assert.equal(normalizePlatform('iphone'), 'ios')
+  assert.throws(() => normalizePlatform('xbox'), /不支持的平台/)
 })
 
 test('release：manifest → 出包配置', () => {

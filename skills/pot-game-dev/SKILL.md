@@ -1,6 +1,6 @@
 ---
 name: pot-game-dev
-description: 用 pot（Unity + Puerts）高层 DSL（defineGame + TSX）开发独立游戏时使用，无需 clone pot 仓库：通过 npm 包 pot-dev（init/run/dev/open/check/blocks/test/web/pack/mcp 等）自动按版本下载/缓存 Runner 并完成热重载调试、无画面测试、.potg 打包与静态网页发布，按“优先纯 DSL → 其次复用官方套件 @pot/kit/* → 最后自写积木/预制件/套件”的顺序开发游戏。涉及 pot、pot-dev、Runner、开发游戏、做个 3D/2D 小游戏、defineGame、TSX、defineBlock、definePrefab、defineKit、pot-dev init/run/dev/open/check/blocks/test/web/pack 时触发。
+description: 用 pot（Unity + Puerts）高层 DSL（defineGame + TSX）开发独立游戏时使用，无需 clone pot 仓库：通过 npm 包 pot-dev（init/run/dev/open/check/blocks/test/web/pack/release/mcp 等）自动按版本下载/缓存 Runner 与出包仓库并完成热重载调试、无画面测试、.potg 打包、静态网页发布与多平台独立出包，按“优先纯 DSL → 其次复用官方套件 @pot/kit/* → 最后自写积木/预制件/套件”的顺序开发游戏。涉及 pot、pot-dev、Runner、开发游戏、做个 3D/2D 小游戏、defineGame、TSX、defineBlock、definePrefab、defineKit、pot-dev init/run/dev/open/check/blocks/test/web/pack/release 时触发。
 ---
 
 # pot 游戏开发（高层 DSL 完整指南）
@@ -95,15 +95,17 @@ pot-dev init <目录> --id <游戏ID> --name "<游戏名称>"
 
 ## 三、开发、验证与发布闭环
 
+> **默认验证与交付门禁（无需用户在提示词中指定命令）**：无论用户提示词是否提及具体 `pot-dev` 命令，凡是开发新游戏、完成重大改动或用户要求“检查 / 测试 / 验证”，都应默认依次完成 **第 3 步 `pot-dev check` → 第 4 步编写并运行 `pot-dev test` → 第 5 步 `pot-dev run` + `pot-dev screenshot` 实机截图验收**（仅在无图形桌面环境或用户明确跳过 Runner 时跳过第 5 步）。
+
 ### 1. 标准迭代顺序
 
 1. **先用 `blocks` 速查，再立刻开写（严格控制上下文，避免过度调研）**：
    - 运行 `pot-dev blocks --dir <游戏目录> --kit <套件1,套件2>`（例如 `--kit fps,realistic`）或 `--name <名1,名2>` 一次性查看目标套件的 `props` 默认值与 `state` 字段，**不要凭记忆猜字段**。
    - **【上下文纪律】本 Skill 速查 + `pot-dev blocks --kit` 已足够直接写出初版 `game.tsx`。严禁在写第一版代码前通读 `.pot/types/*.d.ts`、整份 `.pot/kits/` 实现源码或与当前任务无关的套件（如 `harbor`/`mech`），也不要去翻 `node_modules/pot-dev/assets/dist/*.cjs` 等打包产物**；过早大面积读文件会迅速撑爆上下文触发压缩并导致重复阅读。先写初版代码，遇到 `pot-dev check` 报错或确有未涵盖的细节时，再按需用 `grep_search` 精确定位单个符号或只读对应单个文件。
 2. **编写代码**：新增变量先写进 `vars`；复杂游戏把组件、积木、界面拆进 `src/parts/*.tsx` 由 `src/plugins/game.tsx` 组装。写 TS/JSON 文件一律使用 UTF-8 无 BOM（Windows 上**不要用 PowerShell `Set-Content` 写 JSON**，会带 BOM 导致 `pot-dev test` 报 JSON 解析错误）。
-3. **静态与求值校验**：`pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查）。
-4. **无画面自动化测试**：`pot-dev test <游戏目录> [测试文件或关键字] [--verbose]`（跑 `tests/*.json`，无脚本时自动跑 300 步冒烟；支持直接传 `pot-dev test tests/aim.json` 跑单测；失败时自动输出终态 `flow`/`vars`，加 `--verbose` 输出完整 `vars`、实体列表与日志；改玩法后用 `--update` 写回哈希）。
-5. **Runner 实机验证与截图验收（有桌面环境时强烈建议执行）**：即使提示词只提了 `check`/`test`/`web`，仍建议用 `pot-dev run` 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）：
+3. **静态与求值校验（必做）**：运行 `pot-dev check <游戏目录>`（试打包 + 宿主全局对象可移植警告 + 无画面逐流程状态求值 + 生成 `.pot/types.d.ts` + `tsc` 类型检查），确保零报错（含网页版导出需求时同时清零宿主全局对象告警）。
+4. **无画面自动化测试（必做）**：在 `tests/*.json` 中编写覆盖核心玩法流程（如开局、核心交互/计分、暂停或结算状态转换）的行为测试脚本，并运行 `pot-dev test <游戏目录> [测试文件或关键字] [--verbose]` 全部通过（无脚本时会自动跑 300 步冒烟；支持直接传 `pot-dev test tests/aim.json` 跑单测；失败时自动输出终态 `flow`/`vars`，加 `--verbose` 输出完整 `vars`、实体列表与日志；改玩法后用 `--update` 写回哈希）。
+5. **Runner 实机验证与截图验收（有图形桌面环境时默认执行）**：无论提示词是否提及 Runner 或截图，只要当前环境具备图形桌面，都应运行 `pot-dev run <游戏目录>` 实际打开并用 `pot-dev screenshot` 截图自查一次画面（确认天空/氛围、物体朝向与高度、武器与准星、UI 布局无穿帮，且 `pot-dev status` 中 `leaks` 为空）；若用户要求查看截图，将验收截图展示给用户：
 
 > **【严禁前台阻塞】直接运行 `pot-dev run <游戏目录>` 即可自动在后台拉起 Dev Server 与 Runner 并在连接就绪后立即返回 JSON！**
 > 如需单独启动 Dev Server，**必须用 `pot-dev dev --daemon`**，绝不要前台直接运行 `pot-dev dev`（会常驻卡死整个会话）或接管道截断输出（如 `pot-dev dev | Select-Object -First 3`，读完即杀进程导致断开）。
@@ -153,12 +155,15 @@ pot-dev dev stop
 - **浮点与步数边界**：`{ "at": 0, "emit": "start" }` 切状态占第 0 步，倒计时等按 `dt` 浮点累减的变量不要手算近似小数写进 `expect.vars`（容易因 1 步偏差或浮点精度失败），应在归零点（如 `0`）或离散整数状态点（`score`/`hits`/`flow`）断言。
 - **重要：`axis` 设后每步持续保持，直到下一次 `axis` 覆盖它**（`up` 对轴无效！）。对于 `look` 这类**每步累加的增量轴**，想只转一次角度，**必须在下一步显式写 `{ "at": t+1, "axis": { "look": [0, 0] } }` 归零**，否则每步都会继续叠加直到顶到 `pitchLimit`（86°）。
 
-### 3. 打包与静态网页发布（不经 Unity）
+### 3. 打包、网页发布与多平台独立出包
 
-- **打包 `.potg`**：`pot-dev pack <游戏目录> [输出.potg]`，单文件游戏包，Runner 可直接打开。
-- **构建网页版**：`pot-dev web <游戏目录> [输出目录]`（默认输出 `<游戏目录>/.pot/web`），产出 `index.html`、`pot-web.js`、`game.js`，静态托管即可玩（WebGL2 渲染，`host.platform === 'web'`，`ctx.gfx.backend === 'webgl2'`）。
-  - Web 屏蔽 `window`/`document`/`fetch`/`localStorage` 等宿主全局对象（游戏内为 `undefined`），`pot-dev check` 会对自由引用告警；存档与缓存自动走宿主存储。
+- **导出网页版（不经 Unity；用户要求“导出/构建/发布可直接托管的网页版”时执行）**：运行 `pot-dev web <游戏目录> [输出目录]`（默认输出 `<游戏目录>/.pot/web`），产出 `index.html`、`pot-web.js`、`game.js`，静态托管即可玩（WebGL2 渲染，`host.platform === 'web'`，`ctx.gfx.backend === 'webgl2'`）。
+  - 导出前应确保 `pot-dev check <游戏目录>` 无宿主全局对象告警（Web 屏蔽 `window`/`document`/`fetch`/`localStorage` 等宿主全局对象，游戏内为 `undefined`；存档与缓存自动走宿主存储），完成后向用户告知产出目录及文件清单。
   - 与桌面版的渲染/输入细微差异见 `references/pitfalls.md` 的“Web 原生宿主”。
+- **打包 `.potg`（用户要求导出/分发单文件游戏包时执行）**：运行 `pot-dev pack <游戏目录> [输出.potg]`，单文件游戏包，Runner 可直接打开。
+- **多平台独立应用出包（用户要求打包 Windows `.exe` / macOS `.app` / Android `.apk` / iOS Xcode 工程 / Unity WebGL 时执行）**：运行 `pot-dev release <游戏目录> --platform win64|macos|android|webgl|ios[,…] [--unity <Unity路径>] [--out <输出目录>]`。
+  - 无需手动 clone pot 仓库：首次运行自动按当前锁定版本（`v0.1.0`）下载并缓存同版本 `pot` 仓库到公共目录 `~/.pot/repos/0.1.0/`（可用 `POT_REPO_CACHE` 覆盖，所有游戏共享），自动安装 `js/` 依赖与对应版本 Puerts 插件后，转发调用仓库内 `js/devserver/cli.js release` 通过本机 Unity `-batchmode` 出包。
+  - 默认输出到 `<游戏目录>/.pot/release/<平台>/`；辅助子命令：`pot-dev release prepare`（仅预下载准备仓库与依赖）、`pot-dev release status`、`pot-dev release path`。需要本机安装对应版本 Unity 及目标平台 Build Support 模块（以及编译原生图形库 `pot_gfx` 所需的 CMake/C++ 工具链）。
 
 ---
 

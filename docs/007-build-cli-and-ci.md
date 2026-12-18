@@ -119,6 +119,7 @@ CLI 拆分为两部分：面向游戏开发的独立 npm 包 `pot-dev`，以及�
 | `pot-dev build <游戏目录> <输出目录>` | 发布构建（`manifest.json` + `bundle.cjs` + `data/`） |
 | `pot-dev pack <游戏目录> [输出.potg]` | 打包为单文件 `.potg`，Runner 可直接打开安装试玩 |
 | `pot-dev web <游戏目录> [输出目录]` | 构建 Web 原生静态站点（`index.html`、`pot-web.js`、`game.js`，缺省 `<游戏目录>/.pot/web`），不经 Unity |
+| `pot-dev release [游戏目录] [--platform win64\|macos\|android\|webgl\|ios[,…]] [--unity <路径>] [--out <目录>] [--repo <目录>]` / `release prepare\|status\|path` | 多平台独立出包：自动按当前 `pot-dev` 版本号下载并缓存同 tag（`v<版本>`）的 `pot` 仓库到 `~/.pot/repos/<版本>/`，准备 `js/` 依赖与 Puerts 后转发调用该仓库的 `js/devserver/cli.js release` 通过本机 Unity `-batchmode` 打包（缺省输出到 `<游戏目录>/.pot/release/<平台>/`） |
 | `pot-dev mcp [--port 7788]` | 以 stdio MCP Server 暴露全部调试工具（`pot_status`、`pot_open`、`pot_check`、`pot_logs`、`pot_state`、`pot_input`、`pot_screenshot`、`pot_perf`、`pot_profile` 等） |
 | `pot-dev status` | 查看 Runner 连接状态、当前游戏与 `lastReload` 结果 |
 | `pot-dev logs [--follow] [--since <sn>] [--level error]` | 读取或跟踪 Runner 日志 |
