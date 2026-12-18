@@ -2872,7 +2872,7 @@ defineGame({
 
 请求切到状态 T（`w.goto` 或事件）时：
 
-1. T 是暂停状态：只改 `state` 与 `params`，不重建，同 16.2。当前在暂停状态、T 正是 base 且不带参数：恢复，同 16.2。`'^'` 就是“T 取 base、不带参数”的简写，所以总是恢复。
+1. T 是暂停状态：只改 `state` 与 `params`，不重建，同 16.2。当前在暂停状态时，只有目标为 `'^'` 才是恢复（见 24.3 收敛后的规则；写具体状态名一律视为重新进入）。
 2. 否则按 `start` 从 T 下降到叶子 L，得到新链（从顶层到 L 的路径）。旧链是旧 base 的链（暂停状态不算）。
 3. 保留层数 k = min(新旧链的公共前缀长度, T 在新链里的下标)。也就是说 T 本身与它下面的状态一定重新进入（`goto('level1')` 是重开本关，play 里 `retry: 'play'` 是重开 play），T 的祖先如果本来就在链上则保留。冷启动校正（状态已不在 flow 里时的强制切换）k 为 0。
 4. 离开的状态是旧链第 k 层起的部分，进入的状态是新链第 k 层起的部分。按顺序：
@@ -2947,3 +2947,53 @@ defineGame({
 
 - 按状态的加载与过场（UE 的过渡地图、加载画面场景）：现在切换是同步的，大场景的预热只在启动加载期做（17.13）。以后可以给状态加 `load`，切换时先进入过渡状态。
 - 挂起父场景（JRPG 从大地图进战斗，回来时大地图原样）：现在离开即删除。暂时的做法是在 `exit` 里把需要的位置、状态存进游戏级 vars，回来时在 scene 或 `enter` 里恢复。
+
+## 24. 高层 DSL 人体工学与语义收敛
+
+围绕 005 编写体验复盘，在不破坏确定性录像回放、热重载保留状态与无头测试的前提下，收敛隐式分支并消除高频样板。按四个独立阶段落地：
+
+### 24.1 第一批：零破坏增强（只读数据缓存、键名校验、积木类型推导）
+
+1. **`DataService.load` 默认缓存冻结对象**：
+   - `data.load<T>(path, options?: { mutable?: boolean }): T` 先调用 `_track(path)` 记录当前调用单元的读取依赖（确保热重载仍能精确找出所有读者），再默认返回缓存并经递归 `Object.freeze` 冻结的对象；`ui(w, ui)` 每帧直接调用 `ui.data.load('maps.json')` 只需一次哈希查找，无需在业务模块顶层手写缓存变量。
+   - 需要原地修改返回对象时传 `{ mutable: true }`，每次返回深拷贝副本。
+   - 新增 `data.invalidate(path?)`：清除指定路径（规范化后含套件双键）或全部 JSON 缓存；`devtools` 在处理数据文件变更热重载前先调用 `rt.data.invalidate(p)`，且缓存项记录源文本引用，底层文件内容变化时即使未走 `invalidate` 也会自动重新解析。
+2. **`controls` 物理键名与轴名静态校验**：
+   - 在 `defineKit`、`defineGame`、`checkFlow`、`w.setControls` 中静态校验 `controls.axes`（允许 `''`、`'move'`、`'look'`）、`controls.actions`（允许单键或键数组，空数组 `[]` 为屏蔽）以及 `controls.touch.buttons` 的直写 `key`。
+   - 键名必须在 Unity `KeyCode` 与 Web 宿主双端共同支持的标准键名集合内（大小写不敏感）；对常见误写给出直接修正提示（如 `'left'`/`'arrowleft'` 提示 `'leftarrow'`，`'enter'` 提示 `'return'`，`'esc'` 提示 `'escape'`，`'shift'`/`'ctrl'` 提示区分左右修饰键）。
+3. **`defineBlock` 零泛型推导与 `GameBlockData` 生成**：
+   - `BlockDef<P, S>` 的钩子参数 `me` 使用 `NoInfer<P & S>` 阻断反向推导，内联书写 `props` 与 `state` 对象字面量即可精确推出 `me` 类型，无需额外提取 `PROPS` 常量再传泛型参数。
+   - `generateTypes` 在 `.pot/types.d.ts` 中除 `GameBlockProps`、`GameVars` 外，一并生成 `GameBlockData`（合并游戏自写积木的 `props` 与 `state` 类型），使 `e.b.<积木>` 直接具备完整字段类型；Dev Server 在收到本机目录游戏热重载成功事件且存在 `.pot/types.d.ts` 时，后台自动刷新类型文件。
+
+### 24.2 第二批：流程与输入瘦身（`controls.emit`、`controls.mute`、相对计时与 `after`）
+
+1. **`controls.emit` 动作边沿直转事件**：
+   - `Controls` 新增 `emit?: Record<string, string | null>`：键为动作名，值为自定义事件名（`''` 或 `null` 取消上层继承的映射）。
+   - 在固定步第 1 阶段完成 `_down` 采样（含回放注入）与录像记录之后，对 `_controls.emit` 中满足 `_down[action] && !_prevDown[action]` 的项，直接向本步事件队列推入无载荷自定义事件。
+   - 因为采样阶段在暂停状态（`pause: true`）下照常运行，正常游玩态与暂停态共用同一套 `controls.emit` 即可完成按键暂停与恢复（例如游戏级 `emit: { pause: 'pause' }`，暂停状态 `controls: { emit: { pause: 'resume' } }`），省去 `1/60` 秒轮询规则、专用按键积木与 `ui.input` 物理键监听；派生事件不重复写入录像 `events`，回放由 `down` 边沿确定性重现。
+2. **`controls.mute` 语义化输入屏蔽**：
+   - `Controls` 新增 `mute?: boolean | string[]`。合成该层 `controls` 时：若 `mute: true`，先将已继承的全部 `axes` 置 `''`、`actions` 置 `[]`（若触屏未显式声明 `stick`，在 `move` 轴被屏蔽时自动隐藏摇杆）；若 `mute` 为字符串数组，只将列出的轴置 `''`、动作置 `[]`。随后再叠加本层显式写出的 `axes`、`actions`、`emit`（允许“一键屏蔽全部输入，仅保留 `pause` 键”）。
+3. **挂载相对计时与 `<rule on="after">`**：
+   - `MountData` 新增可选字段 `tick?: number`（挂载首次建立或流程重进清空重建时的起始 `data.tick`；`tick === 0` 时省略该字段以保持初始世界哈希不变，热重载对比保留原 `tick`）。
+   - 设步数 `n = Math.max(1, Math.round(rule.seconds / dt))`，相对于所属挂载的已走步数 `elapsed = data.tick + 1 - (mount.tick ?? 0)`：
+     - `<rule on="every" seconds={...}>` 在 `elapsed > 0 && elapsed % n === 0` 时触发（消除在任意步切入状态时的相位偏差）。
+     - 新增内置事件 `<rule on="after" seconds={...}>`：正数 `seconds` 必填，在 `elapsed === n` 那一步触发一次，省去为单次延时专门声明计时变量与累加规则。
+
+### 24.3 第三批：暂停恢复语义收敛与 `w.flow.baseParams`
+
+1. **暂停恢复统一收敛为 `'^'`**：
+   - 废除 16.2 / 23.5 中“当前处于暂停状态、目标恰好等于 `base` 且不带对象参数时视为恢复”的隐式重载。
+   - 规定从 `pause: true` 状态出发时，**只有**目标写 `'^'`（`on: { resume: '^' }` 或 `w.goto('^')`）才是恢复底层状态；写任何具体状态名（无论是否等于 `base`、无论是否带参数）一律视为重新进入该状态（执行 `exit`、清理、重置状态 `vars`、重建场景与 `enter`）。
+2. **`w.flow.baseParams`**：
+   - `w.flow` 只读快照新增 `baseParams: Record<string, any>`，始终返回底层非暂停状态链合并后的参数（非暂停状态时与 `params` 相同；暂停状态激活时 `params` 为暂停状态自身参数，`baseParams` 仍能直接读到底层对局/关卡的参数，无需在 `enter` 中借道 `w.vars` 转存）。
+
+### 24.4 第四批：底层透明化与指南同步
+
+1. **挂载两阶段 `init`**：
+   - `_diff` 应用一次挂载时，先完成本挂载内全部新建/变更实体的创建、属性写入、旧实体移除并推进碰撞表版本，最后再按实体与积木执行顺序统一调用新增积木的 `init`，使同一挂载内靠前书写的实体在 `init` 中做 `w.query`、`w.raycast`、`w.overlap`、`w.move` 时也能看到同批挂载的全部实体。
+2. **`<stage>` 缺省回退与切状态相机复位**：
+   - `WorldService` 维护递增的流程进入序号 `flowSerial`（每次非恢复的流程切换加一）。`WorldView._applyStage` 在当前 `<stage>` 未声明 `background` 或 `camera` 时同步清空对应缓存键；当生效的 `<stage>` 来源挂载或 `flowSerial` 发生变化且当前生效 `<stage>` 声明了 `camera` 时，重新应用相机位姿，避免关卡内被移动过的相机在切回标题或重开本关后残留旧位置。
+3. **表现层跨帧状态槽 `w.local`**：
+   - `World` 接口新增 `local<T>(key: string | symbol, init: () => T): T` 与 `local<T = undefined>(key: string | symbol): T | undefined`，内部存于 `WorldService` 实例的 `Map` 中（跨热重载保留、不进 `WorldData` 与录像、不受上下文服务代理包装影响），替代业务侧手写 `WeakMap(w.registry)` 的底层技巧。
+4. **文档与 Skill 同步**：
+   - 同步更新 `docs/005-dsl-guide.md` 与 `skills/pot-game-dev/SKILL.md` 中的规则说明、推荐范式与示例代码。
