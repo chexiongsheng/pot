@@ -170,10 +170,10 @@ export default defineGame({
             pause: true,
             ui: (w) => <Menu title={w.vars.winner === 'you' ? '你赢了！' : 'bot 先到了'}>
               <text align="center">战绩 {w.vars.wins} 胜 / {w.vars.played} 局</text>
-              <button emit="rematch" payload={{ map: w.vars.map, bots: w.vars.bots }}>再来一局</button>
+              <button emit="rematch" payload={w.flow.baseParams}>再来一局</button>
               <button emit="room" bg={GREY}>回房间</button>
             </Menu>,
-            // 暂停状态的 w.flow.params 是它自己的，所以“再来一局”的参数从游戏级 vars 取
+            // 暂停状态下 w.flow.baseParams 保留着底层 match 链合并后的参数
             on: { rematch: 'match', room: 'lobby.room' },
           },
         },

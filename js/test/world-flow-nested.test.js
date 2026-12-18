@@ -32,7 +32,7 @@ const level = (n: number, next: string) => ({
     },
     play: { on: { goal: 'clear', pause: 'paused' }, enter: (w) => log(w, 'play' + n), exit: (w) => log(w, 'xplay' + n) },
     clear: { pause: true, ui: () => <text>过关</text>, on: { next } },
-    paused: { pause: true, on: { resume: 'play' } },
+    paused: { pause: true, on: { resume: '^' } },
   },
 })
 
@@ -74,11 +74,11 @@ const texts = (engine) => engine.ui.split('\u001e').map((s) => s.split('\u001f')
 test('嵌套流程：进入父状态下降到 start 子状态；路径、path、flowStates', async () => {
   const { runtime } = await start()
   step(runtime)
-  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', path: ['title'] })
+  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', baseParams: {}, path: ['title'] })
   assert.deepEqual(names(runtime), ['sky:title'])
   w(runtime).emit('start')
   step(runtime)
-  assert.deepEqual(w(runtime).flow, { state: 'level1.intro', params: {}, base: 'level1.intro', path: ['level1', 'level1.intro'] })
+  assert.deepEqual(w(runtime).flow, { state: 'level1.intro', params: {}, base: 'level1.intro', baseParams: {}, path: ['level1', 'level1.intro'] })
   assert.deepEqual(names(runtime), ['floor1:-', 'player', 'sky:level1.intro'])
   assert.deepEqual(w(runtime).vars.log, ['enter1', 'intro1'], '自上而下 enter')
   assert.deepEqual(w(runtime).flowStates, ['title', 'level1', 'level1.intro', 'level1.play', 'level1.clear', 'level1.paused', 'level2', 'level2.intro', 'level2.play', 'level2.clear', 'level2.paused'])
@@ -138,7 +138,7 @@ test('嵌套流程：事件从叶子往上冒泡；暂停状态只看自己的 o
   assert.equal(w(runtime).flow.state, 'level1.play')
   w(runtime).emit('goal')
   step(runtime)
-  assert.deepEqual(w(runtime).flow, { state: 'level1.clear', params: {}, base: 'level1.play', path: ['level1', 'level1.play', 'level1.clear'] })
+  assert.deepEqual(w(runtime).flow, { state: 'level1.clear', params: {}, base: 'level1.play', baseParams: {}, path: ['level1', 'level1.play', 'level1.clear'] })
   assert.ok(w(runtime).overlayActive)
   w(runtime).emit('retry')
   step(runtime)
@@ -242,21 +242,30 @@ test('嵌套流程：定义校验', async () => {
   await bad(`s: { on: { back: '^' } },`, /只有暂停状态（pause）才能回到底下的状态/)
 })
 
-test("嵌套流程：顶层暂停状态用 '^' 回到任意 base（恢复，不重新进入）", async () => {
+test("嵌套流程：顶层暂停状态用 '^' 回到任意 base（恢复，不重新进入），且 baseParams 保留底层合并参数", async () => {
   const menu = `menu: { pause: true, ui: () => <text>菜单</text>, on: { back: '^', quit: 'title' } },`
   const { runtime, engine } = await start(source(menu).replace("on: { goal: 'clear', pause: 'paused' }", "on: { goal: 'clear', pause: 'paused', menu: 'menu' }"))
-  w(runtime).goto('level1.play')
+  w(runtime).goto('level1', { seed: 7 })
+  step(runtime)
+  w(runtime).goto('play', { wave: 2 })
   step(runtime)
   const p = player(runtime).id
   w(runtime).vars.log.length = 0
-  w(runtime).emit('menu')
+  w(runtime).emit('menu', { reason: 'esc' })
   step(runtime, 2)
-  assert.deepEqual(w(runtime).flow, { state: 'menu', params: {}, base: 'level1.play', path: ['level1', 'level1.play', 'menu'] })
+  assert.deepEqual(w(runtime).flow, {
+    state: 'menu',
+    params: { reason: 'esc' },
+    base: 'level1.play',
+    baseParams: { seed: 7, wave: 2 },
+    path: ['level1', 'level1.play', 'menu'],
+  })
   assert.deepEqual(texts(engine), ['总 0', '关 1', '菜单'])
   w(runtime).emit('back', { x: 1 })
   step(runtime)
   assert.equal(w(runtime).flow.state, 'level1.play')
-  assert.deepEqual(w(runtime).flow.params, {}, '载荷忽略')
+  assert.deepEqual(w(runtime).flow.params, { seed: 7, wave: 2 }, '恢复后还原底层合并参数且载荷忽略')
+  assert.deepEqual(w(runtime).flow.baseParams, { seed: 7, wave: 2 })
   assert.deepEqual(w(runtime).vars.log, [], '恢复，不调 enter/exit')
   assert.equal(player(runtime).id, p, '不重建')
   assert.throws(() => w(runtime).goto('^'), /只有暂停状态激活时才能回到底下的状态/)

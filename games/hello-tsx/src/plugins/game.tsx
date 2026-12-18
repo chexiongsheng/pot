@@ -19,7 +19,7 @@ export default defineGame({
     states: {
       title: { on: { start: 'play' } },
       play: { on: { pause: 'paused', allCoins: 'over' }, enter: (w) => { w.vars.score = 0 } },
-      paused: { pause: true, controls: { emit: { pause: 'resume' } }, on: { resume: 'play', quit: 'title' } },
+      paused: { pause: true, controls: { emit: { pause: 'resume' } }, on: { resume: '^', quit: 'title' } },
       over: { on: { again: 'play', quit: 'title' } },
     },
   },

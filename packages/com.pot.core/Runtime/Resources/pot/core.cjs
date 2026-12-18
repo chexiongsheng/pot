@@ -11879,12 +11879,13 @@ ${f.base}` : "";
       this._root.input.touchControls(resolved.touch, resolved.actions);
     }
     // ---------------------------------------------------------------- 流程（16.2、23）
-    /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的） */
+    /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的），baseParams 始终为 base 链合并参数 */
     get flow() {
       const f = raw(this).data.flow ?? initialFlow();
       const chain = chainOf(f.base);
-      if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, path: [...chain, f.state] };
-      return { state: f.state, params: f.up ? mergedParams(f, chain.length) : f.params, base: f.base, path: chain };
+      const baseParams = f.up ? mergedParams(f, chain.length) : clone(f.baseParams);
+      if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, baseParams, path: [...chain, f.state] };
+      return { state: f.state, params: f.up ? clone(baseParams) : f.params, base: f.base, baseParams, path: chain };
     }
     /** scene 求值用的叶子状态、整条链合并的参数，以及链上每层（从顶层合并到该层的参数） */
     get flowScene() {
@@ -11940,7 +11941,7 @@ ${f.base}` : "";
       if (name === BACK) {
         if (!this._overlay()) throw new Error("w.goto('^')：只有暂停状态激活时才能回到底下的状态");
         if (params !== void 0) throw new Error("w.goto('^') 是恢复，不能带参数");
-        this._goto = { name: this.data.flow.base, params: void 0 };
+        this._goto = { name: this.data.flow.base, params: void 0, resume: true };
         return;
       }
       const from = this.data.flow?.state;
@@ -11976,7 +11977,7 @@ ${f.base}` : "";
         const target = index.states.get(p)?.def.on?.[name];
         if (target === void 0) continue;
         if (target === BACK) {
-          this._goto = { name: f.base, params: void 0 };
+          this._goto = { name: f.base, params: void 0, resume: true };
           return;
         }
         const path = resolveState(index, p, target);
@@ -11991,23 +11992,23 @@ ${f.base}` : "";
       const owner = this._flowOwner;
       if (!owner) return;
       const index = owner.index;
-      const node = index.states.get(req.name);
-      if (!node) return;
       const data = this.data;
       const cur = data.flow ?? (data.flow = initialFlow(descend(index, index.start)));
-      if (!req.force) {
-        if (node.def.pause) {
-          cur.state = req.name;
-          cur.params = req.params ?? {};
-          this._refreshControls(false);
-          return;
-        }
-        if (index.states.get(cur.state)?.def.pause && req.name === cur.base && req.params === void 0) {
+      if (req.resume) {
+        if (index.states.get(cur.state)?.def.pause) {
           cur.state = cur.base;
           cur.params = clone(cur.baseParams);
           this._refreshControls(false);
-          return;
         }
+        return;
+      }
+      const node = index.states.get(req.name);
+      if (!node) return;
+      if (!req.force && node.def.pause) {
+        cur.state = req.name;
+        cur.params = req.params ?? {};
+        this._refreshControls(false);
+        return;
       }
       const leaf = descend(index, req.name);
       const oldChain = chainOf(cur.base);

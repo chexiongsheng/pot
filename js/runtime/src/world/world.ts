@@ -195,6 +195,8 @@ interface FlowOwner {
 interface GotoRequest {
   name: string
   params: Record<string, any> | undefined
+  /** 经 '^' 从暂停状态恢复到底下的 base */
+  resume?: boolean
   /** 不论进入暂停状态还是恢复，一律按“进入”处理 */
   force?: boolean
 }
@@ -230,8 +232,8 @@ export interface World {
   /** tick * dt */
   readonly time: number
   readonly vars: VarsOf
-  /** 当前流程状态；没有 flow 时 state 为 play。path 为当前链（从顶层到 base，暂停状态激活时末尾加上它） */
-  readonly flow: { state: string; params: Record<string, any>; base: string; path: string[] }
+  /** 当前流程状态；没有 flow 时 state 为 play。params 为当前状态参数（暂停状态时为它自己的），baseParams 始终为底层 base 链上合并的参数。path 为当前链（从顶层到 base，暂停状态激活时末尾加上它） */
+  readonly flow: { state: string; params: Record<string, any>; base: string; baseParams: Record<string, any>; path: string[] }
   /** 当前处于暂停状态（如暂停） */
   readonly overlayActive: boolean
   /** 积木与预制体登记表；也是表现层缓存的键（各处拿到的 w 是不同的代理，只有它是同一个对象） */
@@ -501,12 +503,13 @@ export class WorldService extends Service implements World {
 
   // ---------------------------------------------------------------- 流程（16.2、23）
 
-  /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的） */
-  get flow(): { state: string; params: Record<string, any>; base: string; path: string[] } {
+  /** 当前流程状态（只读快照）；没有 flow 时为 play。params 为链上各层参数合并的结果（暂停状态时为它自己的），baseParams 始终为 base 链合并参数 */
+  get flow(): { state: string; params: Record<string, any>; base: string; baseParams: Record<string, any>; path: string[] } {
     const f = raw(this).data.flow ?? initialFlow()
     const chain = chainOf(f.base)
-    if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, path: [...chain, f.state] }
-    return { state: f.state, params: f.up ? mergedParams(f, chain.length) : f.params, base: f.base, path: chain }
+    const baseParams = f.up ? mergedParams(f, chain.length) : clone(f.baseParams)
+    if (f.state !== f.base) return { state: f.state, params: f.params, base: f.base, baseParams, path: [...chain, f.state] }
+    return { state: f.state, params: f.up ? clone(baseParams) : f.params, base: f.base, baseParams, path: chain }
   }
 
   /** scene 求值用的叶子状态、整条链合并的参数，以及链上每层（从顶层合并到该层的参数） */
@@ -567,7 +570,7 @@ export class WorldService extends Service implements World {
     if (name === BACK) {
       if (!this._overlay()) throw new Error("w.goto('^')：只有暂停状态激活时才能回到底下的状态")
       if (params !== undefined) throw new Error("w.goto('^') 是恢复，不能带参数")
-      this._goto = { name: this.data.flow!.base, params: undefined }
+      this._goto = { name: this.data.flow!.base, params: undefined, resume: true }
       return
     }
     const from = this.data.flow?.state
@@ -606,7 +609,7 @@ export class WorldService extends Service implements World {
       const target = index.states.get(p)?.def.on?.[name]
       if (target === undefined) continue
       if (target === BACK) {
-        this._goto = { name: f.base, params: undefined }
+        this._goto = { name: f.base, params: undefined, resume: true }
         return
       }
       const path = resolveState(index, p, target)
@@ -622,23 +625,23 @@ export class WorldService extends Service implements World {
     const owner = this._flowOwner
     if (!owner) return
     const index = owner.index
-    const node = index.states.get(req.name)
-    if (!node) return
     const data = this.data
     const cur = data.flow ?? (data.flow = initialFlow(descend(index, index.start)))
-    if (!req.force) {
-      if (node.def.pause) {
-        cur.state = req.name
-        cur.params = req.params ?? {}
-        this._refreshControls(false)
-        return
-      }
-      if (index.states.get(cur.state)?.def.pause && req.name === cur.base && req.params === undefined) {
+    if (req.resume) {
+      if (index.states.get(cur.state)?.def.pause) {
         cur.state = cur.base
         cur.params = clone(cur.baseParams)
         this._refreshControls(false)
-        return
       }
+      return
+    }
+    const node = index.states.get(req.name)
+    if (!node) return
+    if (!req.force && node.def.pause) {
+      cur.state = req.name
+      cur.params = req.params ?? {}
+      this._refreshControls(false)
+      return
     }
     // 23.5：保留新旧链公共前缀里 T 以上的层，其余离开、进入
     const leaf = descend(index, req.name)

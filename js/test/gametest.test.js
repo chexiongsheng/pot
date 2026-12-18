@@ -14,7 +14,7 @@ const Coin = definePrefab('coin', { tags: ['coin'], trigger: { radius: 0.5 } })
 export default defineGame({
   kits: [topdown],
   vars: { score: 0, fired: 0 },
-  flow: { start: 'play', states: { play: { on: { pause: 'paused' } }, paused: { pause: true, on: { resume: 'play' } } } },
+  flow: { start: 'play', states: { play: { on: { pause: 'paused' } }, paused: { pause: true, on: { resume: '^' } } } },
   scene: () => <>
     <Player key="p" at={[0, 0.5, 0]} />
     {[0, 1].map((i) => <Coin key={i} at={[2 + i * 2, 0.5, 0]} />)}

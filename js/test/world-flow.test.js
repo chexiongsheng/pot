@@ -7,7 +7,7 @@ const GAME = 'src/plugins/game.tsx'
 const STATES = `{
     title: { on: { start: 'play' } },
     play: { on: { pause: 'paused', win: 'over' }, enter: (w) => { w.vars.score = 0; w.vars.enters++ } },
-    paused: { pause: true, on: { resume: 'play', quit: 'title' } },
+    paused: { pause: true, on: { resume: '^', restart: 'play', quit: 'title' } },
     over: { on: { again: 'play' } },
   }`
 
@@ -60,7 +60,7 @@ async function changed(ctx) {
 test('flow：从 start 开始；事件切换状态时场景重建、enter 被调用', async () => {
   const { runtime } = await start()
   step(runtime)
-  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', path: ['title'] })
+  assert.deepEqual(w(runtime).flow, { state: 'title', params: {}, base: 'title', baseParams: {}, path: ['title'] })
   assert.deepEqual(names(runtime), ['logo'])
   w(runtime).emit('start')
   step(runtime)
@@ -108,14 +108,14 @@ test('flow：从暂停状态进入别的状态会重建，spawn 的实体被清'
   assert.deepEqual(names(runtime), ['logo'])
 })
 
-test('flow：事件的普通对象 payload 作为 params；带参数再进入同一状态会重建并重置 vars', async () => {
+test('flow：事件的普通对象 payload 作为 params；暂停态写具体状态名（无论是否带参数）一律重新进入', async () => {
   const { runtime, engine } = await start()
   w(runtime).goto('play')
   step(runtime)
   engine.axes.move = [1, 0]
   for (let i = 0; i < 600 && w(runtime).flow.state === 'play'; i++) step(runtime)
   engine.axes.move = [0, 0]
-  assert.deepEqual(w(runtime).flow, { state: 'over', params: { score: 2 }, base: 'over', path: ['over'] })
+  assert.deepEqual(w(runtime).flow, { state: 'over', params: { score: 2 }, base: 'over', baseParams: { score: 2 }, path: ['over'] })
   assert.deepEqual(names(runtime), ['result2'])
   w(runtime).emit('again')
   step(runtime)
@@ -123,11 +123,29 @@ test('flow：事件的普通对象 payload 作为 params；带参数再进入同
   assert.equal(w(runtime).vars.score, 0, 'enter 重置得分')
   assert.equal(w(runtime).vars.enters, 2)
   assert.deepEqual(player(runtime).pos, [0, 0.5, 0], '场景从头建立')
+  // 暂停状态下不带参数跳同名 base（on: { restart: 'play' } 或 w.goto('play')）也是重新进入而非恢复
+  engine.axes.move = [1, 0]
+  step(runtime, 5)
+  engine.axes.move = [0, 0]
+  const spark = w(runtime).spawn('entity', { name: 'spark' })
+  w(runtime).goto('paused')
+  step(runtime)
+  w(runtime).emit('restart')
+  step(runtime)
+  assert.equal(w(runtime).flow.state, 'play')
+  assert.equal(w(runtime).vars.enters, 3, '暂停态 on 写具体状态名不带参数也重新进入')
+  assert.equal(w(runtime).get(spark.id), undefined, 'spawn 实体被清')
+  assert.deepEqual(player(runtime).pos, [0, 0.5, 0], '位置重置')
+  w(runtime).goto('paused')
+  step(runtime)
+  w(runtime).goto('play')
+  step(runtime)
+  assert.equal(w(runtime).vars.enters, 4, '暂停态 w.goto(base) 不带参数也重新进入')
   w(runtime).goto('paused')
   step(runtime)
   w(runtime).goto('play', { level: 2 })
   step(runtime)
-  assert.equal(w(runtime).vars.enters, 3, '暂停状态下带参数回到 base 是进入')
+  assert.equal(w(runtime).vars.enters, 5, '暂停状态下带参数回到 base 同样是进入')
 })
 
 test('flow：一步里多次 goto 以最后一次为准；未知状态与无 flow 时报错', async () => {
@@ -141,7 +159,7 @@ test('flow：一步里多次 goto 以最后一次为准；未知状态与无 flo
 export default defineGame({ scene: () => <entity key="a" /> })
 `)
   assert.throws(() => w(plain.runtime).goto('play'), /没有定义 flow/)
-  assert.deepEqual(w(plain.runtime).flow, { state: 'play', params: {}, base: 'play', path: ['play'] })
+  assert.deepEqual(w(plain.runtime).flow, { state: 'play', params: {}, base: 'play', baseParams: {}, path: ['play'] })
 })
 
 test('flow：定义校验在 defineGame 调用处报错', async () => {
@@ -169,7 +187,7 @@ test('flow：热重载保留流程状态与玩家位置；当前状态被删掉�
   ctx.files.set(GAME, source(`{
     title: { on: { start: 'play' } },
     play: { on: { pause: 'paused' } },
-    paused: { pause: true, on: { resume: 'play' } },
+    paused: { pause: true, on: { resume: '^' } },
   }`))
   await changed(ctx)
   step(runtime, 2)

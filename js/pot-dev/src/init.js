@@ -29,12 +29,11 @@ function escapeJsxAttr(text) {
 /** 默认入口模块源码（内容基于 games/hello-tsx/src/plugins/game.tsx） */
 function renderDefaultGameTsx(gameName) {
   const title = escapeJsxAttr(gameName)
-  return `import { defineBlock, defineGame, definePrefab } from '@pot/core'
+  return `import { defineGame, definePrefab } from '@pot/core'
 import topdown from '@pot/kit/topdown'
 
 const Player = definePrefab('player', { tags: ['player'], shape: { kind: 'cube', color: '#4fc3f7' }, moveTopdown: true, trigger: { radius: 0 } })
 const Coin = definePrefab('coin', { tags: ['coin'], shape: { kind: 'sphere', scale: 0.5, color: '#ffd54f' }, trigger: { radius: 0.8 }, spin: true })
-const pauseKey = defineBlock({ name: 'pauseKey', about: '按 pause 动作暂停', step(me, e, w) { if (w.cmd().pressed('pause')) w.goto('paused') } })
 
 const Menu = (p: { title: string; children?: any }) =>
   <panel at="center" w={320} align="stretch" gap={12} pad={24}>
@@ -45,14 +44,13 @@ const Menu = (p: { title: string; children?: any }) =>
 export default defineGame({
   kits: [topdown],
   vars: { score: 0, best: 0 },
-  blocks: [pauseKey],
-  controls: { actions: { pause: 'escape' } },
+  controls: { actions: { pause: 'escape' }, emit: { pause: 'pause' } },
   flow: {
     start: 'title',
     states: {
       title: { on: { start: 'play' } },
       play: { on: { pause: 'paused', allCoins: 'over' }, enter: (w) => { w.vars.score = 0 } },
-      paused: { pause: true, on: { resume: 'play', quit: 'title' } },
+      paused: { pause: true, controls: { emit: { pause: 'resume' } }, on: { resume: '^', quit: 'title' } },
       over: { on: { again: 'play', quit: 'title' } },
     },
   },
@@ -60,7 +58,7 @@ export default defineGame({
     <stage background="#1e2230" sun={{ rot: [50, -30, 0], intensity: 1.1 }} camera={{ at: [0, 12, -10], look: [0, 0, 0] }} />
     <entity name="ground" scale={2} shape={{ kind: 'plane', color: '#3a4a3a' }} />
     {s.state === 'play' && <>
-      <Player at={[0, 0.5, 0]} pauseKey />
+      <Player at={[0, 0.5, 0]} />
       {s.data.load('coins.json').coins.map((at, i) => <Coin key={i} at={at} />)}
       <rule on="touch" a={Player} b={Coin} do={(w, p, c) => {
         w.destroy(c)
