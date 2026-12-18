@@ -177,3 +177,37 @@ export default defineGame({
   assert.ok(Math.abs(scene[3][0] - 1) < 1e-9)
   assert.ok(infos(host).some((t) => /^预热最慢：entity:big（heavy、light）\d+ ms$/.test(t)), infos(host).join('\n'))
 })
+
+test('预热：先应用 <stage> 再预热实体表现，第一帧不重复调用 background 冲掉 sky', async () => {
+  const map = files()
+  map.set(GAME, `import { defineGame, defineBlock } from '@pot/core'
+const sky = defineBlock({
+  name: 'sky', about: '测试天空', props: {},
+  view: { enter(_me, _e, ctx) { ctx.scene.sky({ zenith: '#1a4a8a', horizon: '#a0c8e8' }) } },
+})
+export default defineGame({
+  blocks: [sky],
+  scene: () => <>
+    <stage background="#12161c" sun={[50, -30, 0]} />
+    <entity key="env" sky />
+  </>,
+})
+`)
+  const pot = loadPot()
+  const host = createHost(map)
+  const order = []
+  const origBg = host.engine.setBackground.bind(host.engine)
+  host.engine.setBackground = (...a) => { order.push('background'); return origBg(...a) }
+  const origLight = host.engine.light.bind(host.engine)
+  host.engine.light = (...a) => { order.push('sun'); return origLight(...a) }
+  const origRender = host.engine.render.bind(host.engine)
+  host.engine.render = (kind, json) => { if (kind === 'sky') order.push('sky'); return origRender(kind, json) }
+  const runtime = await pot.createRuntime(host, { loader: pot.devtools.createLoader(host) })
+  pot.devtools.attach(runtime)
+  await runtime.start()
+  assert.deepEqual(runtime.failures, [])
+  assert.deepEqual(order, ['background', 'sun', 'sky'])
+  frames(runtime, 2)
+  assert.deepEqual(order, ['background', 'sun', 'sky'])
+})
+

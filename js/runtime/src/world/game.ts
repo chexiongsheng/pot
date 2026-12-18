@@ -249,6 +249,7 @@ export function defineGame<V extends Record<string, any> = Record<string, any>>(
       // 启动加载期提前建好本挂载实体的表现，按积木的 view.cost 加权回报“生成场景 k/n”（17.13）；
       // 从 load 实际报到的位置接着走，load 没报进度时预热独占整个区间
       const warm = async () => {
+        w.view.warmStage()
         const list: { e: EntityData; cost: number; path: string }[] = []
         let total = 0
         for (const id of Object.keys(w.data.mounts)) {

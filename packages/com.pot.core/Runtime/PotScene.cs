@@ -1398,7 +1398,7 @@ namespace Pot
         public static void SetBackground(float r, float g, float b)
         {
             var cam = Camera;
-            cam.clearFlags = CameraClearFlags.SolidColor;
+            if (!PotRender.HasSky) cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(r, g, b);
         }
 

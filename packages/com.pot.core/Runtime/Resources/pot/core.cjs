@@ -10511,11 +10511,17 @@ void main() {
       }
       this._sync();
     }
+    /** 启动加载期预热前应用 stage，保证顺序与 frame() 一致（先 stage，再实体 view.enter） */
+    warmStage() {
+      const w = this._world;
+      this._applyStage(w.stage, w.stageId, w.flowSerial);
+    }
     /**
      * 启动加载期的预热（004 第 17.13 节）：提前建好实体的表现，第一帧不再重复 enter。
      * 返回本次新建了表现的积木数（没有带 view 的积木时为 0）。
      */
     warm(e) {
+      this.warmStage();
       let v = this._entities.get(e.id);
       if (!v) this._entities.set(e.id, v = { e, blocks: /* @__PURE__ */ new Map(), n: 0, dirty: true, sent: null });
       const before = v.blocks.size;
@@ -14087,6 +14093,7 @@ ${f.base}` : "";
           });
         };
         const warm = async () => {
+          w.view.warmStage();
           const list = [];
           let total = 0;
           for (const id of Object.keys(w.data.mounts)) {

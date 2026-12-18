@@ -255,6 +255,9 @@ namespace Pot
         /// <summary>环境反射立方体贴图（sky 配置开启 reflection 时有效），供运行时着色器的 pot_EnvMap 使用</summary>
         internal static Texture EnvTexture => probe != null ? probe.realtimeTexture : null;
 
+        /// <summary>当前会话是否启用了程序化天空盒（区别于 Unity 场景自带的默认天空盒）</summary>
+        internal static bool HasSky => skyMat != null && RenderSettings.skybox == skyMat;
+
         static void Sky(string json)
         {
             var cfg = new SkyCfg();
