@@ -4,18 +4,13 @@
  *
  * 听到的：低沉的嗡鸣在标题画面更响；被敌人发现后，战斗中慢慢升起紧张的配乐。
  */
-import { defineBlock, type LoopHandle } from '@pot/core'
+import { defineBlock, type LoopHandle, type World } from '@pot/core'
 import { registerSfx, sfx } from '@pot/kit/realistic'
 import { phaseOf, type Settings, type Sl, type SlHud } from './state'
 
 /** 一个声音实体的混音状态：两条循环音、紧张感当前音量、已设的总音量、帧间隔、已响过的无线电与命中序号 */
 interface Mix { drone: LoopHandle; tension: LoopHandle; tensionVol: number; volume: number; time: number; frame: number; dt: number; radio: number; marker: number }
-const mixes = new WeakMap<object, Map<number, Mix>>()
-const of = (w: object) => {
-  let m = mixes.get(w)
-  if (!m) mixes.set(w, (m = new Map()))
-  return m
-}
+const of = (w: World) => w.local('sl.audioMix', () => new Map<number, Mix>())
 
 /** 停掉两条循环音（实体销毁、热重载重建时） */
 function stop(m: Mix) {

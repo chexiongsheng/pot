@@ -10445,6 +10445,8 @@ void main() {
       __publicField(this, "_sunKey");
       __publicField(this, "_sun", null);
       __publicField(this, "_camera");
+      __publicField(this, "_stageId", null);
+      __publicField(this, "_flowSerial", 0);
       /** 场景对象 id 到实体（部件登记，见 bindPart） */
       __publicField(this, "_parts", /* @__PURE__ */ new Map());
     }
@@ -10476,7 +10478,7 @@ void main() {
     /** 每个游戏帧调用一次 */
     frame() {
       const w = this._world;
-      this._applyStage(w.stage);
+      this._applyStage(w.stage, w.stageId, w.flowSerial);
       const data = w.data;
       const registry = w.registry;
       const ordered = registry.ordered();
@@ -10750,10 +10752,15 @@ void main() {
       }
       this._root.scene.setTransforms(ids, buf, { count: k });
     }
-    _applyStage(stage) {
+    _applyStage(stage, stageId, flowSerial) {
       const scene = this._root.scene;
+      const switched = stageId !== this._stageId || flowSerial !== this._flowSerial;
+      this._stageId = stageId;
+      this._flowSerial = flowSerial;
       const background = json(stage?.background);
-      if (background !== void 0 && background !== this._background) {
+      if (background === void 0) {
+        this._background = void 0;
+      } else if (background !== this._background || switched) {
         this._background = background;
         this._guard("<stage background>", () => scene.background(stage.background));
       }
@@ -10778,7 +10785,9 @@ void main() {
       }
       const camera = stage?.camera;
       const cameraKey = json(camera ? { at: camera.at, look: camera.look } : void 0);
-      if (cameraKey !== void 0 && cameraKey !== this._camera) {
+      if (cameraKey === void 0) {
+        this._camera = void 0;
+      } else if (cameraKey !== this._camera || switched) {
         this._camera = cameraKey;
         this._guard("<stage camera>", () => {
           const cam = scene.camera;
@@ -11682,6 +11691,10 @@ TS：${r.layout.text}
       __publicField(this, "prev", /* @__PURE__ */ new Map());
       /** 每走一次固定步（含暂停状态的步）加一：prev 换过一次。表现层据此判断本帧是否跨了步（006 第 4 节） */
       __publicField(this, "stepSerial", 0);
+      /** 每次非恢复的流程切换加一：表现层据此把当前 <stage> 的相机复位 */
+      __publicField(this, "flowSerial", 0);
+      /** 跨帧本地状态槽（不进存档、跨热重载保留） */
+      __publicField(this, "_locals", /* @__PURE__ */ new Map());
       __publicField(this, "_axes", {});
       __publicField(this, "_down", {});
       __publicField(this, "_prevDown", {});
@@ -11801,6 +11814,14 @@ TS：${r.layout.text}
     get vars() {
       return raw(this).data.vars;
     }
+    local(key, init) {
+      const map = raw(this)._locals;
+      if (map.has(key)) return map.get(key);
+      if (!init) return void 0;
+      const val = init();
+      map.set(key, val);
+      return val;
+    }
     /** 挂载 id 对应的单元（展示用）；w.spawn 生成的实体没有挂载，记为 (world) */
     unitOfMount(mount) {
       if (mount === null) return "(world)";
@@ -11818,19 +11839,23 @@ TS：${r.layout.text}
       }
       return null;
     }
+    /** 当前生效的 stage 所在的挂载 id；没有时为 null */
+    get stageId() {
+      const id = this._stateStageId();
+      if (id !== null) return id;
+      let last = null;
+      for (const k of this._stages.keys()) last = k;
+      return last;
+    }
     /** 当前生效的 stage 来自哪个单元（展示用） */
     get stageUnit() {
-      let last = this._stateStageId();
-      if (last === null) for (const id of this._stages.keys()) last = id;
-      return last === null ? "(world)" : this.unitOfMount(last);
+      const id = this.stageId;
+      return id === null ? "(world)" : this.unitOfMount(id);
     }
     /** 当前生效的 stage：优先当前链上最深的状态挂载给的，否则多个挂载都给了时取最后挂载的 */
     get stage() {
-      const id = this._stateStageId();
-      if (id !== null) return this._stages.get(id);
-      let last = null;
-      for (const s of this._stages.values()) last = s;
-      return last;
+      const id = this.stageId;
+      return id === null ? null : this._stages.get(id) ?? null;
     }
     /** 当前生效的指令映射：游戏设的一层叠上当前链上各状态的 controls（23.7） */
     get controls() {
@@ -12037,6 +12062,7 @@ ${f.base}` : "";
         next.up = up2;
       }
       data.flow = next;
+      this.flowSerial++;
       this._refreshControls(false);
       for (const p of entered) {
         const vars = index.states.get(p).def.vars;
@@ -12285,13 +12311,16 @@ ${f.base}` : "";
       var _a12;
       const mount = (_a12 = data.mounts)[id] ?? (_a12[id] = { keys: {} });
       const seen = /* @__PURE__ */ new Set();
+      const inits = [];
       for (const spec of specs) {
         seen.add(spec.path);
         const last = JSON.stringify(normalize3(spec));
         const rec = mount.keys[spec.path];
         if (!rec) {
-          const e2 = this._create(data, spec, id, spec.path);
+          const e2 = this._create(data, spec, id, spec.path, true);
           mount.keys[spec.path] = spec.keep ? { id: e2.id, dead: false, last, keep: true } : { id: e2.id, dead: false, last };
+          const names = Object.keys(e2.b);
+          if (names.length) inits.push({ e: e2, names });
           continue;
         }
         if (rec.dead) continue;
@@ -12305,8 +12334,10 @@ ${f.base}` : "";
         const old = JSON.parse(rec.last);
         if (old.prefab !== spec.prefab) {
           this._remove(data, e, false);
-          const fresh = this._create(data, spec, id, spec.path);
+          const fresh = this._create(data, spec, id, spec.path, true);
           mount.keys[spec.path] = spec.keep ? { id: fresh.id, dead: false, last, keep: true } : { id: fresh.id, dead: false, last };
+          const names = Object.keys(fresh.b);
+          if (names.length) inits.push({ e: fresh, names });
           continue;
         }
         if (last === rec.last) continue;
@@ -12335,7 +12366,7 @@ ${f.base}` : "";
         for (const name of Object.keys(e.b)) {
           if (!(name in spec.blocks)) delete e.b[name];
         }
-        this._init(e, added);
+        if (added.length) inits.push({ e, names: added });
         rec.last = last;
       }
       for (const path of Object.keys(mount.keys)) {
@@ -12344,6 +12375,9 @@ ${f.base}` : "";
         const e = !rec.dead && data.entities[rec.id];
         if (e) this._remove(data, e, false);
         delete mount.keys[path];
+      }
+      for (const item of inits) {
+        if (this._alive(item.e)) this._init(item.e, item.names);
       }
     }
     /** 清扫已脱离的挂载：销毁它们的实体、删除记录。fixed-update 与 update 先到的一处执行 */
@@ -12377,7 +12411,7 @@ ${f.base}` : "";
       const block = this.registry.block(name);
       return { ...clone(block?.state ?? {}), ...clone(props) };
     }
-    _create(data, spec, mount, path) {
+    _create(data, spec, mount, path, deferInit = false) {
       const id = data.nextId++;
       const e = {
         id,
@@ -12394,7 +12428,7 @@ ${f.base}` : "";
       for (const name of Object.keys(spec.blocks)) e.b[name] = this._blockData(name, spec.blocks[name]);
       data.entities[id] = e;
       this._bodyVer++;
-      this._init(e, Object.keys(e.b));
+      if (!deferInit) this._init(e, Object.keys(e.b));
       return e;
     }
     /** 按执行顺序对指定积木调用 init */

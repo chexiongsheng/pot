@@ -166,10 +166,10 @@ pot-dev dev stop
 
 ### 4.1 整体示例与核心概念
 
-下面是一个完整的 60 行俯视角收集金币游戏（覆盖预制件、积木、套件、流程、场景、规则与界面）：
+下面是一个完整的 55 行俯视角收集金币游戏（覆盖预制件、套件、流程、按键直转事件、场景、规则与界面）：
 
 ```tsx
-import { defineBlock, defineGame, definePrefab } from '@pot/core'
+import { defineGame, definePrefab } from '@pot/core'
 import topdown from '@pot/kit/topdown'
 
 const Player = definePrefab('player', {
@@ -184,11 +184,6 @@ const Coin = definePrefab('coin', {
   trigger: { radius: 0.8 },
   spin: true,
 })
-const pauseKey = defineBlock({
-  name: 'pauseKey',
-  about: '按 pause 动作暂停',
-  step(me, e, w) { if (w.cmd().pressed('pause')) w.goto('paused') },
-})
 
 const Menu = (p: { title: string; children?: any }) =>
   <panel at="center" w={320} align="stretch" gap={12} pad={24}>
@@ -199,14 +194,13 @@ const Menu = (p: { title: string; children?: any }) =>
 export default defineGame({
   kits: [topdown],
   vars: { score: 0, best: 0 },
-  blocks: [pauseKey],
-  controls: { actions: { pause: 'escape' } },
+  controls: { actions: { pause: 'escape' }, emit: { pause: 'pause' } },
   flow: {
     start: 'title',
     states: {
       title: { on: { start: 'play' } },
       play: { on: { pause: 'paused', allCoins: 'over' }, enter: (w) => { w.vars.score = 0 } },
-      paused: { pause: true, on: { resume: 'play', quit: 'title' } },
+      paused: { pause: true, controls: { emit: { pause: 'resume' } }, on: { resume: '^', quit: 'title' } },
       over: { on: { again: 'play', quit: 'title' } },
     },
   },
@@ -214,7 +208,7 @@ export default defineGame({
     <stage background="#1e2230" sun={{ rot: [50, -30, 0], intensity: 1.1 }} camera={{ at: [0, 12, -10], look: [0, 0, 0] }} />
     <entity name="ground" scale={2} shape={{ kind: 'plane', color: '#3a4a3a' }} />
     {s.state === 'play' && <>
-      <Player at={[0, 0.5, 0]} pauseKey />
+      <Player at={[0, 0.5, 0]} />
       {s.data.load('coins.json').coins.map((at, i) => <Coin key={i} at={at} />)}
       <rule on="touch" a={Player} b={Coin} do={(w, p, c) => {
         w.destroy(c)
@@ -318,16 +312,16 @@ export default defineGame({
 
 #### 暂停状态（`pause: true`）
 
-- 盖在当前状态之上，下面的状态**不退出、场景不重建**，模拟冻结（`step`、`tick`、`touch`、`every` 全停），但**事件分发（含 UI 事件）、`<rule>` 与延迟销毁照常运行**（适合暂停菜单、调设置、过关结算、记分板）。
+- 盖在当前状态之上，下面的状态**不退出、场景不重建**，模拟冻结（`step`、`tick`、`touch`、`every`、`after` 全停），但**指令采样与 `controls.emit` 按键边沿、事件分发（含 UI 事件）、普通事件 `<rule>` 与延迟销毁照常运行**（适合暂停菜单、调设置、过关结算、记分板）。
 - **限制**：不能写 `states`、`scene`、`vars`，不能被 `start` 选中，不会调 `enter`/`exit`。暂停状态间可直接互切。
-- **恢复写法**：
-  - `'^'`（推荐，如 `resume: '^'` 或 `w.goto('^')`）：回到暂停前的 `base` 状态，不重建场景，不能带参数；有子状态时必须用 `'^'`。
-  - 写原状态名（如 `resume: 'play'`）：仅当目标正好等于 `base` 且无参数时算恢复；否则变成重新进入（重开）。
+- **恢复与重开规则（语义正交，无隐式重载）**：
+  - **写 `'^'`（唯一恢复写法，如 `resume: '^'` 或 `w.goto('^')`）**：回到暂停前的 `base` 状态，不重建场景、不重置变量，不能带参数。
+  - **写任何具体状态名（如 `restart: 'play'`、`quit: 'title'`）**：**一律按“重新进入”处理**（即使目标等于底下的 `base` 也会先退出清理再重建场景）。
 
-#### 状态参数（`params`）与 `emit` / `payload`
+#### 状态参数（`params` / `baseParams`）与 `emit` / `payload`
 
 - 传递方式：`w.goto('match', { map, bots })`，或 `<button emit="start" payload={{ map, bots }}>` / `ui.emit('start', { map, bots })` / `w.emit(...)` 经 `on` 切状态时，**载荷为普通对象**则浅拷贝成为目标状态参数（数字/字符串/数组不算；界面载荷必须可 JSON 序列化）。
-- 读取：`w.flow.params`（链上各层合并，内层覆盖外层；暂停状态激活时只有暂停状态自己的参数）与 `scene(s)` 中的 `s.params`（`pot-dev check` 会无参数求值每个状态，**务必给 `s.params` 字段写默认值**）。
+- 读取：`w.flow.params`（链上各层合并，内层覆盖外层；暂停状态激活时为暂停状态自己的参数）、`w.flow.baseParams`（始终保留底层非暂停状态链合并后的参数，例如暂停结算页 `<button emit="rematch" payload={w.flow.baseParams}>再来一局</button>`）与 `scene(s)` 中的 `s.params`（`pot-dev check` 会无参数求值每个状态，**务必给 `s.params` 字段写默认值**）。
 - **选型**：一次性入口传参且需要给 `scene(s)` 搭场景用 `params`；局内持续读写或跨暂停读取用 `w.vars`。
 
 #### 切换时的保留、清理与 `keep`
@@ -340,19 +334,19 @@ export default defineGame({
 
 - `scene`：游戏级 → 链上各状态从外到内独立挂载。
 - `ui`：游戏级 → 链上各状态从外到内 → 暂停状态，逐层叠画。
-- `controls`：默认 → 套件 → 游戏级 → 链上各状态 → 暂停状态，同名覆盖。
+- `controls`：默认 → 套件 → 游戏级 → 状态链各层 → 暂停状态，同名覆盖。
 - `vars`：套件 + 游戏级 + 所有状态合并在同一个 `w.vars` 对象中。状态变量每次进入对应状态时重置初值（离开不删），**不能与游戏级或套件变量重名**（不同状态间可以重名）。
 
 #### 读取当前状态：`w.flow` 与一次切换的 6 步顺序
 
-- `w.flow.state`（当前状态，暂停时为暂停状态）、`w.flow.base`（暂停底下的状态）、`w.flow.path`（从顶层到当前的路径数组）、`w.flow.params`、`w.overlayActive`（是否在暂停状态）。
+- `w.flow.state`（当前状态，暂停时为暂停状态）、`w.flow.base`（暂停底下的状态）、`w.flow.path`（从顶层到当前的路径数组）、`w.flow.params`、`w.flow.baseParams`、`w.overlayActive`（是否在暂停状态）。
 - 普通切换 6 步：① 算公共祖先 → ② 自深向浅调离开状态 `exit` → ③ 清理旧实体/挂载/`touch` 记录 → ④ 重置将进状态的 `vars` → ⑤ 重求值并挂载新 `scene` → ⑥ 自浅向深调进入状态 `enter`。进出暂停状态恢复不走 1–6 步。
 
 ```tsx
 // 多关卡状态模板示例（FlowStateDef 从 @pot/core 导入）
 const level = (n: number, next: string): FlowStateDef => ({
   vars: { lvlTime: 0 },
-  controls: { actions: { retry: 'r', pause: 'escape' } },
+  controls: { actions: { retry: 'r', pause: 'escape' }, emit: { retry: 'retry', pause: 'pause' } },
   on: { retry: `level${n}` },
   scene: () => <>
     <stage background="#1a2433" sun={{ rot: [50, -30, 0], intensity: 1.1 }} />
@@ -361,10 +355,14 @@ const level = (n: number, next: string): FlowStateDef => ({
   </>,
   ui: (w) => <text at="top-left">第 {n} 关  {w.vars.lvlTime.toFixed(1)}s</text>,
   states: {
-    intro: { controls: { axes: { move: '' } }, on: { go: 'play' } },
+    intro: {
+      controls: { mute: true, actions: { retry: 'r' }, emit: { retry: 'retry' } },
+      scene: () => <rule on="after" seconds={1} do={(w) => w.emit('go')} />,
+      on: { go: 'play' },
+    },
     play: { on: { goal: 'clear', pause: 'paused' } },
     clear: { pause: true, on: { next } },
-    paused: { pause: true, on: { resume: '^', quit: 'title' } },
+    paused: { pause: true, controls: { emit: { pause: 'resume' } }, on: { resume: '^', quit: 'title' } },
   },
 })
 ```
@@ -381,8 +379,8 @@ const level = (n: number, next: string): FlowStateDef => ({
   - `background`：颜色串（不写保持原样）。
   - `sun`：欧拉角 `[x,y,z]` 或 `{ rot, intensity, color }`，默认 `[50,-30,0]` / `1` / `'#ffffff'`；不写或 `false`/`null` 则无太阳。
   - `camera`：`{ at, look }`（不写保持原样）。
-  - 三项**只在值变化时应用一次**，不会把动态相机积木拉回去；多层场景存在多个 `<stage>` 时**整份取最深状态场景的**（不按字段合并）。注意：若关卡 `<stage>` 没写 `camera`，回到标题时游戏级 `<stage camera>` 值未变不会重摆机位，需要固定菜单机位时请给关卡 `<stage>` 也设 `camera`。
-- **数据与覆盖层**：`s.data.load<T>('x.json')` 读 `data/` 下 JSON（保存即热重载）。调参不改源码可用 `pot-dev world set <key路径> '<补丁JSON>' [--mount game] [--save]`，带 `--save` 写入 `data/overrides.json`。
+  - 三项在**值变化、生效 `<stage>` 来源挂载切换，或发生非暂停流程状态切换时**应用一次（局内运行中不会把动态相机积木拉回去；从关卡切回标题或重进状态时会自动按目标 `<stage>` 复位相机与背景）。多层场景存在多个 `<stage>` 时整份取最深状态场景的。
+- **数据与覆盖层**：`s.data.load<T>('x.json')` 读 `data/` 下 JSON（**默认返回递归 `Object.freeze` 缓存对象**，多次调用零解析开销；需要可变深拷贝副本时传 `data.load('x.json', { mutable: true })`；保存即清缓存热重载）。调参不改源码可用 `pot-dev world set <key路径> '<补丁JSON>' [--mount game] [--save]`，带 `--save` 写入 `data/overrides.json`。
 
 ---
 
@@ -392,23 +390,24 @@ const level = (n: number, next: string): FlowStateDef => ({
 
 | 属性 | 必填 | 说明 |
 |---|---|---|
-| `on` | 是 | 事件名：`touch`、`death`、`every` 为内置，其余为自定义事件（合法标识符） |
+| `on` | 是 | 事件名：`touch`、`death`、`every`、`after` 为内置，其余为自定义事件（合法标识符） |
 | `do` | 是 | 处理函数：首参为 `w`，其余参数见下表 |
 | `a` | 否 | 过滤器（`tags` 名、预制件名或预制件句柄），仅对 `touch`、`death` 生效 |
 | `b` | 否 | 过滤器（写法同 `a`），仅对 `touch` 生效 |
-| `seconds` | `every` 必填 | 间隔秒数（正数），仅对 `every` 生效 |
+| `seconds` | `every` / `after` 必填 | 间隔或延时秒数（正数），仅对 `every`、`after` 生效 |
 | `key` | 否 | 仅影响 key 路径 |
 
-**三个内置事件与 `do` 签名**：
+**四个内置事件与 `do` 签名**：
 - **`touch`** → `(w, a侧实体, b侧实体)`：两个挂了 `trigger` 的实体**首次重叠**时触发一次（持续重叠不重发，分开再碰才重发）；形状取 `trigger` 的 `radius` 或 `box` 乘以实体缩放，若同实体挂了 `body` 则改用 `body` 形状。
 - **`death`** → `(w, 实体)`：调用 `w.destroy` 或 `lifetime` 到期在本步末尾真正删除时触发；场景 diff 移除、切状态清理、删挂载**不会**触发 `death`。
-- **`every`** → `(w)`：换算为步数 `round(seconds / dt)`（至少 1 步）按全局步数取余执行。规则没有“按键事件”，不想写积木时可用 `<rule on="every" seconds={1/60} do={(w) => { if (w.cmd().pressed('pause')) w.emit('pause') }} />` 轮询（暂停时 `every` 不跑）。
-- **自定义事件** → `(w, payload)`：来自 `w.emit`、`<button emit payload>`、`ui.emit`、`w.emitUI` 或套件。
+- **`every`** → `(w)`：按**所在挂载进入后的相对步数**（`mount.tick`）每满 `max(1, round(seconds / dt))` 步触发一次（重进状态从 0 计时；暂停时不跑）。
+- **`after`** → `(w)`：按所在挂载的相对步数满 `max(1, round(seconds / dt))` 步时**单次触发一次**（适合开场倒计时、结算延迟，无需声明倒计时变量；暂停时不跑）。
+- **自定义事件** → `(w, payload)`：来自 `controls.emit`、`w.emit`、`<button emit payload>`、`ui.emit`、`w.emitUI` 或套件。按键转事件优先写 `controls: { emit: { pause: 'pause' } }`（暂停态同样生效）。
 
 **`a` / `b` 过滤器规则**：满足“实体 `tags` 含该名”或“实体由该预制件或其 `is` 继承链生成”即匹配。传预制件句柄（如 `a={Player} b={Coin}`）不仅自动对齐 `do(w, p, c)` 的参数顺序，还能让 TypeScript 自动推导积木字段类型。
 
 **事件分发时机与顺序**：
-- 模拟代码 `w.emit` 进入**本步**队列；界面（`<button emit>`、`ui.emit`）与表现层（`w.emitUI`）在**下一步第 1 步**采样入队（保证进指令流与录像，载荷必须可 JSON 序列化）。
+- 模拟代码 `w.emit` 进入**本步**队列；`controls.emit` 在当步按键刚按下时采样入队；界面（`<button emit>`、`ui.emit`）与表现层（`w.emitUI`）在**下一步第 1 步**采样入队（保证进指令流与录像，载荷必须可 JSON 序列化）。
 - 分发顺序：**1. 所有匹配的 `<rule>` → 2. `w.on` 处理器（含套件 `on`）→ 3. `flow` 的 `on` 状态切换**（`touch`/`death` 不触发第 3 步）。
 - `<rule>` 跟场景挂载走；`w.on(event, filter?, fn)` 跟代码单元走（只在 `load` 注册一次，**不要**在 `step` 或规则里反复调用）。
 - 为防事件死循环，单步最多连续处理 **8 轮**，超出丢弃剩余并打错误日志（**不要在 `<rule on="x">` 中再次 `w.emit('x')` 转发给 `flow.on`**，同一事件会自动流向第 3 步 `flow.on`）。
@@ -420,12 +419,12 @@ const level = (n: number, next: string): FlowStateDef => ({
 
 每个固定模拟步按固定 **8 步**执行；暂停状态下只跑标有 `[暂停也跑]` 的步骤，`tick` 不增加：
 
-1. 采样本步指令（轴与动作）与界面事件 `[暂停也跑]`（界面有焦点控件时跳过键盘与轴）
+1. 采样本步指令（轴与动作）、`controls.emit` 按键边沿与界面事件 `[暂停也跑]`（界面有焦点控件时跳过键盘与轴；`mute` 置空的轴/动作不采样）
 2. 保存各实体 `pos`/`rot` 到 `w.prev`（供表现层插值）
 3. 按 `order` 从小到大跑各积木 `step`（本步新 `w.spawn` 的实体下一步起才跑 `step`）
 4. 触发检测 → 产生 `touch`
-5. 执行到点的 `every` 规则
-6. 处理事件队列（顺序：界面事件 → `touch` → 本步 `w.emit`）`[暂停也跑]`
+5. 各挂载 `mount.tick++`，执行到点的 `every` / `after` 规则
+6. 处理事件队列（顺序：界面事件 → `controls.emit` → `touch` → 本步 `w.emit`）`[暂停也跑]`
 7. 执行延迟销毁（真正删除实体并产生 `death`；与第 6 步交替最多 8 轮）`[暂停也跑]`
 8. `tick++`（暂停不增），应用 `w.goto` / 事件请求的流程切换 `[切换在暂停也跑]`
 
@@ -479,24 +478,17 @@ const tank = defineBlock({
 })
 ```
 
-- **同实体协作**：`me` 合并了 `props` 与 `state`；读取同实体其他积木的数据走 `e.b.<积木名>`（例如 `e.b.health.hp`、`e.b.moveFps.active = false`）；用 `order` 控制先后（如控制开关 `order: -1` → 移动/射击 `order: 0` → 结算/导演 `order: 10`）。
+- **零泛型推导与同实体协作**：直接内联写 `props` 与 `state` 字面量即可自动推导出 `me` 类型（合并了 `props` 与 `state`）；读取同实体其他积木的数据走 `e.b.<积木名>`（例如 `e.b.health.hp`、`e.b.moveFps.active = false`）；用 `order` 控制先后（如控制开关 `order: -1` → 移动/射击 `order: 0` → 结算/导演 `order: 10`）。
+- **同批挂载两阶段 `init`**：场景挂载或热重载 diff 时，先把同批全部实体创建/更新/删除落表，再统一执行新增积木的 `init`，因此 `init` 内调 `w.query` / `w.raycast` 不受 JSX 书写顺序影响（`w.spawn` 则在返回前同步跑完 `init`）。
 - **模拟状态严禁放进闭包或模块变量**：必须放 `state` 或 `w.vars`，否则破坏存档与回放。
 - **表现层 `view` 钩子**：画面、模型、着色器、音效、震屏一律放 `view`（`step` 里绝不碰 `ctx.scene`/`ctx.audio`）：
   - `enter(me, e, ctx, w)`：可返回一个或一组场景对象（`exit` 时框架自动销毁它们）；
   - `update(me, e, objs, ctx, w)`：每渲染帧调用，平滑插值用 `w.prev` 与 `ctx.clock.fixedAlpha`；
   - `exit(me, e, objs, ctx, w)`：实体消失时释放循环音等自定义资源；
   - `cost`（默认 `1`）：冷启动预热进度条权重，建表现较慢的积木给大值。
-  - **跨实体/跨帧表现缓存**：用 `WeakMap<object, T>` 且**必须以 `w.registry` 为键**（不同上下文拿到的 `w` 是不同服务代理，只有 `w.registry` 是同一对象）。
+  - **跨实体/跨帧表现缓存**：直接用 **`w.local(key, init?)`**（存储于当前世界实例，不进存档与世界哈希，自动绕过不同上下文 `w` 代理不一致的问题）。
   - 表现层要把结果回传模拟（如命中），用 `w.emitUI(name, payload)`。
-- **TypeScript 声明扩展**：运行 `pot-dev check` 会自动生成 `.pot/types.d.ts`；若希望在拆分的 `src/parts/*.tsx` 或自定义套件中手写精确类型，可扩展 `@pot/core` 的 `GameBlockProps`、`GameBlockData`、`GameVars`：
-
-```ts
-declare module '@pot/core' {
-  interface GameBlockProps {
-    tank?: Partial<{ speed: number; turn: number }> | boolean
-  }
-}
-```
+- **TypeScript 声明自动生成**：运行 `pot-dev check`、`pot-dev init` 或在 Dev Server 热重载保存时，会自动生成 `.pot/types.d.ts`（完整覆盖 `GameBlockProps`、`GameBlockData`、`GameVars`），日常开发无需手写 `declare module '@pot/core'`。
 
 ---
 
@@ -526,7 +518,7 @@ const BigCoin = definePrefab('bigCoin', {
 
 | 分类 | 成员 | 说明 |
 |---|---|---|
-| 时间与状态 | `w.dt`、`w.tick`、`w.time`、`w.vars`、`w.flow`、`w.overlayActive`、`w.prev`、`w.registry` | 固定步长/步数/时间、变量、流程、上一步位置（插值用）、缓存键 |
+| 时间与状态 | `w.dt`、`w.tick`、`w.time`、`w.vars`、`w.flow`、`w.overlayActive`、`w.prev`、`w.local(key, init?)` | 固定步长/步数/时间、变量、流程（含 `baseParams`）、上一步位置（插值用）、跨帧表现本地状态槽 |
 | 输入与随机 | `w.cmd(e?)`、`w.rand()` / `w.rand(min, max)` | `axis(name)` 返回 `{x,y}`，`down(act)`/`pressed(act)` 布尔值；确定性随机 |
 | 实体操作 | `w.spawn(prefab, props?)`、`w.destroy(e\|id)`、`w.get(id)`、`w.query(filter?)`、`w.count(filter?)`、`w.matches(e, filter)` | `filter` 为 `tags` 名或预制件名字符串；高频查询可缓存实体 id 先 `w.get` 再兜底 `w.query` |
 | 物理与空间 | `w.move(e, mover, opts?)`、`w.raycast(from, dir, max?, opts?)`、`w.overlap(shape, at, opts?)` | `mover = { vel:[x,y,z], grounded }` 跨步存在积木 `state` 中，返回 `{ grounded, landed, hitWall, hitCeiling }`；`opts` 含 `radius`/`height`/`stepUp`/`layers`/`ground:{ y, maxX? }`；`raycast` 返回 `{ point, normal, dist, entity } \| null`；`overlap` 支持 `{ kind:'sphere', radius }` 或 `{ kind:'box', size }` |
@@ -540,13 +532,14 @@ const BigCoin = definePrefab('bigCoin', {
 
 - **框架默认映射**：`axes: { move: 'move', look: 'look' }`，`actions: { jump: ['space'], fire: ['mouse0'] }`。
 - **动作可绑单键或键数组**：如 `left: ['a', 'leftarrow']`。代码里永远查动作/轴名（`w.cmd().down('left')`），不直接查物理键。
-- **常用键名（Unity KeyCode，小写；写错不报错但永远按不下）**：
+- **常用键名（Unity KeyCode，小写；启动时静态校验物理键名与轴名，写错立刻报错并提示相近键名）**：
   - 字母 `'a'`..`'z'`、数字 `'0'`..`'9'`（或 `'alpha0'`..`'alpha9'`）
-  - 功能键 `'space'`、`'escape'`、`'return'`（回车）、`'tab'`、`'leftshift'`、`'leftcontrol'`
-  - 方向键 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`（**不能简写为 `'up'`/`'left'`**）
+  - 功能键 `'space'`、`'escape'`、`'return'`（回车）、`'tab'`、`'leftshift'`、`'leftcontrol'`、`'f1'`..`'f12'`
+  - 方向键 `'uparrow'`、`'downarrow'`、`'leftarrow'`、`'rightarrow'`（写 `'up'`/`'left'` 会直接报错并提示）
   - 鼠标键 `'mouse0'`（左）、`'mouse1'`（右）、`'mouse2'`（中）
-- **分层合并与屏蔽**：默认 → 套件 → 游戏级 → 状态链 → 暂停状态。屏蔽轴写 `''`，屏蔽动作写 `[]`（如 `controls: { axes: { move: '' }, actions: { fire: [] } }`，同时自动隐藏对应触屏按钮）。
-- **`w.cmd()` vs `ui.input`**：模拟层一律用 `w.cmd()` 且传入 `controls.actions` **动作名**（如 `'pause'`，进录像与单测）；暂停状态下按 Esc 恢复、窗口失焦暂停、鼠标锁定只在 `ui(w, ui)` 中用 `ui.input`，且 `ui.input.pressed(...)` 传入小写 **Unity 物理键名**（如 `'escape'`）。`pot-dev test` 无画面测试**不执行 `ui()`**，无需担心 `ui.input.focused()` 触发测试自动暂停。
+- **按键直转事件（`controls.emit`）**：`emit: { pause: 'pause' }` 在动作刚按下那一步直接发出无载荷事件（**暂停状态同样生效**，因此暂停状态可写 `controls: { emit: { pause: 'resume' } }` 按同一键恢复；传 `''` 或 `null` 取消外层映射）。
+- **分层合并与屏蔽（`controls.mute`）**：默认 → 套件 → 游戏级 → 状态链 → 暂停状态。写 `mute: true` 一键清空外层全部轴与动作并自动隐藏摇杆/触屏按钮（同层同时声明的 `actions`/`axes` 仍保留）；写 `mute: ['move', 'fire']` 按名屏蔽指定项；也可单独把轴写 `''`、动作写 `[]`。
+- **`w.cmd()` / `controls.emit` vs `ui.input`**：模拟层与常规暂停/恢复按键优先用 `w.cmd()` 与 `controls.emit`（进录像与单测）；窗口失焦自动暂停、鼠标锁定、子面板 Esc 关闭在 `ui(w, ui)` 中用 `ui.input`（传入小写物理键名如 `'escape'`）。`pot-dev test` 无画面测试**不执行 `ui()`**，无需担心 `ui.input.focused()` 触发测试自动暂停。
 - **触屏配置（`controls.touch`，Unity 与 Web 共用）**：
   - `show`：`'lock'`（默认，锁鼠标时显示）、`'always'`、`'never'`。
   - `stick`：`{ zone: 0.45, range: 58, sprint?: 'sprint' }` 或 `false` 关闭。
@@ -559,8 +552,7 @@ const BigCoin = definePrefab('bigCoin', {
 
 `ui(w, ui)` 是**每帧求值的即时模式 UI**（暂停时也跑）。与扁平场景树不同，界面支持容器嵌套；需要同时在屏幕不同位置挂多个 HUD/面板时，可直接返回 Fragment `<>...</>` 包裹多个最外层节点并各自指定 `at`。
 
-**第二个参数 `ui`（`GameUI`）**：`width`、`height`、`local`（纯界面状态，热重载保留、不进录像）、`emit(name, payload?)`、`focused`、`draw`、`input`（`key`/`pressed`/`released`/`cursor(locked?)`/`focused()`/`touchButton`/`mouse`/`wheel`/`text`）、`audio`（`play`/`loop`/`volume`）、`data`。
-> 注意：`ui.data.load('x.json')` 每次都会重新解析，在每帧运行的 `ui` 里务必做模块级缓存（`let cached; const cfg = (d) => (cached ??= d.load('x.json'))`）。
+**第二个参数 `ui`（`GameUI`）**：`width`、`height`、`local`（纯界面状态，热重载保留、不进录像）、`emit(name, payload?)`、`focused`、`draw`、`input`（`key`/`pressed`/`released`/`cursor(locked?)`/`focused()`/`touchButton`/`mouse`/`wheel`/`text`）、`audio`（`play`/`loop`/`volume`）、`data`（`ui.data.load('x.json')` 默认已缓存冻结对象，每帧直调无重复解析开销）。
 
 **界面标签速查**：
 - **容器**：`<column>`（竖排）、`<row>`（横排）、`<panel>`（带背景竖容器，默认 `pad:12, gap:8, bg:'#1a1d26e6', radius:8`，另有 `border`）、`<scroll h={...}>`（竖向滚动，**`h` 必填**）。

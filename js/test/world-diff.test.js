@@ -128,3 +128,34 @@ test('冷重启：importJSON 带回的、本次没有挂载的记录在第一次
   assert.equal(byPath(runtime, 'player:p').pos[2], z, '玩家位置保留')
   assert.equal(world(runtime).tick, before.tick + 1)
 })
+
+test('挂载两阶段 init：排在前面的实体在 init 里做 query 与 raycast 能看到同批靠后的实体，且不看到已移除的旧实体', async () => {
+  const probe = `
+  const probe = defineBlock({
+    name: 'probe',
+    about: 'init 里查询同批挂载实体与碰撞',
+    props: {},
+    state: { tags: [] as string[], hitY: -1 },
+    init(me, e, w) {
+      me.tags = w.query().map((x) => x.name ?? x.prefab)
+      const hit = w.raycast(e.pos, [0, -1, 0], 20)
+      me.hitY = hit ? hit.point[1] : -1
+    },
+  })
+  ctx.effect(() => w.registry.addBlock(probe))
+  `
+  const tree1 = `<><entity key="a" name="first" at={[0, 5, 0]} probe /><entity key="old" name="gone" body={{ size: [2, 2, 2] }} at={[0, 2, 0]} /><entity key="floor" name="ground" at={[0, 0, 0]} body={{ size: [10, 1, 10] }} /></>`
+  const prelude = `import { defineBlock } from '@pot/core'`
+  const ctx = await startWorld({ prelude, body: `${probe}\nw.mount(${tree1})` })
+  const first = byPath(ctx.runtime, 'entity:a')
+  assert.deepEqual(first.b.probe.tags, ['first', 'gone', 'ground'], '首次挂载时靠前的 first 在 init 里能看到后面的 gone 与 ground')
+  assert.equal(first.b.probe.hitY, 3, 'init 里 raycast 能打中排在后面的碰撞盒顶面')
+
+  // 热重载移除 old 并新增 second：init 时 old 的实体与碰撞体均已移除，raycast 穿过旧位置打中地面 0.5
+  const tree2 = `<><entity key="b" name="second" at={[0, 5, 0]} probe /><entity key="a" name="first" at={[0, 5, 0]} probe /><entity key="floor" name="ground" at={[0, 0, 0]} body={{ size: [10, 1, 10] }} /></>`
+  await reloadGame(ctx, { prelude, body: `${probe}\nw.mount(${tree2})` })
+  const second = byPath(ctx.runtime, 'entity:b')
+  assert.deepEqual(second.b.probe.tags, ['first', 'ground', 'second'], '热重载新建实体的 init 看到新状态全部实体且看不到已删旧实体')
+  assert.equal(second.b.probe.hitY, 0.5)
+})
+

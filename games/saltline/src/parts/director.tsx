@@ -107,16 +107,11 @@ function cutRelay(me: Me, w: World, sl: Sl, i: number) {
  * cut：已为几处切断播过音效；tickT：切断中滴答声的倒计时；fade：当前渐黑（0 不黑，1 全黑）
  */
 interface Look { frame: number; time: number; dt: number; state: string; titleT: number; cut: number; tickT: number; fade: number }
-/** 按 w.registry 存：积木钩子与界面拿到的 World 是不同上下文的服务代理，registry 是同一个对象 */
-const looks = new WeakMap<object, Look>()
-function look(w: World): Look {
-  let L = looks.get(w.registry)
-  if (!L) looks.set(w.registry, (L = { frame: -1, time: 0, dt: 0, state: '', titleT: 0, cut: 0, tickT: 0, fade: 0 }))
-  return L
-}
+const look = (w: World): Look =>
+  w.local('sl.directorLook', () => ({ frame: -1, time: 0, dt: 0, state: '', titleT: 0, cut: 0, tickT: 0, fade: 0 }))
 
 /** 当前渐黑（0..1），hud 画 */
-export const directorFade = (w: World) => looks.get(w.registry)?.fade ?? 0
+export const directorFade = (w: World) => w.local<Look>('sl.directorLook')?.fade ?? 0
 
 const ss = (a: number, c: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (c - a))); return t * t * (3 - 2 * t) }
 

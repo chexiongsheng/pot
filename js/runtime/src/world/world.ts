@@ -236,12 +236,18 @@ export interface World {
   readonly flow: { state: string; params: Record<string, any>; base: string; baseParams: Record<string, any>; path: string[] }
   /** 当前处于暂停状态（如暂停） */
   readonly overlayActive: boolean
-  /** 积木与预制体登记表；也是表现层缓存的键（各处拿到的 w 是不同的代理，只有它是同一个对象） */
+  /** 积木与预制体登记表 */
   readonly registry: Registry
   /** 上一步的变换（插值用） */
   readonly prev: ReadonlyMap<number, { pos: Vec3; rot: Vec3 }>
   /** 部件登记（表现层） */
   readonly view: Pick<WorldView, 'bindPart' | 'unbindPart' | 'partOf'>
+  /**
+   * 表现层或辅助逻辑按 World 实例存取跨帧本地状态（不进存档与录像、跨热重载保留、不受服务代理包装影响）。
+   * 给了 init 时若尚无值则调用 init() 存入并返回；未给 init 时只读（不存在返回 undefined）。
+   */
+  local<T>(key: string | symbol, init: () => T): T
+  local<T = any>(key: string | symbol): T | undefined
   /** 本步指令：按键、轴 */
   cmd(e?: EntityData): Cmd
   /** 确定性随机数：无参数时为 [0, 1)，否则为 [min, max) */
@@ -290,6 +296,10 @@ export class WorldService extends Service implements World {
   readonly prev = new Map<number, { pos: Vec3; rot: Vec3 }>()
   /** 每走一次固定步（含暂停状态的步）加一：prev 换过一次。表现层据此判断本帧是否跨了步（006 第 4 节） */
   stepSerial = 0
+  /** 每次非恢复的流程切换加一：表现层据此把当前 <stage> 的相机复位 */
+  flowSerial = 0
+  /** 跨帧本地状态槽（不进存档、跨热重载保留） */
+  private _locals = new Map<string | symbol, any>()
   private _axes: Record<string, { x: number; y: number }> = {}
   private _down: Record<string, boolean> = {}
   private _prevDown: Record<string, boolean> = {}
@@ -411,6 +421,17 @@ export class WorldService extends Service implements World {
     return raw(this).data.vars as any
   }
 
+  local<T>(key: string | symbol, init: () => T): T
+  local<T = any>(key: string | symbol): T | undefined
+  local<T>(key: string | symbol, init?: () => T): T | undefined {
+    const map = raw(this)._locals
+    if (map.has(key)) return map.get(key)
+    if (!init) return undefined
+    const val = init()
+    map.set(key, val)
+    return val
+  }
+
   /** 挂载 id 对应的单元（展示用）；w.spawn 生成的实体没有挂载，记为 (world) */
   unitOfMount(mount: string | null): string {
     if (mount === null) return '(world)'
@@ -430,20 +451,25 @@ export class WorldService extends Service implements World {
     return null
   }
 
+  /** 当前生效的 stage 所在的挂载 id；没有时为 null */
+  get stageId(): string | null {
+    const id = this._stateStageId()
+    if (id !== null) return id
+    let last: string | null = null
+    for (const k of this._stages.keys()) last = k
+    return last
+  }
+
   /** 当前生效的 stage 来自哪个单元（展示用） */
   get stageUnit(): string {
-    let last: string | null = this._stateStageId()
-    if (last === null) for (const id of this._stages.keys()) last = id
-    return last === null ? '(world)' : this.unitOfMount(last)
+    const id = this.stageId
+    return id === null ? '(world)' : this.unitOfMount(id)
   }
 
   /** 当前生效的 stage：优先当前链上最深的状态挂载给的，否则多个挂载都给了时取最后挂载的 */
   get stage(): StageSpec | null {
-    const id = this._stateStageId()
-    if (id !== null) return this._stages.get(id)!
-    let last: StageSpec | null = null
-    for (const s of this._stages.values()) last = s
-    return last
+    const id = this.stageId
+    return id === null ? null : this._stages.get(id) ?? null
   }
 
   /** 当前生效的指令映射：游戏设的一层叠上当前链上各状态的 controls（23.7） */
@@ -671,6 +697,7 @@ export class WorldService extends Service implements World {
       next.up = up
     }
     data.flow = next
+    this.flowSerial++
     this._refreshControls(false)
     for (const p of entered) {
       const vars = index.states.get(p)!.def.vars
@@ -955,13 +982,16 @@ export class WorldService extends Service implements World {
   private _diff(data: WorldData, id: string, specs: EntitySpec[]) {
     const mount = (data.mounts[id] ??= { keys: {} })
     const seen = new Set<string>()
+    const inits: { e: EntityData; names: string[] }[] = []
     for (const spec of specs) {
       seen.add(spec.path)
       const last = JSON.stringify(normalize(spec))
       const rec = mount.keys[spec.path]
       if (!rec) {
-        const e = this._create(data, spec, id, spec.path)
+        const e = this._create(data, spec, id, spec.path, true)
         mount.keys[spec.path] = spec.keep ? { id: e.id, dead: false, last, keep: true } : { id: e.id, dead: false, last }
+        const names = Object.keys(e.b)
+        if (names.length) inits.push({ e, names })
         continue
       }
       if (rec.dead) continue
@@ -975,8 +1005,10 @@ export class WorldService extends Service implements World {
       const old = JSON.parse(rec.last)
       if (old.prefab !== spec.prefab) {
         this._remove(data, e, false)
-        const fresh = this._create(data, spec, id, spec.path)
+        const fresh = this._create(data, spec, id, spec.path, true)
         mount.keys[spec.path] = spec.keep ? { id: fresh.id, dead: false, last, keep: true } : { id: fresh.id, dead: false, last }
+        const names = Object.keys(fresh.b)
+        if (names.length) inits.push({ e: fresh, names })
         continue
       }
       if (last === rec.last) continue
@@ -1005,7 +1037,7 @@ export class WorldService extends Service implements World {
       for (const name of Object.keys(e.b)) {
         if (!(name in spec.blocks)) delete e.b[name]
       }
-      this._init(e, added)
+      if (added.length) inits.push({ e, names: added })
       rec.last = last
     }
     for (const path of Object.keys(mount.keys)) {
@@ -1014,6 +1046,9 @@ export class WorldService extends Service implements World {
       const e = !rec.dead && data.entities[rec.id]
       if (e) this._remove(data, e, false)
       delete mount.keys[path]
+    }
+    for (const item of inits) {
+      if (this._alive(item.e)) this._init(item.e, item.names)
     }
   }
 
@@ -1052,7 +1087,7 @@ export class WorldService extends Service implements World {
     return { ...clone(block?.state ?? {}), ...clone(props) }
   }
 
-  private _create(data: WorldData, spec: EntitySpec, mount: string | null, path: string | null): EntityData {
+  private _create(data: WorldData, spec: EntitySpec, mount: string | null, path: string | null, deferInit = false): EntityData {
     const id = data.nextId++
     const e: EntityData = {
       id, prefab: spec.prefab, mount, path, tags: [...spec.tags],
@@ -1062,7 +1097,7 @@ export class WorldService extends Service implements World {
     for (const name of Object.keys(spec.blocks)) e.b[name] = this._blockData(name, spec.blocks[name])
     data.entities[id] = e
     this._bodyVer++
-    this._init(e, Object.keys(e.b))
+    if (!deferInit) this._init(e, Object.keys(e.b))
     return e
   }
 

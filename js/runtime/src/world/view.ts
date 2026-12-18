@@ -77,6 +77,8 @@ export class WorldView {
   private _sunKey: string | undefined
   private _sun: Entity | null = null
   private _camera: string | undefined
+  private _stageId: string | null = null
+  private _flowSerial = 0
   /** 场景对象 id 到实体（部件登记，见 bindPart） */
   private _parts = new Map<number, { entity: number; tag?: string }>()
 
@@ -114,7 +116,7 @@ export class WorldView {
   /** 每个游戏帧调用一次 */
   frame() {
     const w = this._world
-    this._applyStage(w.stage)
+    this._applyStage(w.stage, w.stageId, w.flowSerial)
     const data = w.data
     const registry = w.registry
     const ordered = registry.ordered()
@@ -402,10 +404,15 @@ export class WorldView {
     this._root.scene.setTransforms(ids, buf, { count: k })
   }
 
-  private _applyStage(stage: StageSpec | null) {
+  private _applyStage(stage: StageSpec | null, stageId: string | null, flowSerial: number) {
     const scene = this._root.scene
+    const switched = stageId !== this._stageId || flowSerial !== this._flowSerial
+    this._stageId = stageId
+    this._flowSerial = flowSerial
     const background = json(stage?.background)
-    if (background !== undefined && background !== this._background) {
+    if (background === undefined) {
+      this._background = undefined
+    } else if (background !== this._background || switched) {
       this._background = background
       this._guard('<stage background>', () => scene.background(stage!.background))
     }
@@ -431,7 +438,9 @@ export class WorldView {
     }
     const camera = stage?.camera
     const cameraKey = json(camera ? { at: camera.at, look: camera.look } : undefined)
-    if (cameraKey !== undefined && cameraKey !== this._camera) {
+    if (cameraKey === undefined) {
+      this._camera = undefined
+    } else if (cameraKey !== this._camera || switched) {
       this._camera = cameraKey
       this._guard('<stage camera>', () => {
         const cam = scene.camera

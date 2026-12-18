@@ -165,3 +165,107 @@ test('界面求值器：顶层节点按九宫格放进离边缘 16 像素的区�
   assert.equal(errors.length, 1)
   assert.match(errors[0].text, /game\.tsx:\d+ /)
 })
+
+test('stage 缺省回退与切状态相机复位：对局移走相机后切回标题或重开自动复位，暂停与恢复不复位，缺省字段切回能重设', async () => {
+  const { startGame } = require('./helpers')
+  const src = `import { defineGame } from '@pot/core'
+export default defineGame({
+  flow: {
+    start: 'title',
+    states: {
+      title: { on: { start: 'play' } },
+      play: {
+        scene: () => <stage background="#223344" />,
+        on: { pause: 'paused', retry: 'play', quit: 'title' },
+      },
+      paused: { pause: true, on: { resume: '^', quit: 'title' } },
+    },
+  },
+  scene: () => <stage background="#111111" camera={{ at: [0, 12, -10], look: [0, 0, 0] }} />,
+})
+`
+  const { runtime, engine } = await startGame(new Map([
+    ['manifest.json', JSON.stringify({ id: 'stage.reset', plugins: ['game'] })],
+    ['src/plugins/game.tsx', src],
+  ]))
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [0, 12, -10])
+  near(engine.background, [0x11 / 255, 0x11 / 255, 0x11 / 255], '标题背景')
+
+  const w = runtime.root.world
+  w.emit('start')
+  frames(runtime, 2)
+  near(engine.background, [0x22 / 255, 0x33 / 255, 0x44 / 255], 'play 覆盖背景')
+  // play 的 <stage> 未声明 camera，模拟玩法中相机被跟随积木移到别处
+  runtime.root.scene.camera.position = [42, 8, 19]
+  runtime.root.scene.camera.lookAt([40, 0, 20])
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [42, 8, 19], 'play 未声明 camera 时保持玩法相机位置')
+
+  // 进出暂停状态（pause / ^ 恢复）不应重置相机
+  w.emit('pause')
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [42, 8, 19], '暂停不改相机')
+  w.emit('resume')
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [42, 8, 19], '恢复不改相机')
+
+  // 切回 title：生效的 stage 回到常驻层（带 camera 与 #111111 背景），即使之前缓存过同一个 camera 也必须复位！
+  w.emit('quit')
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [0, 12, -10], '切回 title 复位相机位置')
+  assert.deepEqual(engine.camera.target, [0, 0, 0], '切回 title 复位相机朝向')
+  near(engine.background, [0x11 / 255, 0x11 / 255, 0x11 / 255], '切回 title 恢复背景')
+
+  // 在同一常驻 stage 下（若状态自己没写 stage）相机被改走后重开状态也复位
+  runtime.root.scene.camera.position = [9, 9, 9]
+  w.goto('title')
+  frames(runtime, 2)
+  assert.deepEqual(engine.camera.position, [0, 12, -10], '重进同一状态时常驻 stage 相机也复位')
+})
+
+test('w.local：积木钩子、界面 ui(w) 与 ctx.world 共享同一本地槽，跨热重载保留且不进 WorldData', async () => {
+  const { startGame } = require('./helpers')
+  const makeSrc = (stepVal) => `import { defineBlock, defineGame } from '@pot/core'
+const fx = defineBlock({
+  name: 'fx',
+  about: '在表现层写 w.local',
+  props: {},
+  view: {
+    update(_me, _e, _objs, _ctx, w) {
+      const slot = w.local('fx.fade', () => ({ fade: 0, hits: 0 }))
+      slot.fade = ${stepVal}
+      slot.hits++
+    },
+  },
+})
+export default defineGame({
+  blocks: [fx],
+  scene: () => <entity key="fx" fx />,
+  ui: (w) => <text>{'fade=' + (w.local<{ fade: number }>('fx.fade')?.fade ?? -1)}</text>,
+})
+`
+  const files = new Map([
+    ['manifest.json', JSON.stringify({ id: 'local.slot', plugins: ['game'] })],
+    ['src/plugins/game.tsx', makeSrc(0.75)],
+  ])
+  const ctx = await startGame(files)
+  frames(ctx.runtime, 2)
+  assert.match(ctx.engine.ui, /fade=0\.75/, 'ui(w) 能直接读到积木 view 写入的同一个 w.local 对象')
+  const fromRoot = ctx.runtime.root.world.local('fx.fade')
+  assert.equal(fromRoot.fade, 0.75)
+  const hitsBefore = fromRoot.hits
+  assert.equal(ctx.runtime.root.world.local('missing.key'), undefined, '未给 init 且不存在时返回 undefined')
+  assert.ok(!ctx.runtime.state.exportJSON().includes('fx.fade'), 'w.local 不写入持久化存档')
+
+  // 热重载后 hits 在原对象上继续累加，不丢失
+  files.set('src/plugins/game.tsx', makeSrc(0.25))
+  const reply = await run(ctx.runtime, ctx.pot.devtools.handle({ id: 1, type: 'changed', paths: ['src/plugins/game.tsx'] }))
+  assert.equal(reply.data.ok, true, reply.data.error)
+  frames(ctx.runtime, 2)
+  assert.equal(ctx.runtime.root.world.local('fx.fade'), fromRoot, '热重载保留同一本地槽实例')
+  assert.equal(fromRoot.fade, 0.25)
+  assert.ok(fromRoot.hits > hitsBefore)
+  assert.match(ctx.engine.ui, /fade=0\.25/)
+})
+
