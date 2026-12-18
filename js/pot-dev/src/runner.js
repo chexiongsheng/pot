@@ -11,6 +11,7 @@ const { spawn, spawnSync } = require('child_process')
 const { extractZip } = require('./zip')
 const { client } = require('./client')
 const { startDaemon, probeServer } = require('./daemon')
+const { resolveKitsDir, hasAnyKit } = require('./paths')
 const {
   POT_DEV_VERSION,
   normalizeReleaseVersion,
@@ -331,6 +332,11 @@ async function runRunner(options = {}) {
   const wait = !!options.wait
   const cwd = options.cwd ?? process.cwd()
   const target = normalizeTarget(options.target, cwd)
+  const kitsBase = target && !/^https?:\/\//i.test(target) && fs.existsSync(target) && fs.statSync(target).isDirectory()
+    ? target
+    : path.resolve(cwd)
+  const resolvedKits = options.kitsDir ? path.resolve(cwd, options.kitsDir) : resolveKitsDir(kitsBase)
+  const kitsDir = resolvedKits && hasAnyKit(resolvedKits) ? resolvedKits : null
 
   const ensured = await ensureRunner({
     version: options.version,
@@ -366,6 +372,11 @@ async function runRunner(options = {}) {
         const pidMeta = readRunnerPidMeta(port)
         let openResult = null
         if (target) {
+          if (kitsDir && existingStatus.game?.status === 'Running') {
+            try {
+              await client(port).eval(`if (typeof CS !== 'undefined' && CS.Pot && CS.Pot.GameFS) CS.Pot.GameFS.KitRoot = ${JSON.stringify(kitsDir)}`)
+            } catch {}
+          }
           openResult = await client(port).open(target, { reset })
           if (!openResult?.ok) {
             return {
@@ -387,6 +398,7 @@ async function runRunner(options = {}) {
           pid: pidMeta && isProcessAlive(pidMeta.pid) ? pidMeta.pid : null,
           port,
           target,
+          kitsDir,
           cached: ensured.cached,
           downloaded: !ensured.cached,
           version: ensured.version,
@@ -401,6 +413,7 @@ async function runRunner(options = {}) {
 
   const runnerArgs = []
   if (!noDev) runnerArgs.push(`-potServer=ws://127.0.0.1:${port}/runner`)
+  if (kitsDir) runnerArgs.push(`-potKits=${kitsDir}`)
   const openViaCliArg = !!target && (noDev || !reset)
   if (openViaCliArg) runnerArgs.push(`-potOpen=${target}`)
   if (options.jsDebug !== undefined && options.jsDebug !== false && options.jsDebug !== null) {
@@ -527,6 +540,7 @@ async function runRunner(options = {}) {
     pid: child.pid,
     port,
     target,
+    kitsDir,
     cached: ensured.cached,
     downloaded: !ensured.cached,
     version: ensured.version,

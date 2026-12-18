@@ -2997,3 +2997,11 @@ defineGame({
    - `World` 接口新增 `local<T>(key: string | symbol, init: () => T): T` 与 `local<T = undefined>(key: string | symbol): T | undefined`，内部存于 `WorldService` 实例的 `Map` 中（跨热重载保留、不进 `WorldData` 与录像、不受上下文服务代理包装影响），替代业务侧手写 `WeakMap(w.registry)` 的底层技巧。
 4. **文档与 Skill 同步**：
    - 同步更新 `docs/005-dsl-guide.md` 与 `skills/pot-game-dev/SKILL.md` 中的规则说明、推荐范式与示例代码。
+
+### 24.5 套件着色器 UTF-8 BOM 剥离与 `pot-dev run` 套件目录对齐
+
+- **根因**：`kits/harbor/shaders/apron.frag` 带有 UTF-8 BOM（`\uFEFF`）。本机仓库内的 Runner 从磁盘 `kits/` 经 C# `File.ReadAllText` 读取时会自动剥离 BOM；但 `pot-dev run` 拉起公共缓存 `~/.pot/runners/<version>/` 下的 Runner 时既不在仓库树内又未传 `-potKits`，回退读取 `build.js` 用 `fs.readFileSync` 打出的 `Resources/pot/kits.json`，保留下来的 `\uFEFF` 被 `gfx.preprocess` 插在 `#line` 指令之后送入 `glslang` 导致编译失败。
+- **全链路修复**：
+  1. 清理 `kits/harbor/shaders/apron.frag` 文件头的 UTF-8 BOM，并在 `js/scripts/build.js` 生成 `kits.json` 时统一剥离文件头 `\uFEFF`。
+  2. `DataService._read` 与 `gfx.preprocess` 均在入口剥离前导 `\uFEFF`，兼顾 Windows 工具保存的带 BOM `.json` / `.frag` / `.vert` 文件及内联着色器源码。
+  3. `pot-dev run` 按目标游戏目录解析有效套件目录（`resolveKitsDir`，优先 `<game>/.pot/kits`，其次仓库 `kits/` 或内置 `assets/kits/`），启动 Runner 时传入 `-potKits=<目录>`，复用已连接且运行中的 Runner 切游戏时同步更新 `GameFS.KitRoot`，使公共缓存中的预编译 Runner 与 `pot-dev check` / `test` / `web` 读取同一份套件资源并立即生效。

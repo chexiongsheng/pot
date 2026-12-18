@@ -1,4 +1,4 @@
-﻿// 原版地面 apron_wet（pretty.js TR + AR 片段）机械移植；光照改走 <pot/lit>。
+// 原版地面 apron_wet（pretty.js TR + AR 片段）机械移植；光照改走 <pot/lit>。
 // 坐标：原版用 three 世界坐标，这里 vGWorld = (x, y, -z)。
 // 未移植：uMarks（Pb 标线贴图，Canvas2D 绘制）按 0 处理；RR 平面反射走 scene.reflection + s.planarOffset。
 #include <pot/varyings>

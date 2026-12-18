@@ -1,4 +1,4 @@
-﻿/**
+/**
  * gfx：运行时着色器。游戏在 data/ 里写 GLSL ES（与 WebGL2 / three.js ShaderMaterial 相同的语言），
  * Runner 的原生插件 pot_gfx 在运行时编译并在 URP 场景里绘制，改着色器、加材质都不需要重建 Runner。
  *
@@ -702,7 +702,7 @@ export function preprocess(stage: 'vertex' | 'fragment', entry: { path?: string;
     const index = files.length
     files.push(name)
     out.push(`#line 1 ${index}`)
-    const lines = text.replace(/\r\n?/g, '\n').split('\n')
+    const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
       if (/^\s*#\s*version\b/.test(line)) {

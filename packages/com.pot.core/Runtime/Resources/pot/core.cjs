@@ -2512,6 +2512,10 @@ var pot = (() => {
   // runtime/src/data.ts
   var KIT_PREFIX = "@pot/kit/";
   var KIT_PATH = /^([a-z][a-z0-9-]*)\/(.+)$/;
+  function stripBom(text) {
+    if (text === null || text === void 0) return null;
+    return text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+  }
   function deepFreeze(value) {
     if (!value || typeof value !== "object" || Object.isFrozen(value)) return value;
     if (Array.isArray(value)) {
@@ -2555,12 +2559,12 @@ var pot = (() => {
       }
     }
     _read(path) {
-      if (!path.startsWith(KIT_PREFIX)) return this._host.readText(`data/${path}`) ?? null;
+      if (!path.startsWith(KIT_PREFIX)) return stripBom(this._host.readText(`data/${path}`));
       const rest = path.slice(KIT_PREFIX.length);
       if (!KIT_PATH.test(rest) || rest.split("/").includes("..")) throw new Error(`套件资源路径不对："${path}"，应为 @pot/kit/<名字>/<路径>`);
-      const local = this._host.readText(`data/kits/${rest}`);
-      if (local !== null && local !== void 0) return local;
-      return this._host.readKit?.(rest) ?? null;
+      const local = stripBom(this._host.readText(`data/kits/${rest}`));
+      if (local !== null) return local;
+      return stripBom(this._host.readKit?.(rest));
     }
     /** 读取文本；不存在时抛错 */
     text(path) {
@@ -6987,7 +6991,7 @@ vec4 pot_Lit(PotSurface s, vec3 worldPos) {
       const index = files.length;
       files.push(name);
       out.push(`#line 1 ${index}`);
-      const lines = text.replace(/\r\n?/g, "\n").split("\n");
+      const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (/^\s*#\s*version\b/.test(line)) {

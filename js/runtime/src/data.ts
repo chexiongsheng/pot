@@ -19,6 +19,11 @@ declare module 'cordis' {
 export const KIT_PREFIX = '@pot/kit/'
 const KIT_PATH = /^([a-z][a-z0-9-]*)\/(.+)$/
 
+function stripBom(text: string | null | undefined): string | null {
+  if (text === null || text === undefined) return null
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
 function deepFreeze<T>(value: T): T {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value
   if (Array.isArray(value)) {
@@ -71,12 +76,12 @@ export class DataService extends Service {
   }
 
   private _read(path: string): string | null {
-    if (!path.startsWith(KIT_PREFIX)) return this._host.readText(`data/${path}`) ?? null
+    if (!path.startsWith(KIT_PREFIX)) return stripBom(this._host.readText(`data/${path}`))
     const rest = path.slice(KIT_PREFIX.length)
     if (!KIT_PATH.test(rest) || rest.split('/').includes('..')) throw new Error(`套件资源路径不对："${path}"，应为 @pot/kit/<名字>/<路径>`)
-    const local = this._host.readText(`data/kits/${rest}`)
-    if (local !== null && local !== undefined) return local
-    return this._host.readKit?.(rest) ?? null
+    const local = stripBom(this._host.readText(`data/kits/${rest}`))
+    if (local !== null) return local
+    return stripBom(this._host.readKit?.(rest))
   }
 
   /** 读取文本；不存在时抛错 */

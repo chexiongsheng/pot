@@ -87,7 +87,7 @@ function emitKits() {
     for (const entry of fs.readdirSync(full, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const rel = sub ? `${sub}/${entry.name}` : entry.name
       if (entry.isDirectory()) walk(rel)
-      else if (/\.(tsx?|js|json|vert|frag|glsl)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) files[rel] = fs.readFileSync(path.join(dir, rel), 'utf8').replace(/\r\n/g, '\n')
+      else if (/\.(tsx?|js|json|vert|frag|glsl)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) files[rel] = fs.readFileSync(path.join(dir, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
     }
   }
   walk('')

@@ -145,3 +145,36 @@ test('gfx.bake：全屏程序画到 MRT 贴图，参数与 uniform 传到引擎�
   await run(ctx.runtime, ctx.runtime.stop())
   assert.equal([...ctx.engine.textures.values()].filter((t) => t.bake).length, 0, '卸载后烘焙贴图销毁')
 })
+
+test('gfx 与 data：剥离文件头与内联源码的 UTF-8 BOM，且 kits.json 不含 BOM', async () => {
+  const fs = require('fs')
+  const path = require('path')
+  const files = new Map([
+    ['manifest.json', JSON.stringify({ id: 'bom', plugins: ['p'] })],
+    ['data/cfg.json', '\uFEFF{"ok":true,"n":7}'],
+    ['data/shaders/inc.glsl', '\uFEFFfloat gain() { return 1.0; }\n'],
+    ['data/shaders/main.frag', '\uFEFF// 带 BOM 的片元着色器\n#include "inc.glsl"\nout vec4 fragColor;\nvoid main() { fragColor = vec4(gain()); }\n'],
+    ['src/plugins/p.ts', `export const name = 'p'
+export function apply(ctx) {
+  ctx.state.define('cfg', { init: () => ctx.data.load('cfg.json', { mutable: true }) })
+  ctx.gfx.shader({ name: 'bom/file', fragment: 'shaders/main.frag' })
+  ctx.gfx.shader({ name: 'bom/inline', fullscreen: true, fragmentSource: '\\uFEFFin vec2 vUv; out vec4 fragColor; void main() { fragColor = vec4(vUv, 0.0, 1.0); }' })
+}
+`],
+  ])
+  const ctx = await startGame(files)
+  assert.deepEqual(ctx.runtime.failures, [])
+  assert.deepEqual(ctx.runtime.root.state.snapshot().cfg.value, { ok: true, n: 7 })
+  for (const progName of ['bom/file', 'bom/inline']) {
+    const prog = ctx.engine.programs.get(progName)
+    assert.ok(prog, `${progName} 已注册`)
+    assert.equal(prog.fs.includes('\uFEFF'), false, `${progName} 展开后不应含 UTF-8 BOM`)
+    assert.equal(prog.vs.includes('\uFEFF'), false)
+  }
+
+  const kitsJsonPath = path.resolve(__dirname, '../../packages/com.pot.core/Runtime/Resources/pot/kits.json')
+  const kitsBundle = JSON.parse(fs.readFileSync(kitsJsonPath, 'utf8'))
+  const bomEntries = Object.entries(kitsBundle.files).filter(([, v]) => v.includes('\uFEFF')).map(([k]) => k)
+  assert.deepEqual(bomEntries, [], 'kits.json 中不应有任何含 UTF-8 BOM 的文件')
+})
+

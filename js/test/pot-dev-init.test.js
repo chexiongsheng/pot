@@ -556,9 +556,10 @@ test('pot-dev run 完整生命周期：自动起后台 Dev Server、连上 Runne
       `const { WebSocket } = require(${JSON.stringify(wsPath)})`,
       `const args = process.argv.slice(2)`,
       `const serverArg = args.find((a) => a.startsWith('-potServer='))`,
+      `const kitsArg = args.find((a) => a.startsWith('-potKits='))`,
       `const openArg = args.find((a) => a.startsWith('-potOpen='))`,
       `const dbgArg = args.find((a) => a.startsWith('-potJsDebug='))`,
-      `fs.appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ event: 'start', args, open: openArg?.slice(9), jsDebug: dbgArg?.slice(12) }) + '\\n')`,
+      `fs.appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ event: 'start', args, kits: kitsArg?.slice(9), open: openArg?.slice(9), jsDebug: dbgArg?.slice(12) }) + '\\n')`,
       `const ws = new WebSocket(serverArg.slice(11))`,
       `ws.on('open', () => {`,
       `  ws.send(JSON.stringify({ type: 'hello', platform: 'mock', device: 'test', game: openArg ? { id: 'mock.game', dir: openArg.slice(9) } : null }))`,
@@ -611,6 +612,7 @@ test('pot-dev run 完整生命周期：自动起后台 Dev Server、连上 Runne
       const events = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
       assert.equal(events.filter((e) => e.event === 'start').length, 1)
       assert.equal(events[0].jsDebug, '9229')
+      assert.equal(events[0].kits, KITS_DIR)
       assert.ok(events.some((e) => e.event === 'msg' && e.msg.type === 'open' && e.msg.reset === true))
 
       // 3. status 检查

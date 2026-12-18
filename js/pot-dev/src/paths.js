@@ -39,13 +39,27 @@ function hasCoreTypes(dir) {
   return CORE_DTS_ENTRIES.every((f) => fs.existsSync(path.join(dir, f)))
 }
 
-/** 按游戏目录解析生效的 kits 目录：POT_KITS_DIR > <gameDir>/.pot/kits > 仓库 kits/ > 内置 assets/kits */
+function findRepoKitsFrom(startDir) {
+  let cur = path.resolve(startDir)
+  for (let i = 0; i < 5; i++) {
+    const kits = path.join(cur, 'kits')
+    if (fs.existsSync(path.join(cur, 'packages', 'com.pot.core')) && hasAnyKit(kits)) return kits
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return null
+}
+
+/** 按游戏目录解析生效的 kits 目录：POT_KITS_DIR > <gameDir>/.pot/kits > 游戏所在仓库 kits/ > 默认套件目录 */
 function resolveKitsDir(gameDir) {
   const envDir = process.env.POT_KITS_DIR
   if (envDir && fs.existsSync(envDir)) return path.resolve(envDir)
   if (gameDir) {
     const local = path.join(path.resolve(gameDir), '.pot', 'kits')
     if (hasAnyKit(local)) return local
+    const repoKits = findRepoKitsFrom(gameDir)
+    if (repoKits) return repoKits
   }
   return DEFAULT_KITS_DIR
 }
