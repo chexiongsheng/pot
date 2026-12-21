@@ -32,7 +32,11 @@
 - [002 热重载设计（基于 cordis）](docs/002-hot-reload-design.md)
 - [003 自动发布打包](docs/003-release.md)
 - [004 高层游戏编写方式（积木）设计](docs/004-high-level-api-design.md)
+- [005 高层 DSL 指南](docs/005-dsl-guide.md)
+- [006 Unity 宿主与 WebView 性能对比与优化](docs/006-unity-vs-webview-perf.md)
 - [007 仓库构建、CLI 命令、插件与 CI 发布汇总](docs/007-build-cli-and-ci.md)
+- [008 语义化建模套件、脚本化资产预构建与诊断增强设计](docs/008-authoring-and-diagnostics.md)
+- [009 Web 原生宿主 Worker 化与纯 TS WebGPU 后端设计](docs/009-web-worker-and-webgpu.md)
 - [pot-game-dev Skill](skills/pot-game-dev/SKILL.md)
 
 ## 状态
