@@ -1,7 +1,7 @@
 # 009 pot：Web 原生宿主 Worker 化与纯 TS WebGPU 后端设计
 
-状态：设计定稿，待按第 6 节里程碑分步实施
-关联文档：`004-high-level-api-design.md`（第 20 节 Web 原生宿主）、`006-unity-vs-webview-perf.md`（第 6.12–6.16 节 Web 渲染优化与移动端上限）、`native/pot_gfx/README.md`
+状态：已实施完成（M9.1–M9.5 全部落地并验收通过）
+关联文档：`004-high-level-api-design.md`（第 20、25 节 Web 原生宿主）、`006-unity-vs-webview-perf.md`（第 6.12–6.16 节 Web 渲染优化与移动端上限）、`native/pot_gfx/README.md`
 
 ## 0. 背景、目标与约束
 

@@ -26,6 +26,8 @@ function createFakeGpuDevice() {
     shaderModules: [],
     renderPasses: 0,
     computePasses: 0,
+    bundleEncodes: 0,
+    bundleExecs: 0,
     draws: 0,
     indexedDraws: [],
     bufferWrites: 0,
@@ -49,6 +51,20 @@ function createFakeGpuDevice() {
       createSampler: () => ({}),
       createBuffer: (desc) => ({ size: desc.size, destroy() {} }),
       createTexture: makeTex,
+      createRenderBundleEncoder() {
+        stats.bundleEncodes++
+        const cmds = []
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed(count, inst, firstIdx, baseVert, firstInst) {
+            cmds.push({ count, inst, firstInst })
+          },
+          finish() { return { cmds } },
+        }
+      },
       createCommandEncoder() {
         return {
           beginRenderPass() {
@@ -60,6 +76,9 @@ function createFakeGpuDevice() {
               setScissorRect() {},
               setVertexBuffer() {},
               setIndexBuffer() {},
+              executeBundles(bundles) {
+                stats.bundleExecs += bundles.length
+              },
               draw(count) { stats.draws += count },
               drawIndexed(count, inst, firstIdx, baseVert, firstInst) {
                 stats.indexedDraws.push({ count, inst, firstInst })
@@ -313,4 +332,43 @@ void main() { o0 = vec4(vUv, uSeed, 1.0); o1 = vec4(1.0); }
 
   renderer.dispose()
 })
+
+test('GPURenderBundle 静态槽池：连续静止满 3 帧自动入池预录重放，颜色局部更新不重录，移动或增删触发拓扑失效', () => {
+  const W = loadWebPot().web
+  const { device, canvas, stats } = createFakeGpuDevice()
+  const scene = new W.WebScene()
+  const renderer = new W.WebGpuRenderer(device, canvas, 'bgra8unorm')
+
+  const s1 = scene.spawn('cube', 'static1', 0)
+  const s2 = scene.spawn('sphere', 'static2', 0)
+  const dyn = scene.spawn('cube', 'mover', 0)
+  scene.setVec(s1, 'position', -2, 0, 0)
+  scene.setVec(s2, 'position', 2, 0, 0)
+
+  // 前 3 帧尚未达到静止阈值，第 4 帧起 s1、s2 进入静态池并录制 GPURenderBundle；dyn 每帧移动保持动态
+  for (let f = 0; f < 4; f++) {
+    scene.setVec(dyn, 'position', 0, f * 0.5, 0)
+    renderer.render(scene, 640, 360, f * 0.016)
+  }
+  assert.equal(stats.bundleEncodes, 1, '第 4 帧首次录制静态 GPURenderBundle')
+  assert.equal(renderer.extraStats().bundleHits, 2, '2 个静态物体命中 RenderBundle')
+
+  // 第 5 帧：相机移动且 s1 仅修改颜色标量 -> 局部更新 192B 槽位，不重录 GPURenderBundle！
+  scene.setVec(W.CAMERA_ID, 'position', 1, 2, -9)
+  scene.setColor(s1, 0.2, 0.8, 0.4, 1)
+  scene.setVec(dyn, 'position', 0, 3, 0)
+  const encBefore = stats.bundleEncodes
+  renderer.render(scene, 640, 360, 0.08)
+  assert.equal(stats.bundleEncodes, encBefore, '相机移动与颜色标量局部更新不应重录 GPURenderBundle')
+  assert.equal(renderer.extraStats().bundleHits, 2)
+
+  // 第 6 帧：s2 发生位姿移动 -> 退出静态槽池，触发 staticSceneVersion 递增并重录只含 s1 的 Bundle
+  scene.setVec(s2, 'position', 5, 0, 0)
+  renderer.render(scene, 640, 360, 0.1)
+  assert.equal(stats.bundleEncodes, encBefore + 1, '静态物体移动应触发拓扑失效重录')
+  assert.equal(renderer.extraStats().bundleHits, 1, '仅剩 s1 留在静态 Bundle 中')
+
+  renderer.dispose()
+})
+
 

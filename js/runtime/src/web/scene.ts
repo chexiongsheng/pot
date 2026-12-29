@@ -72,6 +72,11 @@ export interface WebObject {
   _parentStamp: number
   /** 上次确认缓存有效时的场景全局版本（相等即可直接返回，免走祖先链） */
   _sv: number
+  /** 材质标量/颜色修改版本（静态槽池局部更新据此判断） */
+  _matVer: number
+  /** 连续静止帧数与上次观测到的世界矩阵次序号（>= 3 且非 dynamic 刚体时归入静态槽池） */
+  _stillFrames: number
+  _lastSeenStamp: number
 }
 
 export interface WebEnvironment {
@@ -109,6 +114,7 @@ function makeObject(id: number, shape: string, name: string, parent: number): We
     mat: defaultMaterial(), ext: {},
     _world: new Float32Array(16), _wv: -1, _wrot: [0, 0, 0, 1],
     _lver: 0, _stamp: -1, _parentStamp: -1, _sv: -1,
+    _matVer: 0, _stillFrames: 0, _lastSeenStamp: -1,
   }
 }
 
@@ -129,6 +135,8 @@ export class WebScene {
   readonly render = new WebRenderConfig()
   /** 任一局部变换或层级变化时加一，世界矩阵缓存据此失效 */
   version = 0
+  /** 静态集合拓扑版本（对象增删、显隐、管线模式/贴图变更或静止状态跃迁时递增，驱动 GPURenderBundle 失效重录） */
+  staticSceneVersion = 0
   /** 世界矩阵重算的次序号（每次重算 +1，用于父子继承的缓存校验） */
   private worldStamp = 0
   /** 告警出口（宿主接到日志） */
@@ -178,6 +186,7 @@ export class WebScene {
     this.objects.set(id, o)
     if (p) p.children.push(id)
     this.version++
+    this.staticSceneVersion++
     return id
   }
 
@@ -194,6 +203,7 @@ export class WebScene {
     this.removeTree(o)
     if (this.env.sun === id || !this.objects.has(this.env.sun)) this.env.sun = 0
     this.version++
+    this.staticSceneVersion++
   }
 
   private removeTree(o: WebObject) {
@@ -240,16 +250,23 @@ export class WebScene {
     this.textures.clear()
     this.targets.clear()
     this.version++
+    this.staticSceneVersion++
   }
 
   setActive(id: number, active: boolean): void {
     const o = this.objects.get(id)
-    if (o) o.active = active
+    if (o && o.active !== active) {
+      o.active = active
+      this.staticSceneVersion++
+    }
   }
 
   visible(id: number, visible: boolean): void {
     const o = this.objects.get(id)
-    if (o) o.visible = visible
+    if (o && o.visible !== visible) {
+      o.visible = visible
+      this.staticSceneVersion++
+    }
   }
 
   /** 自身与所有祖先都 active（activeInHierarchy） */
@@ -264,6 +281,7 @@ export class WebScene {
     const o = this.objects.get(id)
     if (!o) return
     o.color = [r, g, b, a]
+    o._matVer++
     if (o.light) o.light.color = [r, g, b]
   }
 
@@ -503,6 +521,8 @@ export class WebScene {
     if (mode) o.mat.mode = mode
     if (castShadows >= 0) o.mat.castShadows = castShadows !== 0
     if (cull >= 0) o.mat.cull = cull === 3 ? undefined : (['none', 'front', 'back'] as const)[cull]
+    o._matVer++
+    this.staticSceneVersion++
   }
 
   surface(id: number, metallic: number, smoothness: number): void {
@@ -510,11 +530,15 @@ export class WebScene {
     if (!o) return
     if (metallic >= 0) o.mat.metallic = metallic
     if (smoothness >= 0) o.mat.smoothness = smoothness
+    o._matVer++
   }
 
   emission(id: number, r: number, g: number, b: number): void {
     const o = this.objects.get(id)
-    if (o) o.mat.emission = [r, g, b]
+    if (o) {
+      o.mat.emission = [r, g, b]
+      o._matVer++
+    }
   }
 
   /** 有渲染器的对象（PotScene 里 GetComponent<Renderer>() 非空） */
@@ -548,6 +572,8 @@ export class WebScene {
       default:
         if (t) texs[slot] = t.id
     }
+    o._matVer++
+    this.staticSceneVersion++
   }
 
   /** 任意浮点属性（PotScene.MatFloat）；_Metallic、_Glossiness 与 surface 写同一处 */
@@ -557,6 +583,7 @@ export class WebScene {
     if (prop === '_Metallic') o.mat.metallic = value
     else if (prop === '_Glossiness') o.mat.smoothness = value
     else (o.ext.floats ??= {})[prop] = value
+    o._matVer++
   }
 
   /** 任意向量属性（PotScene.MatVector），例如 _Tiling（xy 缩放、zw 偏移） */
@@ -564,6 +591,32 @@ export class WebScene {
     const o = this.rendererOf(id)
     if (!o || !prop) return
     ;(o.ext.vectors ??= {})[prop] = [x, y, z, w]
+    o._matVer++
+  }
+
+  /** 对象是否连续静止满 3 帧且未绑定 dynamic 刚体/骨骼（009 第 4.3 节静态槽池条件） */
+  isStaticCandidate(o: WebObject): boolean {
+    return o._stillFrames >= 3 && !o.ext.colliderDynamic && !o.shape.startsWith('skin:')
+  }
+
+  /** 每帧推进可渲染对象的静止帧计数，跨越 3 帧阈值时递增 staticSceneVersion */
+  advanceStaticTracking(list: WebObject[]): void {
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i]
+      this.worldMatrix(o)
+      if (o._stamp === o._lastSeenStamp) {
+        if (o._stillFrames < 8) {
+          o._stillFrames++
+          if (o._stillFrames === 3 && !o.ext.colliderDynamic && !o.shape.startsWith('skin:')) {
+            this.staticSceneVersion++
+          }
+        }
+      } else {
+        if (o._stillFrames >= 3) this.staticSceneVersion++
+        o._stillFrames = 0
+        o._lastSeenStamp = o._stamp
+      }
+    }
   }
 
   // ---- 相机与环境 ----

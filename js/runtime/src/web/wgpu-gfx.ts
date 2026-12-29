@@ -56,18 +56,43 @@ function lin3(c: ArrayLike<number>): [number, number, number] {
   return [srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])]
 }
 
+const FRAME_ONLY_BUILTINS = new Set([
+  'pot_View', 'pot_Proj', 'pot_ViewProj', 'pot_CameraPos', 'pot_Time', 'pot_ScreenSize',
+  'pot_SunDir', 'pot_SunColor', 'pot_AmbientSky', 'pot_AmbientEquator', 'pot_AmbientGround',
+  'pot_Fog', 'pot_FogParams', 'pot_Env', 'pot_Planar', 'pot_PlanarVP',
+  'pot_ScreenVP', 'pot_ScreenInvVP', 'pot_DepthParams', 'pot_Camera', 'pot_Resolution',
+  'pot_ShadowMatrix', 'pot_ShadowSpheres', 'pot_ShadowParams',
+])
+
+interface CompiledUniformField {
+  name: string
+  baseWord: number
+  wordSpan: number
+  comps: number
+  cols: number
+  arraySize: number
+  baseKind: number
+  frameBuiltin: boolean
+  lightBuiltin: boolean
+}
+
 interface WgpuGfxProgram {
   name: string
   vs: string
   fs: string
   key: string
   entry: PrecompiledWgslEntry
+  fields: CompiledUniformField[]
+  frameFields: CompiledUniformField[]
+  objFields: CompiledUniformField[]
+  hasLightFields: boolean
   vsMod: any
   fsMod: any
   texBgl: any
   pipeLayout: any
   stride: number
   serial: number
+  frameTemplate?: Uint32Array
 }
 
 interface WgpuGfxBinding {
@@ -79,8 +104,16 @@ interface WgpuGfxBinding {
   textures: Map<string, number>
   inst: { count: number; layout: InstanceLayout; buffer: any; serial: number } | null
   texVersion: number
+  uniformVersion: number
   cachedBgKey?: string
   cachedBg?: any
+  cachedStamp?: number
+  cachedMeshSerial?: number
+  cachedMin?: [number, number, number]
+  cachedMax?: [number, number, number]
+  cachedDet?: number
+  cachedInv?: Float32Array
+  cachedNorm?: Float32Array
 }
 
 interface WgpuGfxMesh {
@@ -120,11 +153,40 @@ interface UboSlabPage {
   cursor: number
 }
 
+interface StaticGfxRecord {
+  id: number
+  b: WgpuGfxBinding
+  p: WgpuGfxProgram
+  m: WgpuGfxMesh
+  wordOffset: number
+  byteOffset: number
+  min: [number, number, number]
+  max: [number, number, number]
+  uniVer: number
+}
+
+interface StaticGfxBundle {
+  key: string
+  count: number
+  totalBytes: number
+  uboBuf: any
+  uboBg: any
+  cpuBuf: ArrayBuffer
+  cpuF32: Float32Array
+  cpuI32: Int32Array
+  cpuU32: Uint32Array
+  programs: WgpuGfxProgram[]
+  records: StaticGfxRecord[]
+  lightSig: string
+  bundle: any
+}
+
 export class WebGpuGfx implements WgpuGfxDriver {
   readonly backendName = 'webgpu' as const
   device: any
   scene: WebScene | null = null
   lastDraws = 0
+  lastBundleHits = 0
   lastUboBytes = 0
 
   private helpers: Parameters<Parameters<typeof registerWgpuGfxFactory>[0] & Function>[1]
@@ -134,6 +196,8 @@ export class WebGpuGfx implements WgpuGfxDriver {
   private meshes = new Map<string, WgpuGfxMesh | null>()
   private pipelines = new Map<string, any>()
   private builtins = new Map<string, Float32Array>()
+  private staticBindVersion = 0
+  private staticBundles = new Map<string, StaticGfxBundle>()
 
   private uboBgl: any
   private uboPages: UboSlabPage[] = []
@@ -213,6 +277,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
     this.depthMod = null
     this.depthPipe = null
     this.postScene = null
+    this.freeStaticBundles()
     if (this.chain) {
       for (const t of this.chain.targets.values()) {
         t.rts = [null, null]
@@ -262,6 +327,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
     this.lastTime = time
     this.frameCount++
     this.lastDraws = 0
+    this.lastBundleHits = 0
     this.lastUboBytes = 0
 
     // 合并上一帧扩容出的多个 UBO 页，避免后续每帧分页
@@ -316,14 +382,35 @@ export class WebGpuGfx implements WgpuGfxDriver {
     const pipeLayout = dev.createPipelineLayout({ bindGroupLayouts: [this.uboBgl, texBgl] })
     const stride = Math.max(256, (entry.ubSize + 255) & ~255)
 
+    const fields: CompiledUniformField[] = []
+    const frameFields: CompiledUniformField[] = []
+    const objFields: CompiledUniformField[] = []
+    let hasLightFields = false
+    for (const [uname, meta] of Object.entries(entry.uniforms)) {
+      const [byteOff, comps, cols, arraySize, , , baseKind] = meta
+      const wordSpan = cols === 4 ? 16 * arraySize : cols === 3 ? 12 * arraySize : cols === 2 ? 4 : arraySize > 1 ? 4 * arraySize : comps
+      const frameBuiltin = FRAME_ONLY_BUILTINS.has(uname)
+      const lightBuiltin = uname.startsWith('pot_Light')
+      if (lightBuiltin) hasLightFields = true
+      const cf: CompiledUniformField = {
+        name: uname, baseWord: byteOff >> 2, wordSpan, comps, cols, arraySize, baseKind, frameBuiltin, lightBuiltin,
+      }
+      fields.push(cf)
+      if (frameBuiltin) frameFields.push(cf)
+      else objFields.push(cf)
+    }
+
     this.programs.set(name, {
-      name, vs, fs, key, entry, vsMod, fsMod, texBgl, pipeLayout, stride, serial: ++this.serial,
+      name, vs, fs, key, entry, fields, frameFields, objFields, hasLightFields,
+      vsMod, fsMod, texBgl, pipeLayout, stride, serial: ++this.serial,
+      frameTemplate: new Uint32Array(entry.ubSize >> 2),
     })
+    this.staticBindVersion++
     return ''
   }
 
   destroyProgram(name: string): void {
-    this.programs.delete(name)
+    if (this.programs.delete(name)) this.staticBindVersion++
   }
 
   find(id: number): WgpuGfxBinding | undefined {
@@ -333,10 +420,16 @@ export class WebGpuGfx implements WgpuGfxDriver {
   bind(id: number, program: string, flags: number, queue: number, shadows: number): void {
     const old = this.binds.get(id)
     if (!program) {
-      if (old) this.release(id, old)
+      if (old) {
+        this.release(id, old)
+        this.staticBindVersion++
+      }
       return
     }
     if (old) {
+      if (old.program !== program || old.flags !== (flags >>> 0) || old.queue !== queue) {
+        this.staticBindVersion++
+      }
       old.program = program
       old.flags = flags >>> 0
       old.queue = queue
@@ -345,16 +438,22 @@ export class WebGpuGfx implements WgpuGfxDriver {
     }
     this.binds.set(id, {
       program, flags: flags >>> 0, queue, shadows: shadows !== 0,
-      uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0,
+      uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0, uniformVersion: 0,
     })
+    this.staticBindVersion++
   }
 
   uniform(id: number, name: string, _n: number, x: number, y: number, z: number, w: number): void {
     const b = this.binds.get(id)
     if (!b) return
     let a = b.uniforms.get(name)
-    if (!a || a.length !== 4) b.uniforms.set(name, (a = new Float32Array(4)))
+    if (!a || a.length !== 4) {
+      b.uniforms.set(name, (a = new Float32Array(4)))
+    } else if (a[0] === x && a[1] === y && a[2] === z && a[3] === w) {
+      return
+    }
     a[0] = x; a[1] = y; a[2] = z; a[3] = w
+    b.uniformVersion++
   }
 
   uniformArray(id: number, name: string, data: ArrayBuffer | ArrayBufferView): void {
@@ -369,6 +468,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
     let a = b.uniforms.get(name)
     if (!a || a.length !== n) b.uniforms.set(name, (a = new Float32Array(n)))
     a.set(src)
+    b.uniformVersion++
   }
 
   texture(id: number, name: string, tex: number): void {
@@ -377,6 +477,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
     if (tex) b.textures.set(name, tex)
     else b.textures.delete(name)
     b.texVersion++
+    this.staticBindVersion++
   }
 
   instances(id: number, count: number, layout: string, data: ArrayBuffer | ArrayBufferView): string {
@@ -386,6 +487,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
       if (b.inst) {
         b.inst.buffer.destroy?.()
         b.inst = null
+        this.staticBindVersion++
       }
       return ''
     }
@@ -431,7 +533,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
   bakeBegin(): number {
     const id = this.nextBake
     this.nextBake = this.nextBake <= -0x3fffffff ? -1 : this.nextBake - 1
-    this.binds.set(id, { program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0 })
+    this.binds.set(id, { program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0, uniformVersion: 0 })
     return id
   }
 
@@ -674,7 +776,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
       let b = this.binds.get(pc.bind)
       if (!b) {
         b = c.empties[i] ??= {
-          program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0,
+          program: '', flags: 0, queue: 0, shadows: false, uniforms: new Map(), textures: new Map(), inst: null, texVersion: 0, uniformVersion: 0,
         }
       }
       inputMap.clear()
@@ -967,6 +1069,69 @@ export class WebGpuGfx implements WgpuGfxDriver {
     this.vec('pot_LightCount', n, 0, 0, 0)
   }
 
+  private writeFieldList(
+    fields: CompiledUniformField[],
+    f32: Float32Array,
+    i32: Int32Array,
+    u32: Uint32Array,
+    wordBase: number,
+    b: WgpuGfxBinding | null,
+    shared: WgpuGfxBinding | null,
+  ): void {
+    for (let idx = 0; idx < fields.length; idx++) {
+      const fld = fields[idx]
+      const dstWord = wordBase + fld.baseWord
+      const src = b?.uniforms.get(fld.name) ?? shared?.uniforms.get(fld.name) ?? this.builtins.get(fld.name)
+      if (!src || src.length === 0) {
+        f32.fill(0, dstWord, dstWord + fld.wordSpan)
+        continue
+      }
+      if (fld.cols === 4) {
+        const count = Math.min(src.length, 16 * fld.arraySize)
+        for (let k = 0; k < count; k++) f32[dstWord + k] = src[k]
+        if (count < fld.wordSpan) f32.fill(0, dstWord + count, dstWord + fld.wordSpan)
+      } else if (fld.cols === 3) {
+        f32.fill(0, dstWord, dstWord + fld.wordSpan)
+        for (let m = 0; m < fld.arraySize; m++) {
+          for (let c = 0; c < 3; c++) {
+            const sOff = m * 9 + c * 3
+            const dOff = dstWord + m * 12 + c * 4
+            if (sOff + 2 < src.length) {
+              f32[dOff] = src[sOff]
+              f32[dOff + 1] = src[sOff + 1]
+              f32[dOff + 2] = src[sOff + 2]
+            }
+          }
+        }
+      } else if (fld.cols === 2) {
+        const count = Math.min(src.length, 4)
+        for (let k = 0; k < count; k++) f32[dstWord + k] = src[k]
+        if (count < 4) f32.fill(0, dstWord + count, dstWord + 4)
+      } else if (fld.arraySize > 1) {
+        f32.fill(0, dstWord, dstWord + fld.wordSpan)
+        for (let el = 0; el < fld.arraySize; el++) {
+          const sOff = el * fld.comps
+          const dOff = dstWord + el * 4
+          for (let c = 0; c < fld.comps && sOff + c < src.length; c++) {
+            const v = src[sOff + c]
+            if (fld.baseKind === 1) i32[dOff + c] = Math.trunc(v)
+            else if (fld.baseKind === 2) u32[dOff + c] = Math.max(0, Math.trunc(v))
+            else f32[dOff + c] = v
+          }
+        }
+      } else {
+        const count = Math.min(src.length, fld.comps)
+        for (let c = 0; c < count; c++) {
+          const v = src[c]
+          if (fld.baseKind === 1) i32[dstWord + c] = Math.trunc(v)
+          else if (fld.baseKind === 2) u32[dstWord + c] = Math.max(0, Math.trunc(v))
+          else f32[dstWord + c] = v
+        }
+        if (count < fld.comps) f32.fill(0, dstWord + count, dstWord + fld.comps)
+      }
+    }
+  }
+
   private packProgramUniforms(p: WgpuGfxProgram, b: WgpuGfxBinding, shared: WgpuGfxBinding | null): Uint8Array {
     const ubSize = p.entry.ubSize
     if (this.scratchBuf.byteLength < ubSize) {
@@ -975,57 +1140,8 @@ export class WebGpuGfx implements WgpuGfxDriver {
       this.scratchI32 = new Int32Array(this.scratchBuf)
       this.scratchU32 = new Uint32Array(this.scratchBuf)
     }
-    const f32 = this.scratchF32
-    const i32 = this.scratchI32
-    const u32 = this.scratchU32
-    const wordCount = ubSize >> 2
-    f32.fill(0, 0, wordCount)
-
-    for (const [uname, meta] of Object.entries(p.entry.uniforms)) {
-      const src = b.uniforms.get(uname) ?? shared?.uniforms.get(uname) ?? this.builtins.get(uname)
-      if (!src || src.length === 0) continue
-      const [byteOff, comps, cols, arraySize, , , baseKind] = meta
-      const baseWord = byteOff >> 2
-
-      if (cols === 4) {
-        const count = Math.min(src.length, 16 * arraySize)
-        for (let k = 0; k < count; k++) f32[baseWord + k] = src[k]
-      } else if (cols === 3) {
-        for (let m = 0; m < arraySize; m++) {
-          for (let c = 0; c < 3; c++) {
-            const sOff = m * 9 + c * 3
-            const dOff = baseWord + m * 12 + c * 4
-            if (sOff + 2 < src.length) {
-              f32[dOff] = src[sOff]
-              f32[dOff + 1] = src[sOff + 1]
-              f32[dOff + 2] = src[sOff + 2]
-            }
-          }
-        }
-      } else if (cols === 2) {
-        const count = Math.min(src.length, 4)
-        for (let k = 0; k < count; k++) f32[baseWord + k] = src[k]
-      } else if (arraySize > 1) {
-        for (let el = 0; el < arraySize; el++) {
-          const sOff = el * comps
-          const dOff = baseWord + el * 4
-          for (let c = 0; c < comps && sOff + c < src.length; c++) {
-            const v = src[sOff + c]
-            if (baseKind === 1) i32[dOff + c] = Math.trunc(v)
-            else if (baseKind === 2) u32[dOff + c] = Math.max(0, Math.trunc(v))
-            else f32[dOff + c] = v
-          }
-        }
-      } else {
-        const count = Math.min(src.length, comps)
-        for (let c = 0; c < count; c++) {
-          const v = src[c]
-          if (baseKind === 1) i32[baseWord + c] = Math.trunc(v)
-          else if (baseKind === 2) u32[baseWord + c] = Math.max(0, Math.trunc(v))
-          else f32[baseWord + c] = v
-        }
-      }
-    }
+    this.scratchF32.fill(0, 0, ubSize >> 2)
+    this.writeFieldList(p.fields, this.scratchF32, this.scratchI32, this.scratchU32, 0, b, shared)
     return new Uint8Array(this.scratchBuf, 0, ubSize)
   }
 
@@ -1281,8 +1397,37 @@ export class WebGpuGfx implements WgpuGfxDriver {
     this.lastDraws++
   }
 
-  private collect(scene: WebScene, queue: number, pass: WgpuPassInfo, depth?: boolean) {
-    const out: { b: WgpuGfxBinding; p: WgpuGfxProgram; m: WgpuGfxMesh; model: ArrayLike<number>; min: number[]; max: number[]; d: number; det: number }[] = []
+  private ensureBindingTransformCache(o: WebObject, b: WgpuGfxBinding, m: WgpuGfxMesh, model: ArrayLike<number>): void {
+    if (b.cachedStamp === o._stamp && b.cachedMeshSerial === m.serial && b.cachedMin && b.cachedMax && b.cachedInv && b.cachedNorm) {
+      return
+    }
+    const min = (b.cachedMin ??= [0, 0, 0])
+    const max = (b.cachedMax ??= [0, 0, 0])
+    worldBounds(model, m.min, m.max, min, max)
+    const a00 = model[0], a01 = model[1], a02 = model[2]
+    const a10 = model[4], a11 = model[5], a12 = model[6]
+    const a20 = model[8], a21 = model[9], a22 = model[10]
+    b.cachedDet = a00 * (a22 * a11 - a12 * a21) + a01 * (-a22 * a10 + a12 * a20) + a02 * (a21 * a10 - a11 * a20)
+    const inv = (b.cachedInv ??= new Float32Array(16))
+    invert(model, inv)
+    const nrm = (b.cachedNorm ??= new Float32Array(9))
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) nrm[c * 3 + r] = inv[r * 4 + c]
+    b.cachedStamp = o._stamp
+    b.cachedMeshSerial = m.serial
+  }
+
+  private applyCachedObjectBuiltins(model: ArrayLike<number>, b: WgpuGfxBinding): void {
+    this.set('pot_Model', model)
+    if (b.cachedInv && b.cachedNorm) {
+      this.set('pot_ModelInv', b.cachedInv)
+      this.set('pot_NormalMatrix', b.cachedNorm)
+    } else {
+      this.objectBuiltins(model)
+    }
+  }
+
+  private collect(scene: WebScene, queue: number, pass: WgpuPassInfo, depth?: boolean, skipStatic = false) {
+    const out: { id: number; o: WebObject; b: WgpuGfxBinding; p: WgpuGfxProgram; m: WgpuGfxMesh; model: ArrayLike<number>; min: number[]; max: number[]; d: number; det: number }[] = []
     this.dead.length = 0
     for (const [id, b] of this.binds) {
       if (id < 0 || b.queue !== queue) continue
@@ -1296,44 +1441,260 @@ export class WebGpuGfx implements WgpuGfxDriver {
       if (!p || !scene.activeInHierarchy(o)) continue
       if (pass.exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) continue
       if (!o.visible || o.shape === 'empty' || o.shape === 'camera' || o.shape.startsWith('skin:')) continue
+      if (skipStatic && !b.inst && scene.isStaticCandidate(o)) continue
       const m = this.mesh(scene, o.shape)
       if (!m) continue
       const model = scene.worldMatrix(o)
-      const min = [0, 0, 0], max = [0, 0, 0]
-      worldBounds(model, m.min, m.max, min, max)
+      this.ensureBindingTransformCache(o, b, m, model)
+      const min = b.cachedMin!
+      const max = b.cachedMax!
       if (!(b.flags & F_NO_FRUSTUM_CULL) && !b.inst && !boundsVisibleZeroToOne(pass.viewProj, min, max)) continue
       const dx = model[12] - pass.camPos[0], dy = model[13] - pass.camPos[1], dz = model[14] - pass.camPos[2]
-      const a00 = model[0], a01 = model[1], a02 = model[2]
-      const a10 = model[4], a11 = model[5], a12 = model[6]
-      const a20 = model[8], a21 = model[9], a22 = model[10]
-      const det = a00 * (a22 * a11 - a12 * a21) + a01 * (-a22 * a10 + a12 * a20) + a02 * (a21 * a10 - a11 * a20)
-      out.push({ b, p, m, model, min, max, d: dx * dx + dy * dy + dz * dz, det })
+      out.push({ id, o, b, p, m, model, min, max, d: dx * dx + dy * dy + dz * dz, det: b.cachedDet! })
     }
-    for (const id of this.dead) {
-      const b = this.binds.get(id)
-      if (b) this.release(id, b)
+    if (this.dead.length) {
+      for (const id of this.dead) {
+        const b = this.binds.get(id)
+        if (b) this.release(id, b)
+      }
+      this.staticBindVersion++
     }
     return out
   }
 
+  private computeLightSignature(lights: GfxLight[]): string {
+    if (!lights.length) return '0'
+    let s = `${lights.length}`
+    for (let i = 0; i < lights.length; i++) {
+      const L = lights[i]
+      s += `|${L.pos[0].toFixed(2)},${L.pos[1].toFixed(2)},${L.pos[2].toFixed(2)},${L.lum.toFixed(2)},${L.range.toFixed(1)}`
+    }
+    return s
+  }
+
+  private getOrRecordStaticGfxBundle(
+    scene: WebScene,
+    pass: WgpuPassInfo,
+    depth: boolean | undefined,
+    lights: GfxLight[],
+  ): StaticGfxBundle | null {
+    const slotKey = `${pass.reflecting ? 'refl' : 'main'}|${depth === undefined ? 'all' : depth ? 'd1' : 'd0'}`
+    const shV = pass.shadow && pass.shadowView ? this.viewIdOf(pass.shadowView) : 0
+    const envV = pass.envCubeView ? this.viewIdOf(pass.envCubeView) : 0
+    const plV = !pass.reflecting && pass.planarView ? this.viewIdOf(pass.planarView) : 0
+    const fullKey = `${scene.staticSceneVersion}|${this.staticBindVersion}|${shV}|${envV}|${plV}|${pass.colorFormat}|${pass.sampleCount}|${pass.exclude}`
+
+    const existing = this.staticBundles.get(slotKey)
+    if (existing && existing.key === fullKey) {
+      if (existing.count === 0) return existing
+      const curLightSig = this.computeLightSignature(lights)
+      const lightsChanged = curLightSig !== existing.lightSig
+      if (lightsChanged) existing.lightSig = curLightSig
+
+      // 1. 每个涉及的程序只编码一次帧常量模板
+      for (let i = 0; i < existing.programs.length; i++) {
+        const p = existing.programs[i]
+        const tpl = p.frameTemplate!
+        const tplF32 = new Float32Array(tpl.buffer, tpl.byteOffset, tpl.length)
+        const tplI32 = new Int32Array(tpl.buffer, tpl.byteOffset, tpl.length)
+        const tplU32 = tpl
+        this.writeFieldList(p.frameFields, tplF32, tplI32, tplU32, 0, null, null)
+      }
+
+      // 2. 极速刷入静态槽位缓冲（仅拷贝帧常量段；材质或灯光变化时局部刷新物体段）
+      const dstU32 = existing.cpuU32
+      for (let rIdx = 0; rIdx < existing.records.length; rIdx++) {
+        const rec = existing.records[rIdx]
+        const p = rec.p
+        const tpl = p.frameTemplate!
+        const wOff = rec.wordOffset
+        const fFields = p.frameFields
+        for (let f = 0; f < fFields.length; f++) {
+          const fld = fFields[f]
+          const srcStart = fld.baseWord
+          const len = fld.wordSpan
+          for (let k = 0; k < len; k++) dstU32[wOff + srcStart + k] = tpl[srcStart + k]
+        }
+        if (rec.uniVer !== rec.b.uniformVersion || (lightsChanged && p.hasLightFields)) {
+          const o = scene.get(rec.id)
+          if (o) {
+            const model = scene.worldMatrix(o)
+            this.applyCachedObjectBuiltins(model, rec.b)
+            if (p.hasLightFields) this.objectLights(lights, rec.min, rec.max)
+            this.writeFieldList(p.objFields, existing.cpuF32, existing.cpuI32, dstU32, wOff, rec.b, null)
+            rec.uniVer = rec.b.uniformVersion
+          }
+        }
+      }
+
+      this.device.queue.writeBuffer(existing.uboBuf, 0, existing.cpuBuf, 0, existing.totalBytes)
+      this.lastUboBytes += existing.totalBytes
+      return existing
+    }
+
+    if (existing) existing.uboBuf?.destroy?.()
+
+    // 收集并按 (program, texVersion, shape) 排序录制新的静态 GPURenderBundle
+    const staticItems: { id: number; o: WebObject; b: WgpuGfxBinding; p: WgpuGfxProgram; m: WgpuGfxMesh; model: ArrayLike<number> }[] = []
+    for (const [id, b] of this.binds) {
+      if (id < 0 || b.queue !== 0 || b.inst) continue
+      if (depth !== undefined && ((b.flags & F_SCENE_DEPTH) !== 0) !== depth) continue
+      const o = scene.get(id)
+      if (!o || !scene.isStaticCandidate(o) || !scene.activeInHierarchy(o)) continue
+      if (pass.exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) continue
+      if (!o.visible || o.shape === 'empty' || o.shape === 'camera' || o.shape.startsWith('skin:')) continue
+      const p = this.programs.get(b.program)
+      const m = p ? this.mesh(scene, o.shape) : null
+      if (!p || !m) continue
+      const model = scene.worldMatrix(o)
+      this.ensureBindingTransformCache(o, b, m, model)
+      staticItems.push({ id, o, b, p, m, model })
+    }
+
+    if (staticItems.length === 0 || staticItems.length > 1000) {
+      const emptyEntry: StaticGfxBundle = {
+        key: fullKey, count: 0, totalBytes: 0, uboBuf: null, uboBg: null,
+        cpuBuf: new ArrayBuffer(0), cpuF32: new Float32Array(0), cpuI32: new Int32Array(0), cpuU32: new Uint32Array(0),
+        programs: [], records: [], lightSig: '', bundle: null,
+      }
+      this.staticBundles.set(slotKey, emptyEntry)
+      return emptyEntry
+    }
+
+    staticItems.sort((a, z) => (a.p.serial - z.p.serial) || (a.b.flags - z.b.flags) || (a.m.serial - z.m.serial) || (a.id - z.id))
+
+    let cursor = 0
+    for (const it of staticItems) cursor += it.p.stride
+    const totalBytes = cursor
+    const allocBytes = Math.max(4096, totalBytes + 4096)
+    const uboBuf = this.device.createBuffer({ size: allocBytes, usage: W_BUF.UNIFORM | W_BUF.COPY_DST })
+    const uboBg = this.device.createBindGroup({
+      layout: this.uboBgl,
+      entries: [{ binding: 0, resource: { buffer: uboBuf, offset: 0, size: 4096 } }],
+    })
+
+    const cpuBuf = new ArrayBuffer(allocBytes)
+    const cpuF32 = new Float32Array(cpuBuf)
+    const cpuI32 = new Int32Array(cpuBuf)
+    const cpuU32 = new Uint32Array(cpuBuf)
+
+    const rbe = this.device.createRenderBundleEncoder({
+      colorFormats: [pass.colorFormat],
+      depthStencilFormat: pass.depthFormat,
+      sampleCount: pass.sampleCount,
+    })
+
+    const records: StaticGfxRecord[] = []
+    const progSet = new Set<WgpuGfxProgram>()
+    const formats = [pass.colorFormat]
+    let byteOffset = 0
+    let lastPipe: any = null
+    let lastTexBg: any = null
+    let lastVbo0: any = null
+    let lastIbo: any = null
+
+    for (let i = 0; i < staticItems.length; i++) {
+      const it = staticItems[i]
+      const { id, b, p, m, model } = it
+      progSet.add(p)
+      const wordOffset = byteOffset >> 2
+      const min: [number, number, number] = [b.cachedMin![0], b.cachedMin![1], b.cachedMin![2]]
+      const max: [number, number, number] = [b.cachedMax![0], b.cachedMax![1], b.cachedMax![2]]
+
+      this.applyCachedObjectBuiltins(model, b)
+      if (p.hasLightFields) this.objectLights(lights, min, max)
+      this.writeFieldList(p.fields, cpuF32, cpuI32, cpuU32, wordOffset, b, null)
+
+      let flags = (b.flags & USER_MASK) | F_REVERSED_Z
+      const det = b.cachedDet!
+      if ((pass.reflecting ? -det : det) < 0) flags ^= F_FRONT_CCW
+
+      const texBg = this.buildSamplerBindGroup(scene, p, b, pass, 0, null, null)
+      const { pipe, vboBindings } = this.getOrCreatePipeline(p, m, b, flags, formats, pass.depthFormat, pass.sampleCount)
+
+      if (pipe !== lastPipe) {
+        rbe.setPipeline(pipe)
+        lastPipe = pipe
+      }
+      rbe.setBindGroup(0, uboBg, [byteOffset])
+      if (texBg !== lastTexBg) {
+        rbe.setBindGroup(1, texBg)
+        lastTexBg = texBg
+      }
+      for (let v = 0; v < vboBindings.length; v++) {
+        if (v === 0 && vboBindings.length === 1 && vboBindings[0] === lastVbo0) continue
+        rbe.setVertexBuffer(v, vboBindings[v])
+        if (v === 0) lastVbo0 = vboBindings[0]
+      }
+      if (m.ibo !== lastIbo) {
+        rbe.setIndexBuffer(m.ibo, 'uint32')
+        lastIbo = m.ibo
+      }
+      rbe.drawIndexed(m.count, 1, 0, 0, 0)
+
+      records.push({ id, b, p, m, wordOffset, byteOffset, min, max, uniVer: b.uniformVersion })
+      byteOffset += p.stride
+    }
+
+    this.device.queue.writeBuffer(uboBuf, 0, cpuBuf, 0, totalBytes)
+    this.lastUboBytes += totalBytes
+
+    const built: StaticGfxBundle = {
+      key: fullKey,
+      count: records.length,
+      totalBytes,
+      uboBuf,
+      uboBg,
+      cpuBuf,
+      cpuF32,
+      cpuI32,
+      cpuU32,
+      programs: [...progSet],
+      records,
+      lightSig: this.computeLightSignature(lights),
+      bundle: rbe.finish(),
+    }
+    this.staticBundles.set(slotKey, built)
+    return built
+  }
+
+  private freeStaticBundles(): void {
+    for (const b of this.staticBundles.values()) b.uboBuf?.destroy?.()
+    this.staticBundles.clear()
+  }
+
   draw(passEncoder: any, scene: WebScene, queue: number, pass: WgpuPassInfo, depth?: boolean): number {
     if (!this.binds.size) return 0
-    const list = this.collect(scene, queue, pass, depth)
-    if (!list.length) return 0
-    if (queue === 1) list.sort((a, b) => b.d - a.d)
+    const canBundle = queue === 0
+      && typeof this.device.createRenderBundleEncoder === 'function'
+      && typeof passEncoder.executeBundles === 'function'
+
     this.frameBuiltins(scene, pass)
     const lights = frameLights(scene, this.lightBuf)
+    let totalDrawn = 0
+
+    if (canBundle) {
+      const sb = this.getOrRecordStaticGfxBundle(scene, pass, depth, lights)
+      if (sb && sb.count > 0 && sb.bundle) {
+        passEncoder.executeBundles([sb.bundle])
+        this.lastBundleHits += sb.count
+        totalDrawn += sb.count
+      }
+    }
+
+    const list = this.collect(scene, queue, pass, depth, canBundle)
+    if (!list.length) return totalDrawn
+    if (queue === 1) list.sort((a, b) => b.d - a.d)
     const formats = [pass.colorFormat]
 
     for (const e of list) {
-      this.objectBuiltins(e.model)
+      this.applyCachedObjectBuiltins(e.model, e.b)
       this.objectLights(lights, e.min, e.max)
       let flags = (e.b.flags & USER_MASK) | F_REVERSED_Z
-      // 镜像相机或负缩放物体翻转正面绕序
       if ((pass.reflecting ? -e.det : e.det) < 0) flags ^= F_FRONT_CCW
       this.encodeDraw(passEncoder, scene, e.b, e.p, e.m, flags, pass, queue, null, null, formats, pass.depthFormat, pass.sampleCount)
     }
-    return list.length
+    return totalDrawn + list.length
   }
 
   inspect(_filterJson?: string): string {
@@ -1343,6 +1704,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
       binds: this.binds.size,
       baked: this.baked.size,
       postPasses: this.chain ? this.chain.cfg.passes.length : 0,
+      bundleHits: this.lastBundleHits,
       draws: this.lastDraws,
       uboUploadBytes: this.lastUboBytes,
     })
@@ -1350,6 +1712,7 @@ export class WebGpuGfx implements WgpuGfxDriver {
 
   dispose(): void {
     this.releasePost()
+    this.freeStaticBundles()
     for (const [id, b] of [...this.binds]) this.release(id, b)
     for (const m of this.meshes.values()) if (m) this.freeMesh(m)
     this.meshes.clear()

@@ -302,11 +302,11 @@ export class WebPhysics {
     if (o) o.ext.colliderOff = !enabled
   }
 
-  /** 换碰撞体形状（SetColliderShape）：mesh / convex / box，空串不换；dynamic 在 Web 上不影响查询。成功返回空串 */
+  /** 换碰撞体形状（SetColliderShape）：mesh / convex / box，空串不换；dynamic 供渲染静态合批池识别动态刚体。成功返回空串 */
   colliderShape(id: number, kind: string, dynamic: boolean): string {
-    void dynamic
     const o = this.scene.get(id)
     if (!o || o.shape === 'camera') return '实体不存在'
+    o.ext.colliderDynamic = !!dynamic
     if (o.shape.startsWith('skin:')) return '蒙皮实体没有碰撞体，命中体另挂在骨骼下'
     if (kind) {
       if (kind !== 'mesh' && kind !== 'convex' && kind !== 'box') return '形状只能是 mesh、convex 或 box'

@@ -414,6 +414,7 @@ export interface WgpuGfxDriver extends WebGfxBackend {
   runPost(encoder: any, screen: WgpuPostSurface, copy: (srcView: any, dstView: any, dstFormat: string) => void, depthView: any | null): void
   onDeviceReplaced?(device: any): void
   lastDraws: number
+  lastBundleHits?: number
   lastUboBytes: number
   dispose(): void
 }
@@ -629,14 +630,27 @@ export class WebGpuRenderer implements WebRenderBackend {
   private objSlot = new Int32Array(64)
   private objDet = new Float32Array(64)
   private objSkinned = new Uint8Array(64)
+  private objIsStatic = new Uint8Array(64)
   private lightList: WebObject[] = []
   private casterIdx: number[] = []
   private padMin = [0, 0, 0]
   private padMax = [0, 0, 0]
   private queueOpaque: number[] = []
+  private queueDynamicOpaque: number[] = []
   private queueTrans: number[] = []
   private queueDist: number[] = []
   private queueOrder: number[] = []
+
+  // GPURenderBundle 静态槽池与预录制缓存（009 第 4.3 节）
+  private staticSeenSceneVer = -1
+  private staticTopologyGen = 0
+  private staticSlots = new Map<number, { slot: number; matVer: number; det: number; min: [number, number, number]; max: [number, number, number]; cull: number }>()
+  private staticOrderedIds: number[] = []
+  private staticOpaqueBundle: { key: string; bundle: any; count: number } | null = null
+  private staticPlanarBundle: { key: string; bundle: any; count: number } | null = null
+  private frameBgCache = new Map<string, any>()
+  private viewIds = new WeakMap<object, number>()
+  private nextViewId = 1
   private skyFwd = [0, 0, 0]
   private skyRight = [0, 0, 0]
   private skyUp = [0, 0, 0]
@@ -872,6 +886,8 @@ export class WebGpuRenderer implements WebRenderBackend {
         { binding: 1, resource: { buffer: this.boneBuf } },
       ],
     })
+    this.staticOpaqueBundle = null
+    this.staticPlanarBundle = null
   }
 
   private makeSolidTexture(r: number, g: number, b: number, a: number): { tex: any; view: any; sampler: any } {
@@ -1400,30 +1416,135 @@ export class WebGpuRenderer implements WebRenderBackend {
     this.statDraws++
   }
 
+  private viewIdOf(v: any): number {
+    if (!v || typeof v !== 'object') return 0
+    let id = this.viewIds.get(v)
+    if (!id) {
+      id = this.nextViewId++
+      this.viewIds.set(v, id)
+    }
+    return id
+  }
+
+  private getCachedFrameBg(ubo: any, shView: any, envView: any, planarView: any, aoView: any): { bg: any; key: string } {
+    const key = `${this.viewIdOf(ubo)}|${this.viewIdOf(shView)}|${this.viewIdOf(envView)}|${this.viewIdOf(planarView)}|${this.viewIdOf(aoView)}`
+    let bg = this.frameBgCache.get(key)
+    if (!bg) {
+      if (this.frameBgCache.size > 32) this.frameBgCache.clear()
+      bg = this.device.createBindGroup({
+        layout: this.frameBgl,
+        entries: [
+          { binding: 0, resource: { buffer: ubo } },
+          { binding: 1, resource: shView },
+          { binding: 2, resource: this.shadowCmpSampler },
+          { binding: 3, resource: envView },
+          { binding: 4, resource: this.linearClampSampler },
+          { binding: 5, resource: planarView },
+          { binding: 6, resource: aoView },
+        ],
+      })
+      this.frameBgCache.set(key, bg)
+    }
+    return { bg, key }
+  }
+
   private prepareAndUploadObjects(scene: WebScene): void {
     const objs = scene.renderables(this.objs)
     const n = objs.length
+    scene.advanceStaticTracking(objs)
+
     if (this.objCull.length < n) {
       const cap = Math.max(64, n * 2)
       this.objCull = new Uint8Array(cap)
       this.objSlot = new Int32Array(cap)
       this.objDet = new Float32Array(cap)
       this.objSkinned = new Uint8Array(cap)
+      this.objIsStatic = new Uint8Array(cap)
     }
     if (n > this.objectCap) {
       while (this.objectCap < n) this.objectCap *= 2
-      this.objectCpu = new Float32Array(this.objectCap * OBJECT_INSTANCE_FLOATS)
+      const nextCpu = new Float32Array(this.objectCap * OBJECT_INSTANCE_FLOATS)
+      nextCpu.set(this.objectCpu.subarray(0, Math.min(this.objectCpu.length, nextCpu.length)))
+      this.objectCpu = nextCpu
       this.objectBuf.destroy?.()
       this.objectBuf = this.device.createBuffer({
         size: this.objectCap * OBJECT_INSTANCE_BYTES,
         usage: W_BUF.STORAGE | W_BUF.COPY_DST,
       })
       this.rebuildObjBindGroup()
+      this.staticSeenSceneVer = -1
     }
 
+    // 检查静态集合拓扑是否变化：未变时静态槽位固定在 [0 .. staticCount)，仅局部更新属性变化的槽位
+    const topologyChanged = this.staticSeenSceneVer !== scene.staticSceneVersion
+    if (topologyChanged) {
+      this.staticSeenSceneVer = scene.staticSceneVersion
+      this.staticTopologyGen++
+      this.staticSlots.clear()
+      this.staticOrderedIds.length = 0
+      this.staticOpaqueBundle = null
+      this.staticPlanarBundle = null
+
+      // 收集全部内置静态不透明对象并按 (mode/cull, textures, shape) 排序，最大化 GPURenderBundle 管线与材质合批连续性
+      const candidates: { o: WebObject; sortKey: string }[] = []
+      for (let i = 0; i < n; i++) {
+        const o = objs[i]
+        if (this.gfx.bound(o.id)) continue
+        const mi = wgpuModeInfo(o.mat.mode)
+        if (mi.blend !== 'none' || !scene.isStaticCandidate(o)) continue
+        if (!this.mesh(scene, o.shape)) continue
+        const t = o.ext.textures
+        const sortKey = `${o.mat.mode}|${o.mat.cull ?? mi.cull}|${t?.map ?? 0}:${t?.normal ?? 0}:${t?.mask ?? 0}|${o.shape}`
+        candidates.push({ o, sortKey })
+      }
+      candidates.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.o.id - b.o.id))
+
+      for (let s = 0; s < candidates.length; s++) {
+        const o = candidates[s].o
+        const m = this.mesh(scene, o.shape)!
+        const mn: [number, number, number] = [0, 0, 0]
+        const mx: [number, number, number] = [0, 0, 0]
+        worldBounds(scene.worldMatrix(o), m.min, m.max, mn, mx)
+        const packed = packObjectInstance(scene, o, this.objectCpu, s * OBJECT_INSTANCE_FLOATS, false, 0)
+        this.staticSlots.set(o.id, { slot: s, matVer: o._matVer, det: packed.det, min: mn, max: mx, cull: 1 })
+        this.staticOrderedIds.push(o.id)
+      }
+      if (candidates.length > 0) {
+        const staticBytes = candidates.length * OBJECT_INSTANCE_BYTES
+        this.device.queue.writeBuffer(this.objectBuf, 0, this.objectCpu.buffer, 0, staticBytes)
+        this.statUboBytes += staticBytes
+      }
+    }
+
+    const staticCount = this.staticOrderedIds.length
+    let dynSlot = staticCount
     let boneCursor = 0
+
     for (let i = 0; i < n; i++) {
       const o = objs[i]
+      const sRec = this.staticSlots.get(o.id)
+      if (sRec !== undefined) {
+        this.objIsStatic[i] = 1
+        this.objSlot[i] = sRec.slot
+        this.objCull[i] = sRec.cull
+        this.objSkinned[i] = 0
+        const mn = (this.objMin[i] ??= [0, 0, 0])
+        const mx = (this.objMax[i] ??= [0, 0, 0])
+        mn[0] = sRec.min[0]; mn[1] = sRec.min[1]; mn[2] = sRec.min[2]
+        mx[0] = sRec.max[0]; mx[1] = sRec.max[1]; mx[2] = sRec.max[2]
+        if (!topologyChanged && sRec.matVer !== o._matVer) {
+          const packed = packObjectInstance(scene, o, this.objectCpu, sRec.slot * OBJECT_INSTANCE_FLOATS, false, 0)
+          sRec.matVer = o._matVer
+          sRec.det = packed.det
+          const byteOff = sRec.slot * OBJECT_INSTANCE_BYTES
+          this.device.queue.writeBuffer(this.objectBuf, byteOff, this.objectCpu.buffer, byteOff, OBJECT_INSTANCE_BYTES)
+          this.statUboBytes += OBJECT_INSTANCE_BYTES
+        }
+        this.objDet[i] = sRec.det
+        continue
+      }
+
+      this.objIsStatic[i] = 0
       const gfxBound = this.gfx.bound(o.id)
       let cull = 0
       if (!o.shape.startsWith('skin:') && !(gfxBound && (!this.gfx.casts(o.id) || this.gfx.noCull(o.id)))) {
@@ -1436,9 +1557,9 @@ export class WebGpuRenderer implements WebRenderBackend {
         }
       }
       this.objCull[i] = cull
-      this.objSlot[i] = i
+      const slot = dynSlot++
+      this.objSlot[i] = slot
 
-      // 蒙皮骨骼矩阵收集
       let skinned = false
       let boneBase = 0
       const boneIds: number[] | undefined = o.ext.bones
@@ -1470,13 +1591,15 @@ export class WebGpuRenderer implements WebRenderBackend {
         }
       }
       this.objSkinned[i] = skinned ? 1 : 0
-      const packed = packObjectInstance(scene, o, this.objectCpu, i * OBJECT_INSTANCE_FLOATS, skinned, boneBase)
+      const packed = packObjectInstance(scene, o, this.objectCpu, slot * OBJECT_INSTANCE_FLOATS, skinned, boneBase)
       this.objDet[i] = packed.det
     }
 
-    if (n > 0) {
-      const byteLen = n * OBJECT_INSTANCE_BYTES
-      this.device.queue.writeBuffer(this.objectBuf, 0, this.objectCpu.buffer, 0, byteLen)
+    const dynCount = dynSlot - staticCount
+    if (dynCount > 0) {
+      const byteOff = staticCount * OBJECT_INSTANCE_BYTES
+      const byteLen = dynCount * OBJECT_INSTANCE_BYTES
+      this.device.queue.writeBuffer(this.objectBuf, byteOff, this.objectCpu.buffer, byteOff, byteLen)
       this.statUboBytes += byteLen
     }
     if (boneCursor > 0) {
@@ -1625,35 +1748,40 @@ export class WebGpuRenderer implements WebRenderBackend {
       && (this.aoOverride !== null ? this.aoOverride : (scene.render.aoExplicit && scene.render.post.ao > 0 && !scene.render.caps.enabled))
 
     this.uploadFrameUniforms(scene, target.frameUbo, camPos, w, h, planarOn, sh, false)
-    const frameBg = this.device.createBindGroup({
-      layout: this.frameBgl,
-      entries: [
-        { binding: 0, resource: { buffer: target.frameUbo } },
-        { binding: 1, resource: sh && this.shadowTarget ? this.shadowTarget.view : this.dummyDepth.view },
-        { binding: 2, resource: this.shadowCmpSampler },
-        { binding: 3, resource: this.envCube ? this.envCube.view : this.dummyCube.view },
-        { binding: 4, resource: this.linearClampSampler },
-        { binding: 5, resource: planarOn && this.planarTarget ? this.planarTarget.view : this.blackTex.view },
-        { binding: 6, resource: this.whiteTex.view },
-      ],
-    })
+    const { bg: frameBg, key: frameBgKey } = this.getCachedFrameBg(
+      target.frameUbo,
+      sh && this.shadowTarget ? this.shadowTarget.view : this.dummyDepth.view,
+      this.envCube ? this.envCube.view : this.dummyCube.view,
+      planarOn && this.planarTarget ? this.planarTarget.view : this.blackTex.view,
+      this.whiteTex.view,
+    )
 
-    // 分离不透明与透明队列
+    const canBundle = typeof this.device.createRenderBundleEncoder === 'function'
+      && typeof (encoder as any) === 'object'
+      && this.staticOrderedIds.length > 0
+      && this.staticOrderedIds.length <= 1000
+
+    // 分离不透明与透明队列（启用 GPURenderBundle 时跳过静态不透明对象的逐帧 JS 遍历与剔除）
     const opaque = this.queueOpaque
+    const dynOpaque = this.queueDynamicOpaque
     const trans = this.queueTrans
     const dist = this.queueDist
     opaque.length = 0
+    dynOpaque.length = 0
     trans.length = 0
     dist.length = 0
     const objs = this.objs
     for (let i = 0; i < objs.length; i++) {
+      if (canBundle && this.objIsStatic[i]) continue
       const o = objs[i]
       if (this.gfx.bound(o.id)) continue
       if (exclude && (exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) !== 0) continue
       if (this.objCull[i] && !boundsVisibleZeroToOne(this.viewProj, this.objMin[i], this.objMax[i])) continue
       const mi = wgpuModeInfo(o.mat.mode)
-      if (mi.blend === 'none') opaque.push(i)
-      else {
+      if (mi.blend === 'none') {
+        opaque.push(i)
+        dynOpaque.push(i)
+      } else {
         const wm = scene.worldMatrix(o)
         const dx = wm[12] - camPos[0], dy = wm[13] - camPos[1], dz = wm[14] - camPos[2]
         dist.push(dx * dx + dy * dy + dz * dz)
@@ -1736,7 +1864,16 @@ export class WebGpuRenderer implements WebRenderBackend {
       this.statDraws++
     }
 
-    this.encodeObjectList(pass1, encoder, scene, opaque, frameBg, target.format, target.samples, false, true)
+    if (canBundle && typeof pass1.executeBundles === 'function') {
+      const bCache = this.getOrRecordStaticBundle(scene, frameBg, frameBgKey, target.format, target.samples, exclude, target.reflecting)
+      if (bCache && bCache.count > 0) {
+        pass1.executeBundles([bCache.bundle])
+        this.statBundleHits += bCache.count
+      }
+      this.encodeObjectList(pass1, encoder, scene, dynOpaque, frameBg, target.format, target.samples, false, true, target.reflecting)
+    } else {
+      this.encodeObjectList(pass1, encoder, scene, opaque, frameBg, target.format, target.samples, false, true, target.reflecting)
+    }
 
     let depthSnapshotView: any | null = null
     if (needsSplitPass) {
@@ -1791,6 +1928,62 @@ export class WebGpuRenderer implements WebRenderBackend {
     return depthSnapshotView
   }
 
+  private getOrRecordStaticBundle(
+    scene: WebScene,
+    frameBg: any,
+    frameBgKey: string,
+    format: string,
+    samples: number,
+    exclude: number,
+    reflecting: boolean,
+  ): { key: string; bundle: any; count: number } | null {
+    const bundleKey = `${this.staticTopologyGen}|${frameBgKey}|${format}|${samples}|${exclude}|${reflecting ? 1 : 0}`
+    const cached = reflecting ? this.staticPlanarBundle : this.staticOpaqueBundle
+    if (cached && cached.key === bundleKey) return cached
+
+    const rbe = this.device.createRenderBundleEncoder({
+      colorFormats: [format],
+      depthStencilFormat: 'depth32float',
+      sampleCount: samples,
+    })
+    rbe.setBindGroup(0, frameBg)
+    rbe.setBindGroup(2, this.objBindGroup)
+
+    let lastPipe: any = null
+    let lastMatBg: any = null
+    let count = 0
+    for (let i = 0; i < this.staticOrderedIds.length; i++) {
+      const id = this.staticOrderedIds[i]
+      const o = scene.get(id)
+      const sRec = this.staticSlots.get(id)
+      if (!o || !sRec) continue
+      if (exclude && (exclude & (1 << ((o.ext.layer as number | undefined) ?? 0))) !== 0) continue
+      const m = this.mesh(scene, o.shape)
+      if (!m) continue
+      const mi = wgpuModeInfo(o.mat.mode)
+      const ccw = (reflecting ? -sRec.det : sRec.det) < 0
+      const cull = o.mat.cull ?? mi.cull
+      const pipe = this.getLitPipeline(format, samples, 'none', cull, ccw, true, false)
+      if (pipe !== lastPipe) {
+        rbe.setPipeline(pipe)
+        lastPipe = pipe
+      }
+      const matBg = this.getMaterialBindGroup(scene, o, null)
+      if (matBg !== lastMatBg) {
+        rbe.setBindGroup(1, matBg)
+        lastMatBg = matBg
+      }
+      rbe.setVertexBuffer(0, m.vbo)
+      rbe.setIndexBuffer(m.ibo, 'uint32')
+      rbe.drawIndexed(m.count, 1, 0, 0, sRec.slot)
+      count++
+    }
+    const entry = { key: bundleKey, bundle: rbe.finish(), count }
+    if (reflecting) this.staticPlanarBundle = entry
+    else this.staticOpaqueBundle = entry
+    return entry
+  }
+
   private encodeObjectList(
     pass: any,
     encoder: any,
@@ -1801,6 +1994,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     samples: number,
     transparent: boolean,
     depthWrite: boolean,
+    reflecting = false,
   ): void {
     if (!indices.length) return
     pass.setBindGroup(0, frameBg)
@@ -1814,7 +2008,8 @@ export class WebGpuRenderer implements WebRenderBackend {
       if (!m) continue
       const mi = wgpuModeInfo(o.mat.mode)
       const sk = this.objSkinned[idx] === 1
-      const ccw = this.objDet[idx] < 0
+      const det = reflecting ? -this.objDet[idx] : this.objDet[idx]
+      const ccw = det < 0
       const cull = o.mat.cull ?? mi.cull
       const pipe = this.getLitPipeline(format, samples, transparent ? mi.blend : 'none', cull, ccw, depthWrite, sk)
       if (pipe !== lastPipe) {
@@ -2259,7 +2454,7 @@ export class WebGpuRenderer implements WebRenderBackend {
 
   extraStats(): Record<string, number | string | boolean> {
     return {
-      bundleHits: this.statBundleHits,
+      bundleHits: this.statBundleHits + (this.gfx.lastBundleHits ?? 0),
       dynamicDraws: this.statDraws + this.gfx.lastDraws,
       uboUploadBytes: this.statUboBytes + this.gfx.lastUboBytes,
     }
