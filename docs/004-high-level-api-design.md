@@ -2558,8 +2558,8 @@ M6 的目标见第 12 节：`Engine` 的 Web 实现与可移植契约的屏蔽�
 宿主与构建：
 
 - 没实现的方法在运行时第一次调用时 `warn` 一次并返回中性值；20.2 末尾说的“`pot web` 构建后打印没实现的方法”没有做，以运行时告警为准。
-- `ctx.gfx.backend` 在 Web 宿主上为 `'webgl2'`（Unity 的 WebGL 包是 `'gles3'`）；没有 WebGL2 上下文时 `gfxUnsupported` 返回原因，gfx 的方法整组不提供。
-- 界面与 `mouse()`、`screen()` 用 CSS 像素；WebGL 画布按 `devicePixelRatio` 与 `quality.renderScale` 决定实际分辨率。
+- `ctx.gfx.backend` 在 Web 宿主上按实际选用的渲染后端返回 `'webgpu'` 或 `'webgl2'`（Unity 的 WebGL 包是 `'gles3'`）；没有可用图形上下文时 `gfxUnsupported` 返回原因，gfx 的方法整组不提供。单 Worker 隔离与纯 TS WebGPU 后端规格见第 25 节与 `009-web-worker-and-webgpu.md`。
+- 界面与 `mouse()`、`screen()` 用 CSS 像素；3D 画布按 `devicePixelRatio` 与 `quality.renderScale` 决定实际分辨率。
 
 顶点、贴图单元与蒙皮：
 
@@ -3005,3 +3005,25 @@ defineGame({
   1. 清理 `kits/harbor/shaders/apron.frag` 文件头的 UTF-8 BOM，并在 `js/scripts/build.js` 生成 `kits.json` 时统一剥离文件头 `\uFEFF`。
   2. `DataService._read` 与 `gfx.preprocess` 均在入口剥离前导 `\uFEFF`，兼顾 Windows 工具保存的带 BOM `.json` / `.frag` / `.vert` 文件及内联着色器源码。
   3. `pot-dev run` 按目标游戏目录解析有效套件目录（`resolveKitsDir`，优先 `<game>/.pot/kits`，其次仓库 `kits/` 或内置 `assets/kits/`），启动 Runner 时传入 `-potKits=<目录>`，复用已连接且运行中的 Runner 切游戏时同步更新 `GameFS.KitRoot`，使公共缓存中的预编译 Runner 与 `pot-dev check` / `test` / `web` 读取同一份套件资源并立即生效。
+
+## 25. Web 原生宿主 Worker 化与纯 TS WebGPU 后端（009）
+
+详细设计与里程碑见 `009-web-worker-and-webgpu.md`，核心契约如下：
+
+1. **三项硬约束**：
+   - **零运行时 WASM**：运行时不携带任何跨端图形库或着色器编译器 WASM，GLSL ES → WGSL 转译与反射全部在 `pot-dev web` 构建阶段离线完成。
+   - **三文件纯静态产物不变**：输出目录保持 `index.html + pot-web.js + game.js` 三个文件，不依赖 `SharedArrayBuffer` 与 `COOP/COEP` 响应头；Worker 通过 `pot-web.js` 同源或 `Blob` 自举创建。
+   - **双后端与双线程模式透明回退**：支持 `navigator.gpu`（且自定义着色器预转译条目齐备）时优先选用纯 TS `WebGpuRenderer`（`wgpu.ts` + `wgpu-gfx.ts`），否则回退 `WebRenderer`（WebGL2）；支持 `OffscreenCanvas` 时将 `Runtime + WebScene + WebPhysics + WebRenderBackend + WebUI` 整体放入专用游戏 Worker，否则回退主线程循环，对游戏代码完全透明。
+2. **渲染后端统一契约（`web/backend.ts`）**：
+   - `WebGfxBackend` 统一暴露 `backendName: 'webgl2' | 'webgpu'` 与 `program` / `bind` / `uniform` / `uniformArray` / `texture` / `instances` / `bakeBegin` / `bake` / `post` / `postEnable` / `inspect?`。
+   - `WebRenderBackend` 统一暴露 `kind: 'webgl2' | 'webgpu'`、`gfx`、`render(scene, width, height, timeSec)`、`extraStats?()`、`dispose()`。
+3. **单 Worker 隔离与主线程桥接（`worker-protocol.ts` + `worker-runtime.ts`）**：
+   - 主线程仅保留 DOM 输入监听、`AudioContext` 真实播放、`localStorage` 落盘、加载界面与左下角帧率/诊断条；`glCanvas` 与 `uiCanvas` 经 `transferControlToOffscreen()` 移交 Worker。
+   - 文字测量与贴图栅格化在 Worker 内直接用 `OffscreenCanvas` 2D 上下文同步完成；`cacheRead` 读启动时注入的内存快照，`cacheWrite` 同步改内存表并异步通知主线程写回 `localStorage`；音频经 `WorkerAudioProxy` 收集本帧操作与监听者位姿，帧末随 `frame` 消息批量交给主线程 `WebAudio`。
+4. **构建期 WGSL 预转译（`js/pot-dev/src/wgsl-cook.js`）**：
+   - `buildWeb` 在无画面宿主预热与静态扫描中捕获宏展开后的最终 `(vs, fs)` GLSL 源码，按 `std140` 收拢散装 Uniform 到 `@group(1) @binding(0)`，将采样器拆分为独立 `texture_*` + `sampler` 对并离线转译为 WGSL，按 FNV-1a 64 位哈希缓存于 `<gameDir>/.pot/shader-cache/`，写入 `game.js` 的 `globalThis.__potShaders`。
+5. **纯 TS WebGPU 管线与可观测性（`wgpu.ts` + `wgpu-gfx.ts`）**：
+   - 裁剪空间 `[0, 1]`，主相机与平面反射开启 Reversed-Z（`depth32float`，近 1 远 0，`greater-equal`），全屏 Quad 左上角 `(0, 0)`，正常相机 `frontFace: 'cw'`、镜像相机 `'ccw'`、主光阴影双面 `cullMode: 'none'`。
+   - 三层 `BindGroup`（帧常量与环境贴图 / 材质与动态偏移 UBO / 全场 `potObjects` + `potBones` 只读 `StorageBuffer`），静态网格块连续静止后录入 `GPURenderBundle` 零开销重放；桌面端支持半分辨率 Compute GTAO（`scene.render.post.ao > 0`）。
+   - URL 参数支持 `?potWebBackend=auto|webgpu|webgl2` 与 `?potWebWorker=0|1`；诊断条带 `[wgpu·W]` / `[gl2·M]` 等前缀，`__potApp.renderStats()` 与 `await __potApp.fetchStats()` 返回后端、Worker 状态、RenderBundle 命中与动态提交统计。
+
