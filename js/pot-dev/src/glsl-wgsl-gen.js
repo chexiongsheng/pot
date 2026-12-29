@@ -1143,26 +1143,40 @@ function emitStageWgsl(stage, info, layout, varyingMap) {
         break
       }
       case 'for': {
-        // 统一将 GLSL for (init; cond; step) 转为带独立块作用域的 WGSL for / loop，保证任意复杂 step（含逗号表达式）合法
-        outLines.push(`${indent}{`)
         const loopScopes = [...ctx.scopes, new Map()]
         const lctx = { ...ctx, scopes: loopScopes }
-        if (s.init) emitStmt(s.init, outLines, indent + '  ', lctx)
+        const initLines = []
+        if (s.init) emitStmt(s.init, initLines, '', lctx)
         const loopNonUniform = ctx.nonUniform || (s.cond ? isExprNonUniform(s.cond, loopScopes) : false)
+        const preC = []
+        const cc = s.cond ? emitExpr(s.cond, { ...lctx, preLines: preC, nonUniform: loopNonUniform }) : ''
+        const preS = []
+        if (s.step) emitStmtExpr(s.step, { ...lctx, preLines: preS, nonUniform: loopNonUniform })
+
+        // 标准单初始化、无前置副作用条件、单更新步的循环直接生成原生 WGSL for (...)，便于 D3D12/Metal 展开与寄存器分配
+        if (initLines.length <= 1 && preC.length === 0 && preS.length <= 1) {
+          const initPart = initLines.length === 1 ? initLines[0].replace(/;\s*$/, '') : ''
+          const stepPart = preS.length === 1 ? preS[0].replace(/;\s*$/, '') : ''
+          outLines.push(`${indent}for (${initPart}; ${cc}; ${stepPart}) {`)
+          const bodyScopes = [...loopScopes, new Map()]
+          const bodyStmts = s.body.kind === 'block' ? s.body.stmts : [s.body]
+          for (const b of bodyStmts) emitStmt(b, outLines, indent + '  ', { ...lctx, scopes: bodyScopes, nonUniform: loopNonUniform })
+          outLines.push(`${indent}}`)
+          break
+        }
+
+        outLines.push(`${indent}{`)
+        for (const il of initLines) outLines.push(`${indent}  ${il}`)
         outLines.push(`${indent}  loop {`)
         if (s.cond) {
-          const preC = []
-          const cc = emitExpr(s.cond, { ...lctx, preLines: preC, nonUniform: loopNonUniform })
           for (const l of preC) outLines.push(`${indent}    ${l}`)
           outLines.push(`${indent}    if (!(${cc})) { break; }`)
         }
         const bodyScopes = [...loopScopes, new Map()]
         const bodyStmts = s.body.kind === 'block' ? s.body.stmts : [s.body]
         for (const b of bodyStmts) emitStmt(b, outLines, indent + '    ', { ...lctx, scopes: bodyScopes, nonUniform: loopNonUniform })
-        if (s.step) {
+        if (preS.length) {
           outLines.push(`${indent}    continuing {`)
-          const preS = []
-          emitStmtExpr(s.step, { ...lctx, preLines: preS, nonUniform: loopNonUniform })
           for (const l of preS) outLines.push(`${indent}      ${l}`)
           outLines.push(`${indent}    }`)
         }

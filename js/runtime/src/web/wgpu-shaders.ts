@@ -859,7 +859,7 @@ struct AoParams {
 
 @group(0) @binding(0) var<uniform> ao: AoParams;
 @group(0) @binding(1) var uDepth: texture_depth_2d;
-@group(0) @binding(2) var uOut: texture_storage_2d<r8unorm, write>;
+@group(0) @binding(2) var uOut: texture_storage_2d<rgba8unorm, write>;
 
 fn eyeDepth(raw: f32) -> f32 {
   let d01 = 1.0 - clamp(raw, 0.0, 1.0);
@@ -963,5 +963,33 @@ fn fsAoApply(in: AoApplyOut) -> @location(0) vec4<f32> {
   }
   let v = mix(1.0, sum / max(wsum, 1e-4), 0.45);
   return vec4<f32>(v, v, v, 1.0);
+}
+`
+
+/** 将 depth32float 场景深度快照转为可线性采样的 rgba16float 贴图（供 pot_SceneDepth 与 gfx.post 的 depth 输入采样） */
+export const DEPTH_TO_FLOAT_WGSL = /* wgsl */ `
+@group(0) @binding(0) var uDepth: texture_depth_2d;
+
+struct DepthBlitOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vsDepthBlit(@builtin(vertex_index) vid: u32) -> DepthBlitOut {
+  let u = f32((vid << 1u) & 2u);
+  let v = f32(vid & 2u);
+  var out: DepthBlitOut;
+  out.pos = vec4<f32>(u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0);
+  out.uv = vec2<f32>(u, v);
+  return out;
+}
+
+@fragment
+fn fsDepthBlit(in: DepthBlitOut) -> @location(0) vec4<f32> {
+  let dims = vec2<i32>(textureDimensions(uDepth, 0));
+  let p = clamp(vec2<i32>(in.uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
+  let d = textureLoad(uDepth, p, 0);
+  return vec4<f32>(d, d, d, 1.0);
 }
 `

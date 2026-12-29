@@ -20,7 +20,7 @@ import { computeShadows, shadowFade, ShadowSetup } from './shadow'
 import type { WebTexture } from './texture'
 import type { PrecompiledWgslEntry } from './worker-protocol'
 import { registerWebGpuBackend } from './worker-runtime'
-import { BLIT_WGSL, GTAO_APPLY_WGSL, GTAO_COMPUTE_WGSL, LIT_WGSL, MAX_WGPU_LIGHTS, SHADOW_WGSL, SKY_WGSL } from './wgpu-shaders'
+import { BLIT_WGSL, DEPTH_TO_FLOAT_WGSL, GTAO_APPLY_WGSL, GTAO_COMPUTE_WGSL, LIT_WGSL, MAX_WGPU_LIGHTS, SHADOW_WGSL, SKY_WGSL } from './wgpu-shaders'
 
 /** W3C WebGPU 标准数值位掩码常量（免除 Node 单测环境对全局 GPU* 常量的依赖） */
 export const W_BUF = {
@@ -426,6 +426,7 @@ export type WgpuGfxFactory = (
     white: { view: any; sampler: any }
     black: { view: any; sampler: any }
     whiteCube: { view: any; sampler: any }
+    dummyDepth: { view: any }
     shaders?: Record<string, PrecompiledWgslEntry>
   },
 ) => WgpuGfxDriver
@@ -522,6 +523,7 @@ export class WebGpuRenderer implements WebRenderBackend {
   private shadowModule: any
   private skyModule: any
   private blitModule: any
+  private depthBlitModule: any
   private gtaoComputeModule: any
   private gtaoApplyModule: any
 
@@ -532,6 +534,7 @@ export class WebGpuRenderer implements WebRenderBackend {
   private shadowMatBgl: any
   private skyBgl: any
   private blitBgl: any
+  private depthBlitBgl: any
   private gtaoComputeBgl: any
   private gtaoApplyBgl: any
 
@@ -581,7 +584,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     msTex: any | null; msView: any | null
     depthTex: any; depthView: any
   } | null = null
-  private depthCopy: { w: number; h: number; tex: any; view: any } | null = null
+  private depthCopy: { w: number; h: number; tex: any; view: any; floatTex: any; floatView: any } | null = null
   private planarTarget: { w: number; h: number; mips: number; tex: any; view: any; mip0View: any; depthTex: any; depthView: any } | null = null
   private shadowTarget: { w: number; h: number; tex: any; view: any } | null = null
   private envCube: { size: number; mips: number; tex: any; view: any } | null = null
@@ -676,6 +679,7 @@ export class WebGpuRenderer implements WebRenderBackend {
           white: this.whiteTex,
           black: this.blackTex,
           whiteCube: { view: this.dummyCube.view, sampler: this.linearClampSampler },
+          dummyDepth: this.dummyDepth,
           shaders: this.shaders,
         })
       : new NullWgpuGfx()
@@ -737,6 +741,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     this.shadowModule = dev.createShaderModule({ label: 'pot-shadow', code: SHADOW_WGSL })
     this.skyModule = dev.createShaderModule({ label: 'pot-sky', code: SKY_WGSL })
     this.blitModule = dev.createShaderModule({ label: 'pot-blit', code: BLIT_WGSL })
+    this.depthBlitModule = dev.createShaderModule({ label: 'pot-depth-blit', code: DEPTH_TO_FLOAT_WGSL })
     this.gtaoComputeModule = dev.createShaderModule({ label: 'pot-gtao-cs', code: GTAO_COMPUTE_WGSL })
     this.gtaoApplyModule = dev.createShaderModule({ label: 'pot-gtao-apply', code: GTAO_APPLY_WGSL })
 
@@ -789,11 +794,14 @@ export class WebGpuRenderer implements WebRenderBackend {
         { binding: 1, visibility: W_STAGE.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     })
+    this.depthBlitBgl = dev.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: W_STAGE.FRAGMENT, texture: { sampleType: 'depth' } }],
+    })
     this.gtaoComputeBgl = dev.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: W_STAGE.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: W_STAGE.COMPUTE, texture: { sampleType: 'depth' } },
-        { binding: 2, visibility: W_STAGE.COMPUTE, storageTexture: { access: 'write-only', format: 'r8unorm' } },
+        { binding: 2, visibility: W_STAGE.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
       ],
     })
     this.gtaoApplyBgl = dev.createBindGroupLayout({
@@ -836,7 +844,14 @@ export class WebGpuRenderer implements WebRenderBackend {
       size: [1, 1], format: 'depth32float',
       usage: W_TEX.RENDER_ATTACHMENT | W_TEX.TEXTURE_BINDING,
     })
-    this.dummyDepth = { tex: dTex, view: dTex.createView() }
+    const dView = dTex.createView()
+    const initEnc = dev.createCommandEncoder()
+    initEnc.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: { view: dView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    }).end()
+    dev.queue.submit([initEnc.finish()])
+    this.dummyDepth = { tex: dTex, view: dView }
 
     const cTex = dev.createTexture({
       size: [1, 1, 6], format: 'rgba8unorm',
@@ -886,7 +901,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     return s
   }
 
-  private gpuTexture(t: WebTexture, encoder?: any): WgpuTexEntry {
+  private gpuTexture(t: WebTexture): WgpuTexEntry {
     if (t.gpu) {
       const gpuObj = t.gpu as any
       if (gpuObj.view && gpuObj.sampler) return gpuObj as WgpuTexEntry
@@ -912,12 +927,10 @@ export class WebGpuRenderer implements WebRenderBackend {
       [t.width, t.height],
     )
     if (mips > 1) {
-      if (encoder) this.generateMipmaps(encoder, tex, format, t.width, t.height, mips, 1)
-      else {
-        const enc = dev.createCommandEncoder()
-        this.generateMipmaps(enc, tex, format, t.width, t.height, mips, 1)
-        dev.queue.submit([enc.finish()])
-      }
+      // 使用独立临时编码器生成一次性 mipmap，避免在主编码器的 RenderPass 打开期间嵌套 beginRenderPass
+      const mipEnc = dev.createCommandEncoder({ label: 'pot-tex-mip' })
+      this.generateMipmaps(mipEnc, tex, format, t.width, t.height, mips, 1)
+      dev.queue.submit([mipEnc.finish()])
     }
     const entry: WgpuTexEntry = {
       src: t,
@@ -1212,9 +1225,9 @@ export class WebGpuRenderer implements WebRenderBackend {
     const key = `${mId}|${bId}|${kId}`
     let bg = this.matBindGroups.get(key)
     if (bg) return bg
-    const main = mId ? this.gpuTexture(scene.textures.get(mId)!, encoder) : this.whiteTex
-    const bump = bId ? this.gpuTexture(scene.textures.get(bId)!, encoder) : this.flatBumpTex
-    const mask = kId ? this.gpuTexture(scene.textures.get(kId)!, encoder) : this.whiteTex
+    const main = mId ? this.gpuTexture(scene.textures.get(mId)!) : this.whiteTex
+    const bump = bId ? this.gpuTexture(scene.textures.get(bId)!) : this.flatBumpTex
+    const mask = kId ? this.gpuTexture(scene.textures.get(kId)!) : this.whiteTex
     bg = this.device.createBindGroup({
       layout: this.matBgl,
       entries: [
@@ -1230,12 +1243,12 @@ export class WebGpuRenderer implements WebRenderBackend {
     return bg
   }
 
-  private getShadowMatBindGroup(scene: WebScene, o: WebObject, encoder: any): any {
+  private getShadowMatBindGroup(scene: WebScene, o: WebObject, _encoder?: any): any {
     const slots: Record<string, number> | undefined = o.ext.textures
     const mId = slots?.map && scene.textures.get(slots.map) ? slots.map : 0
     let bg = this.shadowMatBindGroups.get(mId)
     if (bg) return bg
-    const main = mId ? this.gpuTexture(scene.textures.get(mId)!, encoder) : this.whiteTex
+    const main = mId ? this.gpuTexture(scene.textures.get(mId)!) : this.whiteTex
     bg = this.device.createBindGroup({
       layout: this.shadowMatBgl,
       entries: [
@@ -1314,7 +1327,10 @@ export class WebGpuRenderer implements WebRenderBackend {
     // 3. 主离屏 HDR 前向 Pass
     const q = rc.effectiveQuality()
     const [rw, rh] = scaledSize(width, height, q)
-    const st = this.ensureSceneTarget(rw, rh, q.msaa >= 4 ? 4 : 1, q.hdr ? 'rgba16float' : 'rgba8unorm')
+    const needSingleSampleDepth = this.gfx.wantsDepth()
+      || (this.aoOverride !== null ? this.aoOverride : (rc.aoExplicit && rc.post.ao > 0 && !rc.caps.enabled))
+    const samples = needSingleSampleDepth ? 1 : (q.msaa >= 4 ? 4 : 1)
+    const st = this.ensureSceneTarget(rw, rh, samples, q.hdr ? 'rgba16float' : 'rgba8unorm')
 
     viewFromCamera(camWorld, this.view)
     perspectiveReversedZ(env.fov, aspect, env.near, env.far, this.proj)
@@ -1733,7 +1749,7 @@ export class WebGpuRenderer implements WebRenderBackend {
         this.runGtao(encoder, scene, target.depthView, target.colorView, target.format, w, h, aspect)
       }
 
-      // 场景深度拷贝 + 透明深度预渲染
+      // 场景深度拷贝 + 透明深度预渲染 + 浮点贴图快照
       if (wantsDepthCopy) {
         const dc = this.ensureDepthCopy(w, h)
         encoder.copyTextureToTexture({ texture: target.depthTex }, { texture: dc.tex }, [w, h, 1])
@@ -1743,8 +1759,9 @@ export class WebGpuRenderer implements WebRenderBackend {
         })
         this.gfx.drawDepth(dPass, scene, gfxPass)
         dPass.end()
-        depthSnapshotView = dc.view
-        gfxPass.sceneDepthView = dc.view
+        this.blitDepthToFloat(encoder, dc.view, dc.floatView)
+        depthSnapshotView = dc.floatView
+        gfxPass.sceneDepthView = dc.floatView
       }
 
       // 续接透明队列 Pass（保留已画好的不透明颜色与深度）
@@ -2142,14 +2159,43 @@ export class WebGpuRenderer implements WebRenderBackend {
     this.sceneTarget = null
   }
 
+  private blitDepthToFloat(encoder: any, srcDepthView: any, dstFloatView: any): void {
+    let pipe = this.pipelines.get('depth-to-float')
+    if (!pipe) {
+      pipe = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.depthBlitBgl] }),
+        vertex: { module: this.depthBlitModule, entryPoint: 'vsDepthBlit' },
+        fragment: { module: this.depthBlitModule, entryPoint: 'fsDepthBlit', targets: [{ format: 'rgba16float' }] },
+        primitive: { topology: 'triangle-list' },
+      })
+      this.pipelines.set('depth-to-float', pipe)
+    }
+    const bg = this.device.createBindGroup({
+      layout: this.depthBlitBgl,
+      entries: [{ binding: 0, resource: srcDepthView }],
+    })
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: dstFloatView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+    })
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bg)
+    pass.draw(3)
+    pass.end()
+  }
+
   private ensureDepthCopy(w: number, h: number) {
     if (this.depthCopy && this.depthCopy.w === w && this.depthCopy.h === h) return this.depthCopy
     this.depthCopy?.tex.destroy?.()
+    this.depthCopy?.floatTex.destroy?.()
     const tex = this.device.createTexture({
       size: [w, h], format: 'depth32float',
       usage: W_TEX.RENDER_ATTACHMENT | W_TEX.TEXTURE_BINDING | W_TEX.COPY_DST,
     })
-    this.depthCopy = { w, h, tex, view: tex.createView() }
+    const floatTex = this.device.createTexture({
+      size: [w, h], format: 'rgba16float',
+      usage: W_TEX.RENDER_ATTACHMENT | W_TEX.TEXTURE_BINDING,
+    })
+    this.depthCopy = { w, h, tex, view: tex.createView(), floatTex, floatView: floatTex.createView() }
     return this.depthCopy
   }
 
@@ -2204,7 +2250,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     if (this.aoTarget && this.aoTarget.w === w && this.aoTarget.h === h) return this.aoTarget
     this.aoTarget?.tex.destroy?.()
     const tex = this.device.createTexture({
-      size: [w, h], format: 'r8unorm',
+      size: [w, h], format: 'rgba8unorm',
       usage: W_TEX.STORAGE_BINDING | W_TEX.TEXTURE_BINDING,
     })
     this.aoTarget = { w, h, tex, view: tex.createView() }
@@ -2233,6 +2279,7 @@ export class WebGpuRenderer implements WebRenderBackend {
     this.freePlanarTarget()
     this.freeShadowTarget()
     this.depthCopy?.tex.destroy?.()
+    this.depthCopy?.floatTex.destroy?.()
     this.aoTarget?.tex.destroy?.()
     this.envCube?.tex.destroy?.()
     this.whiteTex?.tex.destroy?.()

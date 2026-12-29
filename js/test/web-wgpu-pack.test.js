@@ -213,6 +213,7 @@ test('packObjectInstance 与 WebGpuRenderer：对象 192B 打包及完整单帧�
 
   const { device, canvas, stats } = createFakeGpuDevice()
   const renderer = new W.WebGpuRenderer(device, canvas, 'bgra8unorm')
+  stats.submits = 0
   renderer.render(scene, 800, 600, 0.5)
 
   assert.equal(stats.submits, 1, '整帧单次 queue.submit')
@@ -224,3 +225,92 @@ test('packObjectInstance 与 WebGpuRenderer：对象 192B 打包及完整单帧�
 
   renderer.dispose()
 })
+
+test('WebGpuGfx：消费预编译 __potShaders 完成自定义着色器绑定、实例缓冲、MRT 烘焙与后处理链录制', () => {
+  const W = loadWebPot().web
+  const { transpileGlslPairToWgsl } = require('../pot-dev/src/wgsl-cook')
+
+  const vs = `#version 310 es
+precision highp float;
+uniform mat4 pot_Model;
+uniform mat4 pot_ViewProj;
+layout(location = 0) in vec3 pot_Position;
+layout(location = 2) in vec2 pot_UV;
+layout(location = 5) in vec4 aInst; // pot:instance
+out vec2 vUv;
+void main() {
+  vUv = pot_UV;
+  gl_Position = pot_ViewProj * (pot_Model * vec4(pot_Position + aInst.xyz, 1.0));
+}
+`
+  const fs = `#version 310 es
+precision highp float;
+uniform vec4 uTint;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  fragColor = vec4(vUv, 0.5, 1.0) * uTint;
+}
+`
+  const bakeVs = `#version 310 es
+precision highp float;
+layout(location = 0) in vec3 pot_Position;
+layout(location = 2) in vec2 pot_UV;
+out vec2 vUv;
+void main() { vUv = pot_UV; gl_Position = vec4(pot_Position.xy, 0.0, 1.0); }
+`
+  const bakeFs = `#version 310 es
+precision highp float;
+uniform float uSeed;
+in vec2 vUv;
+layout(location = 0) out vec4 o0;
+layout(location = 1) out vec4 o1;
+void main() { o0 = vec4(vUv, uSeed, 1.0); o1 = vec4(1.0); }
+`
+
+  const shaders = {
+    [W.computeWgslShaderKey(vs, fs)]: transpileGlslPairToWgsl(vs, fs),
+    [W.computeWgslShaderKey(bakeVs, bakeFs)]: transpileGlslPairToWgsl(bakeVs, bakeFs),
+  }
+
+  const { device, canvas, stats } = createFakeGpuDevice()
+  const scene = new W.WebScene()
+  const renderer = new W.WebGpuRenderer(device, canvas, 'bgra8unorm', shaders)
+  renderer.gfx.attach(scene)
+
+  assert.equal(renderer.gfx.program('instProg', vs, fs), '')
+  assert.equal(renderer.gfx.program('bakeProg', bakeVs, bakeFs), '')
+  assert.match(renderer.gfx.program('missingProg', 'void main(){}', 'void main(){}'), /缺少预编译 WGSL/)
+
+  // MRT 2 目标烘焙
+  const bh = renderer.gfx.bakeBegin()
+  renderer.gfx.uniform(bh, 'uSeed', 1, 0.75, 0, 0, 0)
+  const bakedIds = renderer.gfx.bake(bh, 'bakeProg', 64, 64, 'rgba8,1,1,2,4;rgba16f,0,1,1,1', 0).split(',').map(Number)
+  assert.equal(bakedIds.length, 2)
+  assert.ok(scene.textures.get(bakedIds[0])?.gpu)
+
+  // 实例对象绑定与后处理链
+  const id = scene.spawn('quad', 'particles', 0)
+  renderer.gfx.bind(id, 'instProg', 4, 0, 0)
+  renderer.gfx.uniform(id, 'uTint', 4, 1, 0.5, 0.2, 1)
+  assert.equal(renderer.gfx.instances(id, 3, 'aInst:4', new Float32Array(12).buffer), '')
+  assert.equal(renderer.gfx.post(JSON.stringify({
+    targets: [{ name: 'tmp', scale: 0.5 }],
+    passes: [{ program: 'instProg', output: 'screen', inputs: [] }],
+  })), '')
+
+  stats.submits = 0
+  stats.indexedDraws.length = 0
+  renderer.render(scene, 640, 360, 1.0)
+  assert.equal(stats.submits, 1)
+  assert.ok(stats.indexedDraws.some((d) => d.inst === 3), '应执行 3 实例的自定义着色器绘制')
+
+  const insp = JSON.parse(renderer.gfx.inspect())
+  assert.equal(insp.backend, 'webgpu')
+  assert.equal(insp.programs, 2)
+  assert.equal(insp.baked, 2)
+  assert.equal(insp.postPasses, 1)
+
+  renderer.dispose()
+})
+

@@ -9,7 +9,7 @@ const path = require('path')
 const { loadPot, HeadlessEngine, loadGame } = require('./headless')
 const { transpileGlslPairToWgsl } = require('./glsl-wgsl-gen')
 
-const CACHE_VERSION = 1
+const CACHE_VERSION = 2
 
 function normalizeShaderSource(s) {
   return String(s ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')

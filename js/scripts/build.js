@@ -71,6 +71,8 @@ async function main() {
       loader: 'ts',
     },
     globalName: 'pot',
+    minifyWhitespace: true,
+    minifySyntax: true,
     footer: {
       js: [
         'globalThis.pot = pot;',
