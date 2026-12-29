@@ -11,6 +11,7 @@ import { invert, M4, multiply, srgbToLinear } from './math'
 import { primitiveMesh } from './geometry'
 import { computeTangents } from './mesh'
 import { evalSH } from './render'
+import type { WebGfxBackend } from './backend'
 import type { WebObject, WebScene } from './scene'
 import type { ShadowSetup } from './shadow'
 
@@ -508,7 +509,8 @@ function lin3(c: ArrayLike<number>): [number, number, number] {
   return [srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])]
 }
 
-export class WebGfx {
+export class WebGfx implements WebGfxBackend {
+  readonly backendName = 'webgl2' as const
   readonly gl: WebGL2RenderingContext
   private ctx: GfxContext
   private programs = new Map<string, GfxProgram>()
@@ -519,6 +521,9 @@ export class WebGfx {
   private lastTime = -1
   private dt = 0
   private frameCount = 0
+  /** 本帧 gfx 绘制与 uniform 上传字节统计（extraStats 用） */
+  lastDraws = 0
+  lastUboBytes = 0
   /** 绘制用的场景（宿主 attach） */
   scene: WebScene | null = null
   /** 烘焙临时绑定的下一个 id（负数递减，同 BakeBegin） */
@@ -571,6 +576,8 @@ export class WebGfx {
     this.dt = this.lastTime < 0 ? 0 : Math.max(0, time - this.lastTime)
     this.lastTime = time
     this.frameCount++
+    this.lastDraws = 0
+    this.lastUboBytes = 0
     if (this.baked.size) this.sweepBaked()
   }
 
@@ -1378,6 +1385,7 @@ export class WebGfx {
         if (sameValues(u.last, d)) continue
         u.last.set(d)
       } else u.last = new Float32Array(d)
+      this.lastUboBytes += need * 4
       switch (u.kind) {
         case 'f':
           if (u.comps === 1) gl.uniform1fv(u.loc, d)
@@ -1489,6 +1497,7 @@ export class WebGfx {
       gl.vertexAttrib4f(loc, d[0], d[1], d[2], d[3])
     }
     this.applyState(flags)
+    this.lastDraws++
     if (b.inst && b.inst.count > 0) gl.drawElementsInstanced(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0, b.inst.count)
     else gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
   }
@@ -1583,6 +1592,19 @@ export class WebGfx {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.frontFace(gl.CW)
     gl.activeTexture(gl.TEXTURE0)
+  }
+
+  /** 单帧着色器与绑定诊断快照（WebGfxBackend.inspect） */
+  inspect(_filterJson?: string): string {
+    return JSON.stringify({
+      backend: this.backendName,
+      programs: this.programs.size,
+      binds: this.binds.size,
+      baked: this.baked.size,
+      postPasses: this.chain ? this.chain.cfg.passes.length : 0,
+      draws: this.lastDraws,
+      uboUploadBytes: this.lastUboBytes,
+    })
   }
 
   /** 场景清空（scene.clear）时：释放所有绑定 */

@@ -47,18 +47,18 @@ export class FrameDiag {
   private elapsed = 0
   private fixed0 = -1
 
-  constructor(search: string, private el: FpsElement | null) {
+  constructor(search: string, private el: FpsElement | null, public tag = '', allowNoEl = false) {
     let v: string | null = null
     try {
       v = new URLSearchParams(search || '').get('potDiag')
     } catch {}
-    this.on = !!el && v !== null && v !== '0' && v.toLowerCase() !== 'false'
+    this.on = (!!el || allowNoEl) && v !== null && v !== '0' && v.toLowerCase() !== 'false'
   }
 
-  /** 每帧调用；时间单位：raw 为秒，其余为毫秒 */
+  /** 每帧调用；时间单位：raw 为秒，其余为毫秒。每 0.5 秒生成一次诊断文本并返回 */
   frame(raw: number, tickMs: number, renderMs: number, uiMs: number, fixedFrame: number, fixedDropped: number,
-    degrade: number, objects: number, textures: number, sounds: number, fps: number): void {
-    if (!this.on || !(raw > 0) || raw > 1) return
+    degrade: number, objects: number, textures: number, sounds: number, fps: number): string | null {
+    if (!this.on || !(raw > 0) || raw > 1) return null
     if (this.fixed0 < 0) this.fixed0 = fixedFrame
     const js = tickMs + renderMs + uiMs
     this.n++
@@ -68,10 +68,11 @@ export class FrameDiag {
     this.ui += uiMs
     if (js > this.peak) this.peak = js
     this.elapsed += raw
-    if (this.elapsed < 0.5) return
+    if (this.elapsed < 0.5) return null
     const n = this.n
     const f = (v: number) => (v / n).toFixed(1)
-    const text = `${Math.round(fps)}fps 帧${f(this.frameMs)} JS${f(this.tick + this.render + this.ui)}` +
+    const prefix = this.tag ? `${this.tag} ` : ''
+    const text = `${prefix}${Math.round(fps)}fps 帧${f(this.frameMs)} JS${f(this.tick + this.render + this.ui)}` +
       `(逻辑${f(this.tick)} 渲染${f(this.render)} 界面${f(this.ui)} 峰${this.peak.toFixed(0)})` +
       ` 步/帧${((fixedFrame - this.fixed0) / n).toFixed(1)} 丢${fixedDropped.toFixed(2)}s 降${degrade}` +
       ` 物${objects} 图${textures} 声${sounds}`
@@ -79,5 +80,6 @@ export class FrameDiag {
     this.n = 0
     this.frameMs = this.tick = this.render = this.ui = this.peak = this.elapsed = 0
     this.fixed0 = fixedFrame
+    return text
   }
 }

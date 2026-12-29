@@ -13,6 +13,7 @@ import { WebObject, WebScene } from './scene'
 import { SkyConfig, SkyInputs, skySH } from './render'
 import { WebPost } from './post'
 import { computeShadows, shadowFade, ShadowSetup } from './shadow'
+import type { WebRenderBackend } from './backend'
 import { boundsVisible, GfxPass, WebGfx, worldBounds } from './gfx'
 
 const MAX_LIGHTS = 8
@@ -690,8 +691,10 @@ function axisInto(m: ArrayLike<number>, i: number, k: number, out: number[]): nu
   return out
 }
 
-export class WebRenderer {
+export class WebRenderer implements WebRenderBackend {
+  readonly kind = 'webgl2' as const
   readonly gl: WebGL2RenderingContext
+  private lastDraws = 0
   private program: WebGLProgram
   private loc: Record<string, WebGLUniformLocation | null> = {}
   private prims = new Map<string, GpuMesh | null>()
@@ -1074,6 +1077,7 @@ export class WebRenderer {
     const env = scene.env
     width = Math.max(1, width | 0)
     height = Math.max(1, height | 0)
+    this.lastDraws = 0
     this.updateFrame(scene, time)
     this.gfx.beginFrame(time)
     this.captureEnvironment(scene)
@@ -1721,6 +1725,7 @@ export class WebRenderer {
 
     gl.bindVertexArray(m.vao)
     gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
+    this.lastDraws++
   }
 
   /**
@@ -1763,6 +1768,15 @@ export class WebRenderer {
     }
     gl.bindVertexArray(m.vao)
     gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0)
+    this.lastDraws++
+  }
+
+  extraStats(): Record<string, number | string | boolean> {
+    return {
+      bundleHits: 0,
+      dynamicDraws: this.lastDraws + this.gfx.lastDraws,
+      uboUploadBytes: this.gfx.lastUboBytes,
+    }
   }
 
   dispose(): void {

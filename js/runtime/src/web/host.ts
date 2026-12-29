@@ -8,7 +8,7 @@ import { WebAudio } from './audio'
 import { WebInput } from './input'
 import { WebPhysics } from './physics'
 import { CAMERA_ID, WebScene } from './scene'
-import type { WebGfx } from './gfx'
+import type { WebGfxBackend } from './backend'
 import { Text2DLike, WebText } from './text'
 import { WebUI } from './ui'
 
@@ -42,8 +42,8 @@ export interface WebHostOptions {
   log?: (level: LogLevel, text: string) => void
   loading?: (progress: number, text: string) => void
   now?: () => number
-  /** 运行时着色器（boot.ts 传 WebRenderer.gfx）；缺省时 gfxBackend 为空串 */
-  gfx?: WebGfx | null
+  /** 运行时着色器（boot.ts 传 WebRenderBackend.gfx）；缺省时 gfxBackend 为空串 */
+  gfx?: WebGfxBackend | null
 }
 
 export interface WebHost extends Host {
@@ -128,8 +128,8 @@ export function createWebHost(options: WebHostOptions): WebHost {
     touches: () => input.touches(),
     uiSubmit: (list) => ui.submit(list),
     uiMeasure: (text, size, flags) => ui.measure(text, size, flags),
-    gfxBackend: () => (gfx ? 'webgl2' : ''),
-    gfxUnsupported: () => (gfx ? '' : '没有 WebGL2 渲染器，运行时着色器不可用'),
+    gfxBackend: () => (gfx ? gfx.backendName : ''),
+    gfxUnsupported: () => (gfx ? '' : '没有 WebGL2 / WebGPU 渲染器，运行时着色器不可用'),
     ...(gfx ? {
       gfxProgram: (name: string, vs: string, fs: string) => gfx.program(name, vs, fs),
       gfxDestroyProgram: (name: string) => gfx.destroyProgram(name),
@@ -142,6 +142,7 @@ export function createWebHost(options: WebHostOptions): WebHost {
       gfxBake: (bind: number, program: string, width: number, height: number, targets: string, blend: number) => gfx.bake(bind, program, width, height, targets, blend),
       gfxPost: (json: string) => gfx.post(json),
       gfxPostEnable: (pass: number, on: boolean) => gfx.postEnable(pass, !!on),
+      ...(gfx.inspect ? { gfxInspect: (filterJson?: string) => gfx.inspect!(filterJson) } : {}),
     } : {}),
     mesh: (name, positions, normals, uvs, colors, indices, key) => scene.meshes.register(name, positions, normals, uvs, colors, indices, key),
     meshCached: (name, key) => scene.meshes.cached(name, key),

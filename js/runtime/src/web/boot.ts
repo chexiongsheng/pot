@@ -6,8 +6,8 @@
 import { blocksDefault } from './keys'
 import { WebInput } from './input'
 import { CAMERA_ID, WebScene } from './scene'
-import { texturePixels } from './texture'
 import { WebUI } from './ui'
+import { composeRenderStats, createText2DFactory, createUiImageSource, diagTagOf, WebRenderBackend } from './backend'
 import { WebRenderer } from './gl'
 import { AudioContextLike, WebAudio } from './audio'
 import { rotateVectorInto } from './math'
@@ -33,11 +33,13 @@ export interface WebBootOptions {
 }
 
 export interface WebApp {
-  host: WebHost
+  host: WebHost | null
   runtime: any
-  renderer: WebRenderer
-  /** 当前渲染配置快照（照 PotRender.RenderStats，确认移动端上限是否生效） */
+  renderer: WebRenderBackend | null
+  /** 当前渲染配置快照（照 PotRender.RenderStats，含 backend / worker 等扩展字段） */
   renderStats(): string
+  /** 异步获取最新渲染统计（Worker 模式下请求实时快照） */
+  fetchStats(): Promise<string>
   /** 停止循环并解除事件 */
   stop(): void
 }
@@ -106,29 +108,8 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   // 运行时降载：帧率持续偏低就逐级降画质（006 第 6.14 节），URL potDegrade=0 可关闭
   const governor = new RenderGovernor(scene.render)
   const input = new WebInput()
-  // 界面的 i 命令：贴图像素转成 canvas（按贴图对象与 tint 缓存，贴图销毁后自然失效）
-  const imageCache = new Map<string, { src: unknown; canvas: HTMLCanvasElement }>()
-  const images = (texId: number, tint: string) => {
-    const t = scene.textures.get(texId)
-    // gfx.bake 的贴图只在 GPU 上，界面（canvas 2D）画不了
-    if (!t || t.gpu) return null
-    const key = `${texId}|${tint}`
-    let e = imageCache.get(key)
-    if (!e || e.src !== t) {
-      if (imageCache.size > 256) imageCache.clear()
-      const canvas = document.createElement('canvas')
-      canvas.width = t.width
-      canvas.height = t.height
-      const c2 = canvas.getContext('2d')
-      if (!c2) return null
-      c2.putImageData(new ImageData(texturePixels(t, tint), t.width, t.height), 0, 0)
-      e = { src: t, canvas }
-      imageCache.set(key, e)
-    }
-    return { image: e.canvas, width: t.width, height: t.height }
-  }
-  const ui = new WebUI(ctx as any, images)
-  const renderer = new WebRenderer(gl)
+  const ui = new WebUI(ctx as any, createUiImageSource(scene))
+  const renderer: WebRenderBackend = new WebRenderer(gl)
 
   // ---- 指针锁 ----
   let wantLock = false
@@ -176,10 +157,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
     scene,
     input,
     audio,
-    text2d: () => {
-      const c = document.createElement('canvas')
-      return c.getContext('2d', { willReadFrequently: true }) as any
-    },
+    text2d: createText2DFactory(),
     ui,
     platform,
     storage,
@@ -322,7 +300,7 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   const lisFwd: [number, number, number] = [0, 0, 0]
   const lisUp: [number, number, number] = [0, 0, 0]
   // 诊断条（URL potDiag=1，006 第 6.16 节）：手机上不开 Web Inspector 也能看出卡在 JS 还是 GPU
-  const diag = new FrameDiag(String(g.location?.search ?? ''), fpsEl)
+  const diag = new FrameDiag(String(g.location?.search ?? ''), fpsEl, diagTagOf(renderer.kind, false))
   if (diag.on && fpsEl) {
     fpsMeter.silent = true
     fpsEl.style.color = 'rgba(255, 255, 255, 0.9)'
@@ -370,18 +348,21 @@ export function boot(options: WebBootOptions = {}): WebApp | null {
   frame = requestAnimationFrame(loop)
   container.focus()
 
+  const getStats = () => composeRenderStats(scene, renderer, false)
   const app: WebApp = {
     host,
     get runtime() {
       return runtime
     },
     renderer,
-    renderStats: () => scene.render.stats(),
+    renderStats: getStats,
+    fetchStats: () => Promise.resolve(getStats()),
     stop() {
       stopped = true
       cancelAnimationFrame(frame)
       for (const [target, type, fn, opts] of listeners) target.removeEventListener(type, fn, opts)
       audio.clear()
+      renderer.dispose()
       runtime?.stop?.().catch?.(() => {})
     },
   }
