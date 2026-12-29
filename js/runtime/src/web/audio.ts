@@ -116,7 +116,20 @@ function setParam(p: AudioParamLike | undefined, v: number): boolean {
   return true
 }
 
-export class WebAudio {
+export interface WebAudioLike {
+  warn: (text: string) => void
+  clip(name: string, rate: number, channels: number, pcm16Base64: string): boolean
+  has(name: string): boolean
+  play(name: string, volume: number, pitch: number, x: number, y: number, z: number, spatial: boolean): void
+  loop(name: string, volume: number, pitch: number): number
+  setLoop(handle: number, volume: number, pitch: number, x: number, y: number, z: number, spatial: boolean): void
+  stop(handle: number): void
+  setVolume(volume: number): void
+  pause(paused: boolean): void
+  clear(): void
+}
+
+export class WebAudio implements WebAudioLike {
   readonly clips = new Map<string, WebClip>()
   readonly loops = new Map<number, Voice>()
   readonly oneshots: Voice[] = []

@@ -4,7 +4,7 @@
  * 没实现的 Engine 方法第一次调用时 warn 一次并返回中性值（与 headless.js 的 wrapEngine 同一约定）。
  */
 import type { Engine, Host, LogLevel } from '../host'
-import { WebAudio } from './audio'
+import { WebAudio, WebAudioLike } from './audio'
 import { WebInput } from './input'
 import { WebPhysics } from './physics'
 import { CAMERA_ID, WebScene } from './scene'
@@ -32,8 +32,8 @@ export interface WebHostOptions {
   files: Record<string, string>
   scene?: WebScene
   input?: WebInput
-  /** 音频（boot.ts 传入带 AudioContext 工厂的实例；缺省为静默实例） */
-  audio?: WebAudio
+  /** 音频（boot.ts 传入带 AudioContext 工厂的实例，Worker 传入 WorkerAudioProxy；缺省为静默实例） */
+  audio?: WebAudioLike
   /** 文字贴图用的 2D 上下文工厂（boot.ts 建离屏 canvas）；缺省时 textTexture 返回 0、canvasText 返回 null */
   text2d?: (() => Text2DLike | null) | null
   ui: WebUI
@@ -50,7 +50,7 @@ export interface WebHost extends Host {
   platform: 'web'
   scene: WebScene
   physics: WebPhysics
-  audio: WebAudio
+  audio: WebAudioLike
   input: WebInput
   ui: WebUI
   /** 游戏 id（manifest.json），缓存键前缀用 */
