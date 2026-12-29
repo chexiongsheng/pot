@@ -300,3 +300,33 @@ test('WorkerSession 双端联调：启动 hello-tsx、输入事件、存储读�
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('dist/web.js Worker 自举：self.__POT_WORKER__ === true 时自动挂载 onmessage 并响应消息', async () => {
+  const webJsPath = path.resolve(__dirname, '../dist/web.js')
+  const posted = []
+  const workerScope = {
+    __POT_WORKER__: true,
+    console,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    performance,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    postMessage(msg) {
+      posted.push(msg)
+    },
+    onmessage: null,
+  }
+  workerScope.self = workerScope
+  workerScope.globalThis = workerScope
+  vm.createContext(workerScope)
+  vm.runInContext(fs.readFileSync(webJsPath, 'utf8'), workerScope, { filename: 'pot-web.js' })
+  assert.equal(typeof workerScope.onmessage, 'function', 'Worker 入口应自动挂载 onmessage')
+
+  workerScope.onmessage({ data: { type: 'stats-req', reqId: 7 } })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: 'stats-res', reqId: 7, json: '{}' }])
+})
+

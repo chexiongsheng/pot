@@ -71,7 +71,13 @@ async function main() {
       loader: 'ts',
     },
     globalName: 'pot',
-    footer: { js: 'globalThis.pot = pot;' },
+    footer: {
+      js: [
+        'globalThis.pot = pot;',
+        'if (typeof document !== "undefined" && document.currentScript && document.currentScript.src && !document.currentScript.src.startsWith("blob:")) globalThis.__potWebScriptUrl = document.currentScript.src;',
+        'if (typeof self !== "undefined" && self.__POT_WORKER__ === true && pot.web && pot.web.bootWorker) pot.web.bootWorker(self);',
+      ].join('\n'),
+    },
   }, [
     path.join(root, 'dist/web.js'),
   ])
