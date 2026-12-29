@@ -205,6 +205,8 @@ export class WebRenderConfig {
   planar: PlanarConfig = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
   quality: QualityConfig = defaultQuality()
   post: PostConfig = defaultPost()
+  /** 游戏是否显式通过 render('post', { ao }) 配置过环境光遮蔽（WebGPU GTAO 据此按需开启） */
+  aoExplicit = false
   /** 移动端画质上限（boot 按设备与 URL 参数设置；缺省关闭，测试与桌面不受影响） */
   caps: MobileCaps = mobileCaps(false)
   /**
@@ -301,7 +303,10 @@ export class WebRenderConfig {
     const p = this.post
     // SSAO：intensity 0 关闭
     const ao = num(o, 'ao')
-    if (has(ao)) p.ao = ao > 0 ? ao : 0
+    if (has(ao)) {
+      p.ao = ao > 0 ? ao : 0
+      this.aoExplicit = p.ao > 0
+    }
     const r = num(o, 'aoRadius')
     if (has(r)) p.aoRadius = r
     const d = num(o, 'aoDirect')
@@ -416,6 +421,7 @@ export class WebRenderConfig {
     this.rain = 0
     this.planar = { enabled: false, height: 0, scale: 0.5, exclude: 0, shadows: false }
     this.post = defaultPost()
+    this.aoExplicit = false
     this.skyVersion++
     this.envVersion++
   }
