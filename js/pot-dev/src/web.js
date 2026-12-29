@@ -9,6 +9,7 @@ const fs = require('fs')
 const path = require('path')
 const { buildRelease, walk } = require('./builder')
 const { resolveWebDist } = require('./paths')
+const { compileWebShaders } = require('./wgsl-cook')
 
 /** 按 UTF-8 解码；不是合法文本（含 NUL 或解码失败）时返回 null */
 function asText(buf) {
@@ -172,11 +173,13 @@ async function buildWeb(gameDir, outDir) {
       else files[rel] = text
     }
     const bundle = fs.readFileSync(path.join(stage, 'bundle.cjs'), 'utf8')
+    const cooked = await compileWebShaders(gameDir, files, bundle)
     const { shieldModuleSource } = require('./headless').loadPot()
     const manifest = JSON.parse(files['manifest.json'])
     const game =
       `/* ${manifest.id ?? 'game'} ${manifest.version ?? ''}：pot web 生成，请勿手改 */\n` +
       `globalThis.__potFiles = ${JSON.stringify(files)};\n` +
+      `globalThis.__potShaders = ${JSON.stringify(cooked.shaders)};\n` +
       `globalThis.__potBundle = ${shieldModuleSource(bundle)};\n`
 
     fs.rmSync(outDir, { recursive: true, force: true })
@@ -189,6 +192,7 @@ async function buildWeb(gameDir, outDir) {
     return {
       outDir,
       files: Object.keys(files).length,
+      shaders: Object.keys(cooked.shaders).length,
       bytes,
       units: release.units,
       kits: release.kits,
